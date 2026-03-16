@@ -763,6 +763,11 @@
             android:theme="@style/Signal.DayNight.NoActionBar" />
 
         <activity
+            android:name=".backup.v2.MergeRestoreActivity"
+            android:exported="false"
+            android:theme="@style/Signal.DayNight.NoActionBar" />
+
+        <activity
             android:name=".profiles.manage.EditProfileActivity"
             android:exported="false"
             android:theme="@style/TextSecure.LightTheme"

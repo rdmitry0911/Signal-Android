@@ -1098,6 +1098,34 @@ object BackupRepository {
   }
 
   /**
+   * Imports a local V2 backup in merge mode — does not drop existing data,
+   * inserts new recipients/chats/messages alongside existing ones.
+   */
+  fun importLocalMerge(
+    mainStreamFactory: () -> InputStream,
+    mainStreamLength: Long,
+    selfData: SelfData,
+    externalBackupKey: MessageBackupKey,
+    externalAci: ACI
+  ): ImportResult {
+    val frameReader = try {
+      EncryptedBackupReader.createForLocalOrLinking(
+        key = externalBackupKey,
+        aci = externalAci,
+        length = mainStreamLength,
+        dataStream = mainStreamFactory
+      )
+    } catch (e: IOException) {
+      Log.w(TAG, "Unable to open local archive for merge", e)
+      return ImportResult.Failure
+    }
+
+    return frameReader.use { reader ->
+      importMerge(reader, selfData, cancellationSignal = { false })
+    }
+  }
+
+  /**
    * Imports a backup stored on the archive CDN.
    *
    * @param backupKey  The key used to encrypt the backup. If `null`, we assume that the file is plaintext.
@@ -1484,6 +1512,154 @@ object BackupRepository {
     SignalStore.internal.importedBackupDebugInfo = header.debugInfo.let { BackupDebugInfo.ADAPTER.decodeOrNull(it.toByteArray()) }
 
     Log.d(TAG, "[import] Finished! ${eventTimer.stop().summary}")
+    stopwatch.stop(TAG)
+
+    return ImportResult.Success(backupTime = header.backupTimeMs)
+  }
+
+  /**
+   * Merge-mode import: reads backup frames and inserts data without dropping existing tables.
+   * Existing recipients are merged, existing threads are reused, messages use INSERT OR IGNORE.
+   */
+  private fun importMerge(
+    frameReader: BackupImportReader,
+    selfData: SelfData,
+    cancellationSignal: () -> Boolean
+  ): ImportResult {
+    val stopwatch = Stopwatch("import-merge")
+    val eventTimer = EventTimer()
+
+    val header = frameReader.getHeader()
+    if (header == null) {
+      Log.e(TAG, "[import-merge] Backup is missing header!")
+      return ImportResult.Failure
+    } else if (header.version > VERSION) {
+      Log.e(TAG, "[import-merge] Backup version is newer than we understand: ${header.version}")
+      return ImportResult.Failure
+    }
+
+    var transactionSuccessful = false
+    try {
+      Log.d(TAG, "[import-merge] Disabling foreign keys...")
+      SignalDatabase.rawDatabase.forceForeignKeyConstraintsEnabled(false)
+
+      Log.d(TAG, "[import-merge] Acquiring transaction...")
+      SignalDatabase.rawDatabase.beginTransaction()
+      stopwatch.split("get-transaction")
+
+      if (cancellationSignal()) {
+        return ImportResult.Failure
+      }
+
+      val mediaRootBackupKey = MediaRootBackupKey(header.mediaRootBackupKey.toByteArray())
+      // Do NOT overwrite SignalStore.backup.mediaRootBackupKey — keep local one
+
+      val selfId: RecipientId = SignalDatabase.recipients.getAndPossiblyMerge(selfData.aci, selfData.pni, selfData.e164, pniVerified = true, changeSelf = true)
+
+      val importState = ImportState(mediaRootBackupKey)
+      val chatItemInserter: ChatItemArchiveImporter = ChatItemArchiveProcessor.beginImport(importState)
+
+      Log.d(TAG, "[import-merge] Beginning to read frames.")
+      val totalLength = frameReader.getStreamLength()
+      var frameCount = 0
+      for (frame in frameReader) {
+        when {
+          frame.account != null -> {
+            // Skip account data in merge mode — keep current account settings
+            eventTimer.emit("account-skipped")
+            frameCount++
+          }
+
+          frame.recipient != null -> {
+            RecipientArchiveProcessor.import(frame.recipient, importState)
+            eventTimer.emit("recipient")
+            frameCount++
+          }
+
+          frame.chat != null -> {
+            ChatArchiveProcessor.import(frame.chat, importState)
+            eventTimer.emit("chat")
+            frameCount++
+          }
+
+          frame.adHocCall != null -> {
+            AdHocCallArchiveProcessor.import(frame.adHocCall, importState)
+            eventTimer.emit("call")
+            frameCount++
+          }
+
+          frame.stickerPack != null -> {
+            StickerArchiveProcessor.import(frame.stickerPack)
+            eventTimer.emit("sticker-pack")
+            frameCount++
+          }
+
+          frame.chatItem != null -> {
+            chatItemInserter.import(frame.chatItem)
+            eventTimer.emit("chatItem")
+            frameCount++
+
+            if (frameCount % 1000 == 0) {
+              if (cancellationSignal()) {
+                return ImportResult.Failure
+              }
+              Log.d(TAG, "[import-merge] Imported $frameCount frames so far.")
+            }
+          }
+
+          else -> Log.w(TAG, "[import-merge] Unrecognized frame")
+        }
+        EventBus.getDefault().post(RestoreV2Event(RestoreV2Event.Type.PROGRESS_RESTORE, frameReader.getBytesRead().bytes, totalLength.bytes))
+      }
+
+      if (chatItemInserter.flush()) {
+        eventTimer.emit("chatItem")
+      }
+
+      EventBus.getDefault().post(RestoreV2Event(RestoreV2Event.Type.PROGRESS_FINALIZING, 0.bytes, 0.bytes))
+
+      stopwatch.split("frames")
+
+      Log.d(TAG, "[import-merge] Remove duplicate messages...")
+      SignalDatabase.messages.removeDuplicatesPostBackupRestore()
+
+      Log.d(TAG, "[import-merge] Rebuilding FTS index...")
+      SignalDatabase.messageSearch.rebuildIndex()
+      stopwatch.split("fts-rebuild")
+
+      Log.d(TAG, "[import-merge] Updating threads...")
+      importState.chatIdToLocalThreadId.values.forEach {
+        SignalDatabase.threads.update(it, unarchive = false, allowDeletion = false)
+      }
+      stopwatch.split("thread-updates")
+
+      val foreignKeyViolations = SignalDatabase.rawDatabase.getForeignKeyViolations()
+      if (foreignKeyViolations.isNotEmpty()) {
+        Log.w(TAG, "[import-merge] Foreign key violations (ignoring): $foreignKeyViolations")
+        // Don't throw in merge mode — some FK violations are expected from partial data
+      }
+
+      SignalDatabase.rawDatabase.setTransactionSuccessful()
+      transactionSuccessful = true
+    } finally {
+      if (SignalDatabase.rawDatabase.inTransaction()) {
+        SignalDatabase.rawDatabase.endTransaction()
+      }
+
+      SignalDatabase.rawDatabase.forceForeignKeyConstraintsEnabled(true)
+
+      if (!transactionSuccessful) {
+        Log.w(TAG, "[import-merge] Transaction failed, data was NOT imported.")
+      }
+    }
+
+    RecipientId.clearCache()
+    SignalDatabase.remappedRecords.clearCache()
+    AppDependencies.recipientCache.clear()
+    AppDependencies.recipientCache.clearSelf()
+    AppDependencies.recipientCache.warmUp()
+
+    Log.d(TAG, "[import-merge] Finished! ${eventTimer.stop().summary}")
     stopwatch.stop(TAG)
 
     return ImportResult.Success(backupTime = header.backupTimeMs)

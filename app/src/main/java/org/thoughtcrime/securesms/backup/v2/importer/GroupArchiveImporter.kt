@@ -65,13 +65,24 @@ object GroupArchiveImporter {
       }
     }
 
-    val recipientId = SignalDatabase.writableDatabase.insert(RecipientTable.TABLE_NAME, null, values)
-    val restoredId = SignalDatabase.groups.create(masterKey, decryptedState, groupSendEndorsements = null)
-    if (restoredId != null) {
-      SignalDatabase.groups.setShowAsStoryState(restoredId, group.storySendMode.toLocal())
+    // Try insert; if group already exists (merge mode), update instead
+    val rawId = SignalDatabase.writableDatabase.insertWithOnConflict(RecipientTable.TABLE_NAME, null, values, android.database.sqlite.SQLiteDatabase.CONFLICT_IGNORE)
+    val recipientId: RecipientId = if (rawId > 0) {
+      RecipientId.from(rawId)
+    } else {
+      SignalDatabase.recipients.getByGroupId(groupId).orElse(null) ?: RecipientId.from(SignalDatabase.writableDatabase.insert(RecipientTable.TABLE_NAME, null, values))
     }
 
-    return RecipientId.from(recipientId)
+    if (!SignalDatabase.groups.groupExists(groupId)) {
+      val restoredId = SignalDatabase.groups.create(masterKey, decryptedState, groupSendEndorsements = null)
+      if (restoredId != null) {
+        SignalDatabase.groups.setShowAsStoryState(restoredId, group.storySendMode.toLocal())
+      }
+    } else {
+      SignalDatabase.groups.setShowAsStoryState(groupId, group.storySendMode.toLocal())
+    }
+
+    return recipientId
   }
 }
 

@@ -40,7 +40,7 @@ object ChatArchiveImporter {
 
     val chatWallpaper = chat.style?.parseChatWallpaper(wallpaperAttachmentId)
 
-    val threadId = SignalDatabase.writableDatabase
+    var threadId = SignalDatabase.writableDatabase
       .insertInto(ThreadTable.TABLE_NAME)
       .values(
         ThreadTable.RECIPIENT_ID to recipientId.serialize(),
@@ -50,10 +50,10 @@ object ChatArchiveImporter {
         ThreadTable.ACTIVE to 1
       )
       .run()
-      .takeIf { it > 0L }
 
-    if (threadId == null) {
-      return null
+    if (threadId < 0L) {
+      // Thread already exists for this recipient (merge mode) — look up existing
+      threadId = SignalDatabase.threads.getThreadIdFor(recipientId) ?: return null
     }
 
     SignalDatabase.writableDatabase

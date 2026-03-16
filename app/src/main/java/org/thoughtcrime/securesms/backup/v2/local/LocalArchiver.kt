@@ -5,6 +5,8 @@
 
 package org.thoughtcrime.securesms.backup.v2.local
 
+import org.signal.core.models.ServiceId.ACI
+import org.signal.core.models.backup.MessageBackupKey
 import okio.ByteString.Companion.toByteString
 import org.greenrobot.eventbus.EventBus
 import org.signal.core.models.backup.BackupId
@@ -180,6 +182,45 @@ object LocalArchiver {
         mainStreamFactory = { snapshotFileSystem.mainInputStream()!! },
         mainStreamLength = mainStreamLength,
         selfData = selfData
+      )
+    } finally {
+      metadataStream?.close()
+    }
+
+    return RestoreResult.success(RestoreSuccess.FullSuccess)
+  }
+
+  /**
+   * Import archive data in merge mode — does not wipe existing data.
+   * Uses an external AEP/ACI to decrypt the backup (from a different account).
+   */
+  fun importMerge(
+    snapshotFileSystem: SnapshotFileSystem,
+    selfData: BackupRepository.SelfData,
+    externalBackupKey: MessageBackupKey,
+    externalAci: ACI
+  ): RestoreResult {
+    var metadataStream: InputStream? = null
+
+    try {
+      metadataStream = snapshotFileSystem.metadataInputStream() ?: return RestoreResult.failure(RestoreFailure.MetadataStream)
+      val metadata = Metadata.ADAPTER.decode(metadataStream.readFully(autoClose = false))
+
+      if (metadata.version > VERSION) {
+        Log.w(TAG, "[merge] Local backup version does not match, supported: $VERSION backup: ${metadata.version}")
+        return RestoreResult.failure(RestoreFailure.VersionMismatch(metadata.version, VERSION))
+      }
+
+      // Skip backup ID verification — this is a foreign backup from another account
+
+      val mainStreamLength = snapshotFileSystem.mainLength() ?: return ArchiveResult.failure(RestoreFailure.MainStream)
+
+      BackupRepository.importLocalMerge(
+        mainStreamFactory = { snapshotFileSystem.mainInputStream()!! },
+        mainStreamLength = mainStreamLength,
+        selfData = selfData,
+        externalBackupKey = externalBackupKey,
+        externalAci = externalAci
       )
     } finally {
       metadataStream?.close()
