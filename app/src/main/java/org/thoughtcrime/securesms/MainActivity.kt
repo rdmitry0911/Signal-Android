@@ -356,6 +356,7 @@ class MainActivity : PassphraseRequiredActivity(), VoiceNoteMediaControllerOwner
           MainNavigationListLocation.ARCHIVE -> toolbarViewModel.presentToolbarForConversationListArchiveFragment()
           MainNavigationListLocation.CALLS -> toolbarViewModel.presentToolbarForCallLogFragment()
           MainNavigationListLocation.STORIES -> toolbarViewModel.presentToolbarForStoriesLandingFragment()
+          MainNavigationListLocation.PLUGINS -> toolbarViewModel.presentToolbarForConversationListFragment()
         }
       }
 
@@ -485,6 +486,7 @@ class MainActivity : PassphraseRequiredActivity(), VoiceNoteMediaControllerOwner
                   MainNavigationListLocation.CHATS, MainNavigationListLocation.ARCHIVE -> chatsNavHostController
                   MainNavigationListLocation.CALLS -> callsNavHostController
                   MainNavigationListLocation.STORIES -> storiesNavHostController
+                  MainNavigationListLocation.PLUGINS -> chatsNavHostController
                 }.navigateToDetailLocation(location)
               }
 
@@ -663,6 +665,10 @@ class MainActivity : PassphraseRequiredActivity(), VoiceNoteMediaControllerOwner
                       modifier = Modifier.fillMaxSize()
                     )
                   }
+
+                  MainNavigationListLocation.PLUGINS -> {
+                    org.signal.spp.ui.PluginTabScreen(modifier = Modifier.fillMaxSize())
+                  }
                 }
 
                 MainBottomChrome(
@@ -695,6 +701,10 @@ class MainActivity : PassphraseRequiredActivity(), VoiceNoteMediaControllerOwner
                   navHostController = storiesNavHostController,
                   contentLayoutData = contentLayoutData
                 )
+              }
+
+              MainNavigationListLocation.PLUGINS -> {
+                // Plugin detail pane — empty for now
               }
             }
           },
@@ -822,6 +832,8 @@ class MainActivity : PassphraseRequiredActivity(), VoiceNoteMediaControllerOwner
           mainNavigationViewModel.onStoriesSelected()
         }
       }
+
+      MainNavigationListLocation.PLUGINS -> mainNavigationViewModel.goTo(MainNavigationListLocation.PLUGINS)
 
       null -> Unit
     }
@@ -1273,6 +1285,7 @@ class MainActivity : PassphraseRequiredActivity(), VoiceNoteMediaControllerOwner
         MainNavigationListLocation.CALLS -> mainNavigationViewModel.onCallsSelected()
         MainNavigationListLocation.STORIES -> mainNavigationViewModel.onStoriesSelected()
         MainNavigationListLocation.ARCHIVE -> mainNavigationViewModel.onArchiveSelected()
+        MainNavigationListLocation.PLUGINS -> mainNavigationViewModel.goTo(MainNavigationListLocation.PLUGINS)
       }
     }
   }

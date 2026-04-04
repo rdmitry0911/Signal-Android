@@ -726,6 +726,9 @@ dependencies {
 
   implementation(project(":lib:billing"))
   implementation(project(":feature:media-send"))
+  implementation(project(":spp:spp-protocol"))
+  implementation(project(":spp:spp-host"))
+  implementation(project(":spp:spp-ui"))
 
   "spinnerImplementation"(project(":lib:spinner"))
 
