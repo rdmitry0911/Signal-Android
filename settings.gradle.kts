@@ -106,6 +106,11 @@ include(":demo:debuglogs-viewer")
 include(":demo:registration")
 include(":demo:camera")
 
+// SPP — Signal Plugin Protocol
+include(":spp:spp-protocol")
+include(":spp:spp-host")
+include(":spp:spp-ui")
+
 // Testing/Lint modules
 include(":lintchecks")
 include(":benchmark")

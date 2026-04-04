@@ -1,0 +1,60 @@
+package org.signal.spp.protocol
+
+import kotlinx.serialization.Serializable
+
+/**
+ * Grant token — Ed25519-signed capability token issued to plugins after consent.
+ * Wire-compatible with Rust spp-protocol GrantToken.
+ */
+
+@Serializable
+data class GrantToken(
+  val claims: GrantClaims,
+  val signature: String
+)
+
+@Serializable
+data class GrantClaims(
+  /** Issuer (host identifier). */
+  val iss: String,
+  /** Subject (plugin ID). */
+  val sub: String,
+  /** Issued-at timestamp (Unix seconds). */
+  val iat: Long,
+  /** Expiry timestamp (Unix seconds). */
+  val exp: Long,
+  /** Approved signal methods. */
+  val grants: List<String>,
+  /** Denied signal methods. */
+  val denied: List<String> = emptyList(),
+  /** SHA-256 hash binding the grant to a specific binary/APK. */
+  val binaryHash: String? = null
+)
+
+/** Method name constants for signal API. */
+object SignalMethods {
+  const val GET_PROFILE = "signal/getProfile"
+  const val LIST_ACCOUNTS = "signal/listAccounts"
+  const val LIST_PROFILES = "signal/listProfiles"
+  const val CREATE_PROFILE = "signal/createProfile"
+  const val OPEN_PROFILE = "signal/openProfile"
+  const val DELETE_PROFILE = "signal/deleteProfile"
+  const val READ_PROFILE_DB = "signal/readProfileDb"
+  const val SET_WINDOW_TITLE = "signal/setWindowTitle"
+  const val SEND_MESSAGE = "signal/sendMessage"
+  const val READ_CONTACTS = "signal/readContacts"
+  const val SHOW_NOTIFICATION = "signal/showNotification"
+}
+
+/** Method name constants for plugin callbacks. */
+object PluginMethods {
+  const val HELLO = "plugin/hello"
+  const val READY = "plugin/ready"
+  const val ON_MESSAGE_RECEIVED = "plugin/onMessageReceived"
+  const val ON_UI_ACTION = "plugin/onUIAction"
+  const val RENDER_UI = "plugin/renderUI"
+  const val REQUEST_INITIAL_UI = "plugin/requestInitialUI"
+  const val UI_UPDATED = "plugin/uiUpdated"
+  const val GET_STATUS = "plugin/getStatus"
+  const val SHUTDOWN = "plugin/shutdown"
+}

@@ -1,0 +1,165 @@
+package org.signal.spp.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import org.signal.spp.protocol.ButtonStyle
+import org.signal.spp.protocol.TextStyle
+import org.signal.spp.protocol.UiAction
+import org.signal.spp.protocol.UiComponent
+import org.signal.spp.protocol.UiDescriptor
+
+/**
+ * Renders a UiDescriptor tree as Jetpack Compose components.
+ * Wire-compatible with the React renderer on desktop.
+ */
+@Composable
+fun PluginUiRenderer(
+  descriptor: UiDescriptor,
+  onAction: (UiAction) -> Unit,
+  modifier: Modifier = Modifier
+) {
+  Column(modifier = modifier.padding(16.dp)) {
+    RenderComponent(descriptor.root, onAction)
+  }
+}
+
+@Composable
+private fun RenderComponent(component: UiComponent, onAction: (UiAction) -> Unit) {
+  when (component) {
+    is UiComponent.Vstack -> {
+      Column(verticalArrangement = Arrangement.spacedBy((component.spacing ?: 8).dp)) {
+        component.children.forEach { child -> RenderComponent(child, onAction) }
+      }
+    }
+
+    is UiComponent.Hstack -> {
+      Row(horizontalArrangement = Arrangement.spacedBy((component.spacing ?: 8).dp)) {
+        component.children.forEach { child -> RenderComponent(child, onAction) }
+      }
+    }
+
+    is UiComponent.Text -> {
+      val style = when (component.style) {
+        TextStyle.Title -> MaterialTheme.typography.titleLarge
+        TextStyle.Subtitle -> MaterialTheme.typography.titleMedium
+        TextStyle.Body -> MaterialTheme.typography.bodyLarge
+        TextStyle.Caption -> MaterialTheme.typography.bodySmall
+        TextStyle.Monospace -> MaterialTheme.typography.bodyMedium
+        null -> MaterialTheme.typography.bodyLarge
+      }
+      val color = component.color?.let { parseColor(it) } ?: Color.Unspecified
+      Text(text = component.value, style = style, color = color)
+    }
+
+    is UiComponent.Button -> {
+      when (component.style) {
+        ButtonStyle.Primary -> {
+          Button(onClick = { onAction(component.action) }, modifier = Modifier.fillMaxWidth()) {
+            Text(component.title)
+          }
+        }
+        ButtonStyle.Danger -> {
+          Button(
+            onClick = { onAction(component.action) },
+            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+            modifier = Modifier.fillMaxWidth()
+          ) {
+            Text(component.title)
+          }
+        }
+        ButtonStyle.Ghost -> {
+          TextButton(onClick = { onAction(component.action) }) {
+            Text(component.title)
+          }
+        }
+        ButtonStyle.Secondary, null -> {
+          OutlinedButton(onClick = { onAction(component.action) }) {
+            Text(component.title)
+          }
+        }
+      }
+    }
+
+    is UiComponent.Input -> {
+      TextField(
+        value = component.value ?: "",
+        onValueChange = {},
+        placeholder = { Text(component.placeholder) },
+        modifier = Modifier.fillMaxWidth()
+      )
+    }
+
+    is UiComponent.ComponentList -> {
+      LazyColumn {
+        items(component.items) { item ->
+          ListItem(
+            headlineContent = { Text(item.title) },
+            supportingContent = item.subtitle?.let { { Text(it) } },
+            modifier = Modifier.then(
+              if (item.action != null) Modifier.clickable { onAction(item.action!!) }
+              else Modifier
+            )
+          )
+        }
+      }
+    }
+
+    is UiComponent.Divider -> {
+      HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+    }
+
+    is UiComponent.Spacer -> {
+      Spacer(modifier = Modifier.height((component.size ?: 16).dp))
+    }
+
+    is UiComponent.Grid -> {
+      Column {
+        component.children.forEach { child -> RenderComponent(child, onAction) }
+      }
+    }
+
+    is UiComponent.Image -> {
+      // Placeholder — full image loading would use Glide/Coil
+      Text("[Image: ${component.src}]", style = MaterialTheme.typography.bodySmall)
+    }
+
+    is UiComponent.Indicator -> {
+      Text("● ${component.label ?: ""}", color = parseColor(component.color))
+    }
+  }
+}
+
+private fun parseColor(hex: String): Color {
+  return try {
+    val cleaned = hex.removePrefix("#")
+    val colorLong = cleaned.toLong(16)
+    when (cleaned.length) {
+      6 -> Color(0xFF000000 or colorLong)
+      8 -> Color(colorLong)
+      else -> Color.Unspecified
+    }
+  } catch (_: Exception) {
+    Color.Unspecified
+  }
+}

@@ -78,7 +78,9 @@ val selectableVariants = listOf(
   "websiteProdSpinner",
   "websiteProdRelease",
   "githubProdSpinner",
-  "githubProdRelease"
+  "githubProdRelease",
+  "rinqProdDebug",
+  "rinqProdRelease"
 )
 
 wire {
@@ -428,6 +430,14 @@ android {
       buildConfigField("boolean", "MANAGES_APP_UPDATES", "false")
       buildConfigField("String", "APK_UPDATE_MANIFEST_URL", "null")
       buildConfigField("String", "BUILD_DISTRIBUTION_TYPE", "\"nightly\"")
+      buildConfigField("boolean", "LINK_DEVICE_UX_ENABLED", "true")
+    }
+
+    create("rinq") {
+      dimension = "distribution"
+      buildConfigField("boolean", "MANAGES_APP_UPDATES", "true")
+      buildConfigField("String", "APK_UPDATE_MANIFEST_URL", "null")
+      buildConfigField("String", "BUILD_DISTRIBUTION_TYPE", "\"rinq\"")
       buildConfigField("boolean", "LINK_DEVICE_UX_ENABLED", "true")
     }
 
