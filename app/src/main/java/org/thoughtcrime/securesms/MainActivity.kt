@@ -156,6 +156,7 @@ import org.thoughtcrime.securesms.main.chatNavGraphBuilder
 import org.thoughtcrime.securesms.main.navigateToDetailLocation
 import org.thoughtcrime.securesms.main.rememberDetailNavHostController
 import org.thoughtcrime.securesms.main.rememberFocusRequester
+import org.thoughtcrime.securesms.main.pluginsNavGraphBuilder
 import org.thoughtcrime.securesms.main.storiesNavGraphBuilder
 import org.thoughtcrime.securesms.mediasend.camerax.CameraXUtil
 import org.thoughtcrime.securesms.mediasend.v2.MediaSelectionActivity
@@ -478,6 +479,15 @@ class MainActivity : PassphraseRequiredActivity(), VoiceNoteMediaControllerOwner
           storiesNavGraphBuilder()
         }
 
+        val pluginsNavHostController = rememberDetailNavHostController(
+          onRequestFocus = rememberFocusRequester(
+            mainNavigationViewModel = mainNavigationViewModel,
+            currentListLocation = mainNavigationState.currentListLocation
+          ) { it == MainNavigationListLocation.PLUGINS }
+        ) {
+          pluginsNavGraphBuilder()
+        }
+
         LaunchedEffect(Unit) {
           suspend fun navigateToLocation(location: MainNavigationDetailLocation) {
             when (location) {
@@ -486,7 +496,7 @@ class MainActivity : PassphraseRequiredActivity(), VoiceNoteMediaControllerOwner
                   MainNavigationListLocation.CHATS, MainNavigationListLocation.ARCHIVE -> chatsNavHostController
                   MainNavigationListLocation.CALLS -> callsNavHostController
                   MainNavigationListLocation.STORIES -> storiesNavHostController
-                  MainNavigationListLocation.PLUGINS -> chatsNavHostController
+                  MainNavigationListLocation.PLUGINS -> pluginsNavHostController
                 }.navigateToDetailLocation(location)
               }
 
@@ -704,7 +714,10 @@ class MainActivity : PassphraseRequiredActivity(), VoiceNoteMediaControllerOwner
               }
 
               MainNavigationListLocation.PLUGINS -> {
-                // Plugin detail pane — empty for now
+                DetailsScreenNavHost(
+                  navHostController = pluginsNavHostController,
+                  contentLayoutData = contentLayoutData
+                )
               }
             }
           },

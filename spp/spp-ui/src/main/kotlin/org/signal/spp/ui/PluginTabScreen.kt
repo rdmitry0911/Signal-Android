@@ -1,32 +1,156 @@
 package org.signal.spp.ui
 
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Badge
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import org.signal.spp.host.PluginDiscovery
 
 /**
- * Plugin tab screen — shown when user selects the Plugins tab.
- * Lists discovered plugins and renders their UI slots.
+ * Plugin tab screen — discovers installed plugin APKs and shows them.
  */
 @Composable
 fun PluginTabScreen(modifier: Modifier = Modifier) {
-  Column(modifier = modifier.padding(16.dp)) {
+  val context = LocalContext.current
+  var plugins by remember { mutableStateOf<List<PluginDiscovery.DiscoveredPlugin>>(emptyList()) }
+
+  LaunchedEffect(Unit) {
+    plugins = PluginDiscovery(context).discoverPlugins()
+  }
+
+  Column(
+    modifier = modifier
+      .fillMaxSize()
+      .padding(16.dp)
+  ) {
     Text(
       text = "Plugins",
       style = MaterialTheme.typography.headlineMedium,
+      fontWeight = FontWeight.Bold,
       modifier = Modifier.padding(bottom = 16.dp)
     )
-    Text(
-      text = "No plugins installed. Install a plugin APK to get started.",
-      style = MaterialTheme.typography.bodyLarge,
-      color = MaterialTheme.colorScheme.onSurfaceVariant
+
+    if (plugins.isEmpty()) {
+      Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+      ) {
+        Text(
+          text = "No plugins installed",
+          style = MaterialTheme.typography.titleMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+          text = "Install a plugin APK to extend Rinq",
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+      }
+    } else {
+      LazyColumn(
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+      ) {
+        items(plugins) { plugin ->
+          PluginCard(plugin)
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun PluginCard(plugin: PluginDiscovery.DiscoveredPlugin) {
+  Card(
+    modifier = Modifier.fillMaxWidth(),
+    shape = RoundedCornerShape(12.dp),
+    colors = CardDefaults.cardColors(
+      containerColor = MaterialTheme.colorScheme.surfaceVariant
     )
+  ) {
+    Column(modifier = Modifier.padding(16.dp)) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = plugin.manifest.plugin.name,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold
+          )
+          Text(
+            text = "v${plugin.manifest.plugin.version}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+        }
+        Badge(
+          containerColor = MaterialTheme.colorScheme.primary
+        ) {
+          Text(
+            text = "Active",
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+          )
+        }
+      }
+
+      plugin.manifest.plugin.description?.let { desc ->
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+          text = desc,
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+      }
+
+      if (plugin.manifest.provides.isNotEmpty()) {
+        Spacer(modifier = Modifier.height(8.dp))
+        HorizontalDivider()
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          plugin.manifest.provides.values.forEach { provide ->
+            provide.slot?.let { slot ->
+              Badge(
+                containerColor = MaterialTheme.colorScheme.secondaryContainer
+              ) {
+                Text(
+                  text = slot,
+                  modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                  style = MaterialTheme.typography.labelSmall
+                )
+              }
+            }
+          }
+        }
+      }
+    }
   }
 }

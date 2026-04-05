@@ -237,6 +237,7 @@ public class ApplicationContext extends Application implements AppForegroundObse
               .addPostRender(() -> ActiveCallManager.clearNotifications(this))
               .addPostRender(RestoreOptimizedMediaJob::enqueueIfNecessary)
               .addPostRender(() -> AppDependencies.getPinnedMessageManager().scheduleIfNecessary())
+              .addPostRender(() -> org.thoughtcrime.securesms.spp.PluginSystem.INSTANCE.init(this))
               .execute();
 
     Log.d(TAG, "onCreate() took " + (System.currentTimeMillis() - startTime) + " ms");

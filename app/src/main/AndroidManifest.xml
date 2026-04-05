@@ -1627,4 +1627,12 @@
         </provider>
 
     </application>
+
+    <!-- SPP: discover plugin APKs that expose org.signal.spp.CONNECT -->
+    <queries>
+        <intent>
+            <action android:name="org.signal.spp.CONNECT" />
+        </intent>
+    </queries>
+
 </manifest>

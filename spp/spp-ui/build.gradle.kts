@@ -13,6 +13,7 @@ android {
 
 dependencies {
   implementation(project(":spp:spp-protocol"))
+  implementation(project(":spp:spp-host"))
   implementation(project(":core:ui"))
 
   platform(libs.androidx.compose.bom).let { composeBom ->
