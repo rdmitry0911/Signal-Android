@@ -1,0 +1,23 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="100dp"
+    android:height="28.5dp"
+    android:viewportWidth="560"
+    android:viewportHeight="160">
+  <!-- "Rinq" text rendered as paths — teal color -->
+  <!-- R -->
+  <path
+      android:fillColor="#FF64FFDA"
+      android:pathData="M30,20 L30,140 L50,140 L50,95 L75,95 L100,140 L125,140 L95,90 C110,85 120,72 120,55 C120,33 103,20 75,20 Z M50,40 L75,40 C93,40 100,47 100,55 C100,63 93,75 75,75 L50,75 Z"/>
+  <!-- i -->
+  <path
+      android:fillColor="#FF64FFDA"
+      android:pathData="M150,50 L170,50 L170,140 L150,140 Z M150,20 L170,20 L170,40 L150,40 Z"/>
+  <!-- n -->
+  <path
+      android:fillColor="#FF64FFDA"
+      android:pathData="M195,50 L215,50 L215,65 C220,55 235,48 250,48 C275,48 290,62 290,90 L290,140 L270,140 L270,92 C270,72 260,65 245,65 C230,65 215,75 215,95 L215,140 L195,140 Z"/>
+  <!-- q -->
+  <path
+      android:fillColor="#FF64FFDA"
+      android:pathData="M370,50 L370,60 C362,52 350,48 338,48 C310,48 290,70 290,95 C290,120 310,142 338,142 C350,142 362,138 370,130 L370,160 L390,160 L390,50 Z M340,125 C320,125 310,110 310,95 C310,80 320,65 340,65 C360,65 370,80 370,95 C370,110 360,125 340,125 Z"/>
+</vector>

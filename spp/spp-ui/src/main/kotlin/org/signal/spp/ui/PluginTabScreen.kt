@@ -1,5 +1,7 @@
 package org.signal.spp.ui
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -17,8 +19,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -36,6 +40,8 @@ import org.signal.spp.host.PluginDiscovery
 /**
  * Plugin tab screen — discovers installed plugin APKs and shows them.
  */
+private const val PLUGIN_CATALOG_URL = "https://abxdev.com/downloads#rinq-plugins"
+
 @Composable
 fun PluginTabScreen(modifier: Modifier = Modifier) {
   val context = LocalContext.current
@@ -45,42 +51,56 @@ fun PluginTabScreen(modifier: Modifier = Modifier) {
     plugins = PluginDiscovery(context).discoverPlugins()
   }
 
-  Column(
-    modifier = modifier
-      .fillMaxSize()
-      .padding(16.dp)
-  ) {
-    Text(
-      text = "Plugins",
-      style = MaterialTheme.typography.headlineMedium,
-      fontWeight = FontWeight.Bold,
-      modifier = Modifier.padding(bottom = 16.dp)
-    )
-
-    if (plugins.isEmpty()) {
-      Column(
-        modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
+  Scaffold(
+    modifier = modifier,
+    floatingActionButton = {
+      FloatingActionButton(
+        onClick = {
+          context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PLUGIN_CATALOG_URL)))
+        }
       ) {
-        Text(
-          text = "No plugins installed",
-          style = MaterialTheme.typography.titleMedium,
-          color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-          text = "Install a plugin APK to extend Rinq",
-          style = MaterialTheme.typography.bodyMedium,
-          color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        Text("+", style = MaterialTheme.typography.headlineSmall)
       }
-    } else {
-      LazyColumn(
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-      ) {
-        items(plugins) { plugin ->
-          PluginCard(plugin)
+    }
+  ) { padding ->
+    Column(
+      modifier = Modifier
+        .fillMaxSize()
+        .padding(padding)
+        .padding(16.dp)
+    ) {
+      Text(
+        text = "Plugins",
+        style = MaterialTheme.typography.headlineMedium,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(bottom = 16.dp)
+      )
+
+      if (plugins.isEmpty()) {
+        Column(
+          modifier = Modifier.fillMaxSize(),
+          verticalArrangement = Arrangement.Center,
+          horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+          Text(
+            text = "No plugins installed",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+          Spacer(modifier = Modifier.height(8.dp))
+          Text(
+            text = "Install a plugin APK to extend Rinq",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+        }
+      } else {
+        LazyColumn(
+          verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+          items(plugins) { plugin ->
+            PluginCard(plugin)
+          }
         }
       }
     }

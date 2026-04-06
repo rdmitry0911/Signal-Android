@@ -1,4 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name" translatable="false">Rinq</string>
+    <string name="RegistrationActivity_take_privacy_with_you_be_yourself_in_every_message">Private messaging\nwith plugins.</string>
+    <string name="RegistrationActivity_terms_and_privacy">Rinq is based on Signal\nTerms &amp; Privacy Policy</string>
+    <string name="HelpSettingsFragment__signal_is_a_501c3">Rinq is based on Signal</string>
+    <string name="GrantPermissionsFragment__to_help_you_message_people_you_know">To help you message people you know, Rinq will request these permissions. </string>
+    <string name="GrantPermissionsFragment__find_people_you_know">Find people you know. Your contacts are encrypted and not visible to the service.</string>
+    <string name="WelcomeFragment_restore_action_scan_qr">Scan a QR code from your current account to get started quickly</string>
+    <string name="WelcomeFragment_restore_action_reinstalling">Or you\'re reinstalling Rinq on the same device</string>
 </resources>
