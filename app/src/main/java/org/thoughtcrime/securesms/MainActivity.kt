@@ -357,7 +357,7 @@ class MainActivity : PassphraseRequiredActivity(), VoiceNoteMediaControllerOwner
           MainNavigationListLocation.ARCHIVE -> toolbarViewModel.presentToolbarForConversationListArchiveFragment()
           MainNavigationListLocation.CALLS -> toolbarViewModel.presentToolbarForCallLogFragment()
           MainNavigationListLocation.STORIES -> toolbarViewModel.presentToolbarForStoriesLandingFragment()
-          MainNavigationListLocation.PLUGINS -> toolbarViewModel.presentToolbarForConversationListFragment()
+          MainNavigationListLocation.PLUGINS -> toolbarViewModel.presentToolbarForPlugins()
         }
       }
 

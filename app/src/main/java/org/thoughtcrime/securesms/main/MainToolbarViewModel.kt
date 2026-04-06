@@ -98,6 +98,10 @@ class MainToolbarViewModel : ViewModel() {
     setToolbarMode(MainToolbarMode.FULL, destination = MainNavigationListLocation.CALLS)
   }
 
+  fun presentToolbarForPlugins() {
+    setToolbarMode(MainToolbarMode.FULL, destination = MainNavigationListLocation.PLUGINS)
+  }
+
   fun presentToolbarForMultiselect() {
     setToolbarMode(MainToolbarMode.ACTION_MODE)
   }

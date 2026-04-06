@@ -2,6 +2,7 @@ package org.signal.spp.ui
 
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -81,7 +82,14 @@ fun PluginTabScreen(modifier: Modifier = Modifier) {
         Spacer(modifier = Modifier.height(24.dp))
         Button(
           onClick = {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PLUGIN_CATALOG_URL)))
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+              setDataAndType(Uri.parse("market://search?q=rinq+plugin"), "")
+            }
+            if (intent.resolveActivity(context.packageManager) != null) {
+              context.startActivity(intent)
+            } else {
+              context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PLUGIN_CATALOG_URL)))
+            }
           }
         ) {
           Text("Get Plugins")
