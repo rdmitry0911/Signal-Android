@@ -12,17 +12,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Badge
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -51,56 +49,50 @@ fun PluginTabScreen(modifier: Modifier = Modifier) {
     plugins = PluginDiscovery(context).discoverPlugins()
   }
 
-  Scaffold(
-    modifier = modifier,
-    floatingActionButton = {
-      FloatingActionButton(
-        onClick = {
-          context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PLUGIN_CATALOG_URL)))
-        }
-      ) {
-        Text("+", style = MaterialTheme.typography.headlineSmall)
-      }
-    }
-  ) { padding ->
-    Column(
-      modifier = Modifier
-        .fillMaxSize()
-        .padding(padding)
-        .padding(16.dp)
-    ) {
-      Text(
-        text = "Plugins",
-        style = MaterialTheme.typography.headlineMedium,
-        fontWeight = FontWeight.Bold,
-        modifier = Modifier.padding(bottom = 16.dp)
-      )
+  Column(
+    modifier = modifier
+      .fillMaxSize()
+      .padding(16.dp)
+  ) {
+    Text(
+      text = "Plugins",
+      style = MaterialTheme.typography.headlineMedium,
+      fontWeight = FontWeight.Bold,
+      modifier = Modifier.padding(bottom = 16.dp)
+    )
 
-      if (plugins.isEmpty()) {
-        Column(
-          modifier = Modifier.fillMaxSize(),
-          verticalArrangement = Arrangement.Center,
-          horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-          Text(
-            text = "No plugins installed",
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-          )
-          Spacer(modifier = Modifier.height(8.dp))
-          Text(
-            text = "Install a plugin APK to extend Rinq",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-          )
-        }
-      } else {
-        LazyColumn(
-          verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-          items(plugins) { plugin ->
-            PluginCard(plugin)
+    if (plugins.isEmpty()) {
+      Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+      ) {
+        Text(
+          text = "No plugins installed",
+          style = MaterialTheme.typography.titleMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+          text = "Install a plugin APK to extend Rinq",
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(24.dp))
+        Button(
+          onClick = {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PLUGIN_CATALOG_URL)))
           }
+        ) {
+          Text("Get Plugins")
+        }
+      }
+    } else {
+      LazyColumn(
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+      ) {
+        items(plugins) { plugin ->
+          PluginCard(plugin)
         }
       }
     }
