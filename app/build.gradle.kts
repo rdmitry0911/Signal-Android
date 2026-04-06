@@ -435,6 +435,7 @@ android {
 
     create("rinq") {
       dimension = "distribution"
+      applicationIdSuffix = ".rinq"
       buildConfigField("boolean", "MANAGES_APP_UPDATES", "true")
       buildConfigField("String", "APK_UPDATE_MANIFEST_URL", "null")
       buildConfigField("String", "BUILD_DISTRIBUTION_TYPE", "\"rinq\"")
