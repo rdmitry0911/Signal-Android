@@ -224,7 +224,13 @@ class MainActivity : PassphraseRequiredActivity(), VoiceNoteMediaControllerOwner
 
   private val mainNavigationViewModel: MainNavigationViewModel by viewModel {
     val startingTab = intent.extras?.getSerializableCompat(KEY_STARTING_TAB, MainNavigationListLocation::class.java)
-    MainNavigationViewModel(it.createSavedStateHandle(), startingTab ?: MainNavigationListLocation.CHATS)
+    val defaultTab = if (!org.thoughtcrime.securesms.keyvalue.SignalStore.account.isRegistered &&
+        org.thoughtcrime.securesms.spp.PluginSystem.hasAccountManagerPlugin()) {
+      MainNavigationListLocation.PLUGINS
+    } else {
+      MainNavigationListLocation.CHATS
+    }
+    MainNavigationViewModel(it.createSavedStateHandle(), startingTab ?: defaultTab)
   }
 
   private val vitalsViewModel: VitalsViewModel by viewModel {
@@ -284,12 +290,16 @@ class MainActivity : PassphraseRequiredActivity(), VoiceNoteMediaControllerOwner
 
     AppForegroundObserver.addListener(object : AppForegroundObserver.Listener {
       override fun onForeground() {
-        mainNavigationViewModel.getNextMegaphone()
+        if (org.thoughtcrime.securesms.keyvalue.SignalStore.account.isRegistered) {
+          mainNavigationViewModel.getNextMegaphone()
+        }
       }
     })
 
-    UnreadPaymentsLiveData().observe(this) { unread ->
-      toolbarViewModel.setHasUnreadPayments(unread.isPresent)
+    if (org.thoughtcrime.securesms.keyvalue.SignalStore.account.isRegistered) {
+      UnreadPaymentsLiveData().observe(this) { unread ->
+        toolbarViewModel.setHasUnreadPayments(unread.isPresent)
+      }
     }
 
     lifecycleScope.launch {
@@ -677,6 +687,9 @@ class MainActivity : PassphraseRequiredActivity(), VoiceNoteMediaControllerOwner
                   }
 
                   MainNavigationListLocation.PLUGINS -> {
+                    LaunchedEffect(Unit) {
+                      onFirstRender()
+                    }
                     org.signal.spp.ui.PluginTabScreen(modifier = Modifier.fillMaxSize())
                   }
                 }

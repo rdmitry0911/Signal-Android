@@ -4,11 +4,13 @@ import android.content.Context
 import org.signal.core.util.logging.Log
 import org.signal.spp.host.PluginConnectionManager
 import org.signal.spp.host.PluginDiscovery
+import org.signal.spp.host.PluginHostBinder
 import org.signal.spp.host.PluginRegistry
 
 /**
  * Singleton entry point for the SPP plugin system.
  * Initialized once during app startup, provides access to plugin components.
+ * Discovers plugins, registers them, and auto-connects via bindService.
  */
 object PluginSystem {
 
@@ -23,7 +25,47 @@ object PluginSystem {
   lateinit var handlers: AndroidSignalHandlers
     private set
 
+  lateinit var hostBinder: PluginHostBinder
+    private set
+
   private var initialized = false
+
+  val discoveredPlugins = mutableListOf<PluginDiscovery.DiscoveredPlugin>()
+
+  private var earlyDiscovered = false
+
+  /**
+   * Lightweight discovery — only queries PackageManager for plugin manifests.
+   * Called early in Application.onCreate() before AppStartup,
+   * so PassphraseRequiredActivity can check hasAccountManagerPlugin().
+   * Does NOT bind services — that happens in full init().
+   */
+  fun earlyDiscover(context: Context) {
+    if (earlyDiscovered) return
+    earlyDiscovered = true
+
+    try {
+      val discovered = PluginDiscovery(context).discoverPlugins()
+      discoveredPlugins.clear()
+      discoveredPlugins.addAll(discovered)
+      android.util.Log.i("PluginSystem", "Early discovery: ${discovered.size} plugin(s)")
+
+      // If account manager plugin found and passphrase not yet created,
+      // auto-initialize so we skip the welcome/registration screens entirely.
+      if (hasAccountManagerPlugin()) {
+        if (!org.thoughtcrime.securesms.crypto.MasterSecretUtil.isPassphraseInitialized(context)) {
+          org.thoughtcrime.securesms.crypto.MasterSecretUtil.generateMasterSecret(
+            context,
+            org.thoughtcrime.securesms.crypto.MasterSecretUtil.UNENCRYPTED_PASSPHRASE
+          )
+          android.util.Log.i("PluginSystem", "Auto-initialized passphrase for plugin-managed flow")
+        }
+        org.thoughtcrime.securesms.util.TextSecurePreferences.setPromptedPushRegistration(context, true)
+      }
+    } catch (e: Exception) {
+      android.util.Log.w("PluginSystem", "Early discovery failed", e)
+    }
+  }
 
   fun init(context: Context) {
     if (initialized) return
@@ -32,10 +74,13 @@ object PluginSystem {
     Log.i(TAG, "Initializing plugin system")
 
     handlers = AndroidSignalHandlers()
+    hostBinder = PluginHostBinder(handlers)
     registry = PluginRegistry()
     connectionManager = PluginConnectionManager(context)
 
     val discovered = PluginDiscovery(context).discoverPlugins()
+    discoveredPlugins.clear()
+    discoveredPlugins.addAll(discovered)
     Log.i(TAG, "Discovered ${discovered.size} plugin(s)")
 
     for (plugin in discovered) {
@@ -48,6 +93,32 @@ object PluginSystem {
         )
       )
       Log.i(TAG, "Registered plugin: ${plugin.manifest.plugin.name} (${plugin.packageName})")
+
+      // Auto-connect to the plugin
+      val connected = connectionManager.connectPlugin(plugin)
+      if (connected) {
+        registry.updateStatus(pluginId, PluginRegistry.RegisteredPlugin.Status.Connecting)
+        Log.i(TAG, "Binding to plugin: $pluginId")
+      }
+    }
+  }
+
+  /**
+   * Returns true if an account-management plugin is installed.
+   * When present, the plugin takes over registration flow —
+   * Rinq skips the welcome screen and shows Plugins tab directly.
+   */
+  fun hasAccountManagerPlugin(): Boolean {
+    return discoveredPlugins.any { plugin ->
+      plugin.manifest.provides.values.any { it.slot == "navigation.tab" } &&
+        plugin.manifest.lifecycle.keepAlive
+    }
+  }
+
+  fun shutdown() {
+    if (initialized) {
+      connectionManager.disconnectAll()
+      Log.i(TAG, "Plugin system shut down")
     }
   }
 }

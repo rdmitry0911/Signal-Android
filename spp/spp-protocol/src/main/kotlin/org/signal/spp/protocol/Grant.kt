@@ -44,6 +44,9 @@ object SignalMethods {
   const val SEND_MESSAGE = "signal/sendMessage"
   const val READ_CONTACTS = "signal/readContacts"
   const val SHOW_NOTIFICATION = "signal/showNotification"
+  const val GET_ACCOUNT_STATE = "signal/getAccountState"
+  const val SET_ACCOUNT_STATE = "signal/setAccountState"
+  const val LINK_DEVICE = "signal/linkDevice"
 }
 
 /** Method name constants for plugin callbacks. */

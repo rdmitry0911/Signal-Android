@@ -33,20 +33,22 @@ class MainToolbarViewModel : ViewModel() {
   val state: StateFlow<MainToolbarState> = internalStateFlow
 
   fun refresh() {
-    viewModelScope.launch {
-      val self = withContext(SignalDispatchers.IO) {
-        Recipient.self().resolve()
-      }
+    if (SignalStore.account.isRegistered) {
+      viewModelScope.launch {
+        val self = withContext(SignalDispatchers.IO) {
+          Recipient.self().resolve()
+        }
 
-      internalStateFlow.update {
-        it.copy(self = self)
+        internalStateFlow.update {
+          it.copy(self = self)
+        }
       }
     }
 
     internalStateFlow.update {
       it.copy(
-        hasFailedBackups = BackupRepository.shouldDisplayBackupFailedIndicator() || BackupRepository.shouldDisplayBackupAlreadyRedeemedIndicator(),
-        isOutOfRemoteStorageSpace = BackupRepository.shouldDisplayOutOfRemoteStorageSpaceUx(),
+        hasFailedBackups = if (SignalStore.account.isRegistered) BackupRepository.shouldDisplayBackupFailedIndicator() || BackupRepository.shouldDisplayBackupAlreadyRedeemedIndicator() else false,
+        isOutOfRemoteStorageSpace = if (SignalStore.account.isRegistered) BackupRepository.shouldDisplayOutOfRemoteStorageSpaceUx() else false,
         hasPassphrase = !SignalStore.settings.passphraseDisabled
       )
     }

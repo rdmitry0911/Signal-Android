@@ -158,6 +158,10 @@ public class ApplicationContext extends Application implements AppForegroundObse
 
     super.onCreate();
 
+    // Early plugin discovery — needed before registration check in PassphraseRequiredActivity.
+    // Only discovers manifests via PackageManager, doesn't bind services yet.
+    org.thoughtcrime.securesms.spp.PluginSystem.INSTANCE.earlyDiscover(this);
+
     AppStartup.getInstance().addBlocking("sqlcipher-init", () -> {
                 SqlCipherLibraryLoader.load();
                 SignalDatabase.init(this,
@@ -237,7 +241,7 @@ public class ApplicationContext extends Application implements AppForegroundObse
               .addPostRender(() -> ActiveCallManager.clearNotifications(this))
               .addPostRender(RestoreOptimizedMediaJob::enqueueIfNecessary)
               .addPostRender(() -> AppDependencies.getPinnedMessageManager().scheduleIfNecessary())
-              .addPostRender(() -> org.thoughtcrime.securesms.spp.PluginSystem.INSTANCE.init(this))
+              .addBlocking("spp-plugins", () -> org.thoughtcrime.securesms.spp.PluginSystem.INSTANCE.init(this))
               .execute();
 
     Log.d(TAG, "onCreate() took " + (System.currentTimeMillis() - startTime) + " ms");

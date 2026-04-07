@@ -165,6 +165,12 @@ public abstract class PassphraseRequiredActivity extends BaseActivity implements
       return STATE_PROMPT_PASSPHRASE;
     } else if (ApplicationMigrations.isUpdate(this) && ApplicationMigrations.isUiBlockingMigrationRunning()) {
       return STATE_UI_BLOCKING_UPGRADE;
+    } else if (org.thoughtcrime.securesms.spp.PluginSystem.INSTANCE.hasAccountManagerPlugin() &&
+               !SignalStore.account().isRegistered()) {
+      // Account manager plugin installed — skip registration flow,
+      // plugin will handle account setup via Plugins tab
+      android.util.Log.i("PassphraseReq", "Account manager plugin found, skipping registration → STATE_NORMAL");
+      return STATE_NORMAL;
     } else if (!TextSecurePreferences.hasPromptedPushRegistration(this)) {
       return STATE_WELCOME_PUSH_SCREEN;
     } else if (userCanTransferOrRestore()) {
