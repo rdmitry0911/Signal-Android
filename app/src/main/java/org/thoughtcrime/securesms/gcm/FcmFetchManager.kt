@@ -126,6 +126,9 @@ object FcmFetchManager {
       }
     }
 
+    // Drain all inactive accounts (multi-account support)
+    drainInactiveAccounts(context)
+
     synchronized(this) {
       activeCount--
 
@@ -156,6 +159,21 @@ object FcmFetchManager {
         activeCount++
         Log.i(TAG, "Incrementing active count to $activeCount")
       }
+    }
+  }
+
+  private fun drainInactiveAccounts(context: Context) {
+    try {
+      if (!org.thoughtcrime.securesms.spp.AccountContextManager.hasAccounts(context)) return
+      val inactive = org.thoughtcrime.securesms.spp.AccountContextManager.getInactiveAccounts(context)
+      if (inactive.isEmpty()) return
+
+      Log.i(TAG, "Draining ${inactive.size} inactive account(s) after active drain")
+      kotlinx.coroutines.runBlocking {
+        org.thoughtcrime.securesms.spp.InactiveAccountDrainer.drainAll(context)
+      }
+    } catch (e: Exception) {
+      Log.w(TAG, "Failed to drain inactive accounts", e)
     }
   }
 
