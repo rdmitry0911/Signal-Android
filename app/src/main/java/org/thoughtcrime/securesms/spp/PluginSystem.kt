@@ -50,6 +50,18 @@ object PluginSystem {
       discoveredPlugins.addAll(discovered)
       android.util.Log.i("PluginSystem", "Early discovery: ${discovered.size} plugin(s)")
 
+      // Check if migration between standard ↔ multi-account mode is needed
+      if (AccountMigrator.checkAndMigrate(context)) {
+        android.util.Log.i("PluginSystem", "Account migration performed, restart required")
+        // Cold restart to pick up new data paths
+        val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+        if (intent != null) {
+          intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK)
+          context.startActivity(intent)
+        }
+        Runtime.getRuntime().exit(0)
+      }
+
       // If account manager plugin found and passphrase not yet created,
       // auto-initialize so we skip the welcome/registration screens entirely.
       if (hasAccountManagerPlugin()) {
