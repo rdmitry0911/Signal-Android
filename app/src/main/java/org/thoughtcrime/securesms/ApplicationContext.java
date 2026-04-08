@@ -144,8 +144,34 @@ public class ApplicationContext extends Application implements AppForegroundObse
 
   private static final String TAG = Log.tag(ApplicationContext.class);
 
+  /**
+   * When non-null, multi-account mode is active: all data paths (databases, dirs, prefs)
+   * are redirected to the per-account directory. Set early in onCreate before any DB init.
+   */
+  private @Nullable java.io.File activeAccountDir = null;
+
   public static ApplicationContext getInstance(Context context) {
     return (ApplicationContext) context.getApplicationContext();
+  }
+
+  @Override
+  public @NonNull java.io.File getDatabasePath(@NonNull String name) {
+    if (activeAccountDir != null) {
+      java.io.File dbDir = new java.io.File(activeAccountDir, "databases");
+      dbDir.mkdirs();
+      return new java.io.File(dbDir, name);
+    }
+    return super.getDatabasePath(name);
+  }
+
+  @Override
+  public @NonNull java.io.File getDir(@NonNull String name, int mode) {
+    if (activeAccountDir != null) {
+      java.io.File dir = new java.io.File(activeAccountDir, "app_" + name);
+      dir.mkdirs();
+      return dir;
+    }
+    return super.getDir(name, mode);
   }
 
   @Override
@@ -161,6 +187,15 @@ public class ApplicationContext extends Application implements AppForegroundObse
     // Early plugin discovery — needed before registration check in PassphraseRequiredActivity.
     // Only discovers manifests via PackageManager, doesn't bind services yet.
     org.thoughtcrime.securesms.spp.PluginSystem.INSTANCE.earlyDiscover(this);
+
+    // Multi-account: if an active account is set, redirect all data paths to its directory.
+    // Must happen BEFORE any database/store initialization.
+    String activeAccountId = org.thoughtcrime.securesms.spp.AccountContextManager.INSTANCE.getActiveAccountId(this);
+    if (activeAccountId != null) {
+      activeAccountDir = org.thoughtcrime.securesms.spp.AccountContextManager.INSTANCE.accountDir(this, activeAccountId);
+      activeAccountDir.mkdirs();
+      android.util.Log.i("ApplicationContext", "Multi-account mode: data dir = " + activeAccountDir.getAbsolutePath());
+    }
 
     AppStartup.getInstance().addBlocking("sqlcipher-init", () -> {
                 SqlCipherLibraryLoader.load();
