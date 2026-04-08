@@ -1,11 +1,17 @@
 package org.thoughtcrime.securesms.spp
 
+import android.content.Context
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.signal.core.util.logging.Log
+import org.signal.spp.host.PluginConnectionManager
 import org.signal.spp.host.SignalHandlers
 import org.signal.spp.protocol.SignalMethods
+import org.thoughtcrime.securesms.dependencies.AppDependencies
 import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.recipients.Recipient
 
@@ -14,18 +20,24 @@ import org.thoughtcrime.securesms.recipients.Recipient
  * Rinq is a donor — provides data and actions via API.
  * All business logic lives in plugins.
  */
-class AndroidSignalHandlers : SignalHandlers {
+class AndroidSignalHandlers(
+  private val appContext: Context
+) : SignalHandlers {
 
   companion object {
     private val TAG = Log.tag(AndroidSignalHandlers::class)
   }
 
+  /** Set after PluginSystem.init() creates the connection manager. */
+  var connectionManager: PluginConnectionManager? = null
+
   override suspend fun handle(method: String, params: JsonElement?): JsonElement {
     return when (method) {
       SignalMethods.GET_PROFILE -> handleGetProfile()
       SignalMethods.GET_ACCOUNT_STATE -> handleGetAccountState()
-      SignalMethods.SET_ACCOUNT_STATE -> handleSetAccountState(params)
+      SignalMethods.SWITCH_ACCOUNT -> handleSwitchAccount(params)
       SignalMethods.LINK_DEVICE -> handleLinkDevice(params)
+      SignalMethods.LIST_ACCOUNTS -> handleListAccounts()
       else -> throw UnsupportedOperationException("Unknown method: $method")
     }
   }
@@ -51,10 +63,6 @@ class AndroidSignalHandlers : SignalHandlers {
     }
   }
 
-  /**
-   * Returns current account state: registration status, identifiers, phone number.
-   * Plugin uses this to catalog accounts and manage switching.
-   */
   private fun handleGetAccountState(): JsonElement {
     val account = SignalStore.account
     return buildJsonObject {
@@ -65,7 +73,7 @@ class AndroidSignalHandlers : SignalHandlers {
       put("deviceId", account.deviceId)
       put("isPrimaryDevice", account.isPrimaryDevice)
       put("isLinkedDevice", account.isLinkedDevice)
-      // Profile name if available
+      put("activeAccountId", AccountContextManager.getActiveAccountId(appContext) ?: "")
       try {
         val self = Recipient.self()
         put("profileName", self.profileName.toString())
@@ -76,34 +84,72 @@ class AndroidSignalHandlers : SignalHandlers {
   }
 
   /**
-   * Swap account state. Plugin provides credentials to load.
-   * This triggers a full account context switch — databases, keys, connections.
-   *
-   * For now: stores account metadata for future swap. Full credential swap
-   * requires app restart and is handled by the account directory swap mechanism.
+   * List all configured accounts with metadata.
    */
-  private fun handleSetAccountState(params: JsonElement?): JsonElement {
-    Log.i(TAG, "setAccountState requested")
-    // TODO: implement full credential swap with directory-based account isolation
-    // For now, acknowledge the request
+  private fun handleListAccounts(): JsonElement {
+    val accounts = AccountContextManager.listAccounts(appContext)
+    val activeId = AccountContextManager.getActiveAccountId(appContext)
+
     return buildJsonObject {
-      put("status", "acknowledged")
-      put("requiresRestart", true)
+      put("accounts", buildJsonArray {
+        for (account in accounts) {
+          add(buildJsonObject {
+            val hash = AccountContextManager.aciHash(account.aci)
+            put("account_id", hash)
+            put("aci", account.aci)
+            put("e164", account.e164)
+            put("display_name", account.displayName)
+            put("is_active", hash == activeId)
+            put("pending_count", AccountContextManager.getPendingCount(appContext, hash))
+          })
+        }
+      })
     }
   }
 
   /**
-   * Trigger device linking flow. Returns instructions for the plugin
-   * to guide the user through QR scanning.
+   * Switch to a different account. Zero-copy: writes active_account file + cold restart.
    */
-  private fun handleLinkDevice(params: JsonElement?): JsonElement {
+  private fun handleSwitchAccount(params: JsonElement?): JsonElement {
+    val accountId = params?.jsonObject?.get("account_id")?.jsonPrimitive?.content
+      ?: return buildJsonObject { put("error", "account_id required") }
+
+    val credentials = AccountContextManager.getCredentials(appContext, accountId)
+      ?: return buildJsonObject { put("error", "Account not found: $accountId") }
+
+    Log.i(TAG, "Switching to account $accountId (${credentials.e164})")
+
+    // Write new active account
+    AccountContextManager.setActiveAccountId(appContext, accountId)
+
+    // Cold restart the app
+    val intent = appContext.packageManager.getLaunchIntentForPackage(appContext.packageName)
+    if (intent != null) {
+      intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK)
+      appContext.startActivity(intent)
+    }
+    Runtime.getRuntime().exit(0)
+
+    // This line is unreachable, but the compiler needs it
+    return buildJsonObject { put("status", "switching") }
+  }
+
+  /**
+   * Start device linking flow. Returns QR URL for plugin to display.
+   * Registration happens asynchronously; plugin notified via plugin/onLinkDeviceComplete.
+   */
+  private suspend fun handleLinkDevice(params: JsonElement?): JsonElement {
     Log.i(TAG, "linkDevice requested")
-    // The linking flow requires UI interaction (QR scanner).
-    // Return the intent info so the plugin can ask Rinq to open it.
-    return buildJsonObject {
-      put("status", "ready")
-      put("action", "org.thoughtcrime.securesms.LINK_DEVICE")
-      put("message", "Open link device screen to scan QR code from primary phone")
+    val cm = connectionManager
+      ?: return buildJsonObject { put("error", "Plugin system not initialized") }
+
+    return try {
+      LinkDeviceHandler.startLinking(appContext, params, cm)
+    } catch (e: Exception) {
+      Log.e(TAG, "linkDevice failed", e)
+      buildJsonObject {
+        put("error", e.message ?: "Unknown error")
+      }
     }
   }
 }

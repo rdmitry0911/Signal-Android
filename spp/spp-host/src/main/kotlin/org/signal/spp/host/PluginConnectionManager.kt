@@ -144,6 +144,13 @@ class PluginConnectionManager(private val context: Context) {
     notifyPlugin(pluginId, PluginMethods.REQUEST_INITIAL_UI, params)
   }
 
+  /** Send a fire-and-forget notification to ALL connected plugins. */
+  fun notifyAllPlugins(method: String, params: JsonElement?) {
+    for ((pluginId, _) in connections) {
+      notifyPlugin(pluginId, method, params)
+    }
+  }
+
   fun isConnected(pluginId: String): Boolean {
     return connections[pluginId]?.service != null
   }

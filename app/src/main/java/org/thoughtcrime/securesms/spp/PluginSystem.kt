@@ -73,10 +73,11 @@ object PluginSystem {
 
     Log.i(TAG, "Initializing plugin system")
 
-    handlers = AndroidSignalHandlers()
+    handlers = AndroidSignalHandlers(context.applicationContext)
     hostBinder = PluginHostBinder(handlers)
     registry = PluginRegistry()
     connectionManager = PluginConnectionManager(context)
+    handlers.connectionManager = connectionManager
 
     val discovered = PluginDiscovery(context).discoverPlugins()
     discoveredPlugins.clear()

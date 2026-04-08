@@ -46,6 +46,7 @@ object SignalMethods {
   const val SHOW_NOTIFICATION = "signal/showNotification"
   const val GET_ACCOUNT_STATE = "signal/getAccountState"
   const val SET_ACCOUNT_STATE = "signal/setAccountState"
+  const val SWITCH_ACCOUNT = "signal/switchAccount"
   const val LINK_DEVICE = "signal/linkDevice"
 }
 
@@ -60,4 +61,7 @@ object PluginMethods {
   const val UI_UPDATED = "plugin/uiUpdated"
   const val GET_STATUS = "plugin/getStatus"
   const val SHUTDOWN = "plugin/shutdown"
+  const val ON_LINK_DEVICE_COMPLETE = "plugin/onLinkDeviceComplete"
+  const val ON_ACCOUNT_SWITCHED = "plugin/onAccountSwitched"
+  const val ON_BACKGROUND_MESSAGE = "plugin/onBackgroundMessage"
 }
