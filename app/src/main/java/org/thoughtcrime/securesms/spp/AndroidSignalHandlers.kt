@@ -37,6 +37,7 @@ class AndroidSignalHandlers(
       SignalMethods.SWITCH_ACCOUNT -> handleSwitchAccount(params)
       SignalMethods.LINK_DEVICE -> handleLinkDevice(params)
       SignalMethods.LIST_ACCOUNTS -> handleListAccounts()
+      SignalMethods.UPDATE_PROFILE_CONFIG -> handleUpdateProfileConfig(params)
       else -> throw UnsupportedOperationException("Unknown method: $method")
     }
   }
@@ -168,6 +169,59 @@ class AndroidSignalHandlers(
       buildJsonObject {
         put("error", e.message ?: "Unknown error")
       }
+    }
+  }
+
+  /**
+   * Persist plugin-pushed display metadata for a host-managed
+   * account via AccountContextManager. Generic donor substrate
+   * called by plugins after `plugin/onLinkDeviceComplete` to
+   * push refreshed display metadata that should outlive the
+   * plugin's own AccountStore (e.g. survives plugin
+   * reinstall) — see `docs/multi-profile-acceptance-spec.md`
+   * MP-003: "Linked profile metadata should be refreshed
+   * through donor APIs such as signal/getProfile and persisted
+   * through signal/updateProfileConfig."
+   *
+   * Params (per signal-plugin-protocol-v2):
+   *   account_id   String (aciHash) — required; identifies the
+   *                host-managed account whose donor-side
+   *                credentials get the update. Plugins receive
+   *                this value in `plugin/onLinkDeviceComplete`.
+   *   display_name String — optional; if present and non-empty
+   *                replaces `AccountCredentials.displayName`.
+   *
+   * Multi-profile policy stays in the plugin: the donor only
+   * exposes this generic per-account substrate; what the plugin
+   * chooses to display is the plugin's decision. Other config
+   * fields (given_name / family_name / avatar) are reserved for
+   * future slices and not persisted in this revision.
+   */
+  private fun handleUpdateProfileConfig(params: JsonElement?): JsonElement {
+    val accountId = params?.jsonObject?.get("account_id")?.jsonPrimitive?.content
+      ?: return buildJsonObject { put("error", "account_id required") }
+    val existing = AccountContextManager.getCredentials(appContext, accountId)
+      ?: return buildJsonObject { put("error", "Account not found: $accountId") }
+
+    val displayName = params.jsonObject["display_name"]?.jsonPrimitive?.content
+    val updated = if (displayName != null && displayName.isNotEmpty()) {
+      existing.copy(displayName = displayName)
+    } else {
+      existing
+    }
+
+    if (updated != existing) {
+      AccountContextManager.saveCredentials(appContext, updated)
+      Log.i(TAG, "updateProfileConfig: persisted display_name='${displayName}' for $accountId")
+    } else {
+      Log.i(TAG, "updateProfileConfig: no-op for $accountId (no recognized fields)")
+    }
+
+    return buildJsonObject {
+      put("status", "ok")
+      put("account_id", accountId)
+      put("display_name", updated.displayName)
+      put("e164", updated.e164)
     }
   }
 }

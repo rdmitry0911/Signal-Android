@@ -48,6 +48,16 @@ object SignalMethods {
   const val SET_ACCOUNT_STATE = "signal/setAccountState"
   const val SWITCH_ACCOUNT = "signal/switchAccount"
   const val LINK_DEVICE = "signal/linkDevice"
+  // ANDROID_UI_E2E_001 A4c.4 — donor-side profile config persistence
+  // for plugins. Plugins push refreshed display metadata
+  // (display_name, given_name, family_name) for an account managed
+  // by the host; the donor persists per-account via
+  // AccountContextManager.updateCredentials so the next
+  // signal/getProfile call reflects the pushed values. Per the
+  // multi-profile acceptance spec MP-003: "Linked profile metadata
+  // should be refreshed through donor APIs such as
+  // signal/getProfile and persisted through signal/updateProfileConfig."
+  const val UPDATE_PROFILE_CONFIG = "signal/updateProfileConfig"
 }
 
 /** Method name constants for plugin callbacks. */
