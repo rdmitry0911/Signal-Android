@@ -80,7 +80,16 @@ val selectableVariants = listOf(
   "githubProdSpinner",
   "githubProdRelease",
   "rinqProdDebug",
-  "rinqProdRelease"
+  "rinqProdRelease",
+  // ANDROID_UI_E2E_001 substrate slice A1 — localfixture environment
+  // for Signal-Android emulator UI-to-result harness against the
+  // local Signal-Server -Ptest-server fixture. Debug and instrumentation
+  // are the only build types this slice exercises; release is left
+  // off the selectable list because the localfixture flavor is
+  // explicitly an emulator-only test artifact and must never be
+  // shipped.
+  "rinqLocalfixtureDebug",
+  "rinqLocalfixtureInstrumentation"
 )
 
 wire {
@@ -449,6 +458,126 @@ android {
 
       buildConfigField("String", "MOBILE_COIN_ENVIRONMENT", "\"mainnet\"")
       buildConfigField("String", "BUILD_ENVIRONMENT_TYPE", "\"Prod\"")
+    }
+
+    create("localfixture") {
+      // ANDROID_UI_E2E_001 substrate slice A1 — environment build flavor
+      // pointing the Signal-Android app at the local Signal-Server
+      // -Ptest-server fixture instead of production or staging Signal
+      // services. Used by the eventual A4 MP-003 activation/link
+      // UI-to-result test plus A5 follow-up scenarios.
+      //
+      // Per AGENTS.md "production Signal infrastructure is forbidden
+      // for required verification", this flavor exists exclusively to
+      // enable emulator-based testing against the local Java fixture
+      // started by Signal-Server/service/scripts/verify-test-server-fixture.sh
+      // and reused by verify-mp-007-s2/s3 verifiers.
+      //
+      // URL targets:
+      //   - Android emulator's host-loopback alias is 10.0.2.2 — the
+      //     fixture binds to 0.0.0.0:8080 (host port 8080) so the
+      //     emulator can reach it as http://10.0.2.2:8080.
+      //   - All chat / storage / cdn / cdsi / svr2 traffic is
+      //     redirected to the same host:port; the fixture services
+      //     them all (CDSI/SVR2 paths return mocked enclave responses
+      //     for the test-server profile).
+      //
+      // Public-params / trust-roots / MRENCLAVE values:
+      //   - The values below are HARVESTED from the local
+      //     -Ptest-server fixture's startup-time configuration
+      //     by Signal-Server/service/scripts/harvest-localfixture-constants.sh.
+      //     The harvester reads
+      //     `service/src/test/resources/config/test-secrets-bundle.yml`
+      //     for the zkConfig serverSecret and derives the matching
+      //     public params via libsignal-client's
+      //     `org.signal.libsignal.zkgroup.ServerSecretParams`.
+      //   - When the fixture's secrets change (rare — they are
+      //     baked into the test config), re-run the harvester and
+      //     refresh the values below.
+      //   - SVR2 MRENCLAVE values are MOCK placeholders for the
+      //     test-server profile — the fixture's SVR2 implementation
+      //     accepts any well-formed MRENCLAVE for handshake and
+      //     handshakes succeed against the mock enclave.
+      //
+      // Repository boundary: this flavor lives in Signal-Android only.
+      // Plugin policy (multi-profile UI, notification routing, etc.)
+      // remains in `rinq-plugins/multi-profile`. The flavor does NOT
+      // import any plugin-specific code.
+      //
+      // Subsequent slices:
+      //   - A2 — APK build + install + state-wipe orchestration
+      //   - A3 — Espresso/UiAutomator UI driver harness scaffolding
+      //   - A4 — MP-003 activation/link UI-to-result test
+      //   - A5 — MP-001/MP-009/MP-004/MP-005 follow-up scenarios
+      dimension = "environment"
+
+      applicationIdSuffix = ".localfixture"
+
+      // Host-loopback alias: Android emulator routes 10.0.2.2 to the
+      // host's localhost. The local Java -Ptest-server fixture binds
+      // application@0.0.0.0:8080 + admin@0.0.0.0:8081.
+      buildConfigField("String", "SIGNAL_URL", "\"http://10.0.2.2:8080\"")
+      buildConfigField("String", "STORAGE_URL", "\"http://10.0.2.2:8080\"")
+      buildConfigField("String", "SIGNAL_CDN_URL", "\"http://10.0.2.2:8080\"")
+      buildConfigField("String", "SIGNAL_CDN2_URL", "\"http://10.0.2.2:8080\"")
+      buildConfigField("String", "SIGNAL_CDN3_URL", "\"http://10.0.2.2:8080\"")
+      buildConfigField("String", "SIGNAL_CDSI_URL", "\"http://10.0.2.2:8080\"")
+      buildConfigField("String", "SIGNAL_SVR2_URL", "\"http://10.0.2.2:8080\"")
+
+      // SVR2 MRENCLAVE — mock placeholders for the test-server
+      // profile. The fixture's SVR2 implementation accepts any
+      // well-formed MRENCLAVE; legacy and current slots are kept
+      // distinct so the rotation logic exercises both paths.
+      buildConfigField("String", "SVR2_MRENCLAVE_LEGACY", "\"0000000000000000000000000000000000000000000000000000000000000000\"")
+      buildConfigField("String", "SVR2_MRENCLAVE", "\"0000000000000000000000000000000000000000000000000000000000000000\"")
+
+      // UNIDENTIFIED_SENDER_TRUST_ROOTS — sourced from
+      // `Signal-Server/service/src/test/resources/config/test-secrets-bundle.yml`'s
+      // `# Public key :` comment immediately above
+      // `unidentifiedDelivery.privateKey`. Run
+      // Signal-Server/service/scripts/harvest-localfixture-constants.sh
+      // to refresh; the harvester sanity-gates this value
+      // against the fixture source and exits 3 if it diverges.
+      buildConfigField("String[]", "UNIDENTIFIED_SENDER_TRUST_ROOTS", "new String[]{\"BS/lfaNHzWJDFSjarF+7KQcw//aEr8TPwu2QmV9Yyzt0\"}")
+
+      // ZKGROUP_SERVER_PUBLIC_PARAMS — derived from
+      // zkConfig-libsignal-0.42.serverSecret in
+      // service/src/test/resources/config/test-secrets-bundle.yml
+      // by ServerSecretParams.deserialize(secret).getPublicParams().
+      // Run harvest-localfixture-constants.sh to refresh.
+      buildConfigField("String", "ZKGROUP_SERVER_PUBLIC_PARAMS", "\"AAp8oB0D4EV2q7hSue3Kxzh1Vc88/nmLuRR9G3EefC0+CMcxJFQwDMgjFvFBKx3o6m9gJLevYiKcm/NxXX9WtnFMDHgDgfqHxbCi2rm20SgoHnuoph6XArmEOX6a1xLJVxgDtgfm1IbcyyqROXYxe9v2RvMUAnjbLI/fm0rXXhldjszlVR/wRpybX90RUjFyL/2Achttf3IC/ShWKkB6mWXwuFCcNfzeCCQ+w7cNnDbWscBcrhuou7HZvbt16/YdCXLyp+WdwS8ZkelpITvyK2hsPvf4oxaRLQfVRYXUMX55xpapbKH6PthuOzMVRkf+I3Xz3/bNjiQSlQkmAXlgB1YujgABYnJ6yJXQKP2mR4UJ3UYoGroYoafWycDa+vUYYozaUmzFjsBYWpYE+HyPJlJ2QaFTrpVqxX7NXsSbg8t35IvfWfZME9YBZ2eErDunwkaE4iDQhHl5IXAhbHDrr2QaJ68YIkn7lJSgFDKGFB2kb6BvDUGzcpI/CTHQi6WlCqQidQLJWDFFdlYjrUCQM2vvJtgyGrSc89jdXTFjM31aqmtcPWgWL0qv+RmK/BC392Nsu8WoSJcAE4yhccQuRSemtolgwewnjasoOFBNOPh4+pX55SwhyTVgtwl+NTNVNFydxGp9Me8ogRWElzwA9BFtNAgQtlfgIyZRTetFqLkYmIBDxwMcpizDKES5lPhV2uJJuzcMq/06mVQz2OrXgglWk01uN8U59pfNFpTZhcGQv+MHjwEAudq5eLpt3aFrdxJ7D26Fwl5j215SJ0yZo7vmSEML1vf7FaGh0IL57bRpCvdebB5WapSChUX+PPvCXohVjGrERFvQpeET6pydGGlEKYLWuWa3zFGmPvJJYZ/QfcmIP9zyhqzQT/7a7RIqFA==\"")
+
+      // GENERIC_SERVER_PUBLIC_PARAMS — staging-equivalent fallback
+      // until the harvester derives the local fixture's value. Used
+      // only by features unrelated to MP-003 link-device, so a
+      // placeholder is acceptable for A1.
+      buildConfigField("String", "GENERIC_SERVER_PUBLIC_PARAMS", "\"AHILOIrFPXX9laLbalbA9+L1CXpSbM/bTJXZGZiuyK1JaI6dK5FHHWL6tWxmHKYAZTSYmElmJ5z2A5YcirjO/yfoemE03FItyaf8W1fE4p14hzb5qnrmfXUSiAIVrhaXVwIwSzH6RL/+EO8jFIjJ/YfExfJ8aBl48CKHgu1+A6kWynhttonvWWx6h7924mIzW0Czj2ROuh4LwQyZypex4GuOPW8sgIT21KNZaafgg+KbV7XM1x1tF3XA17B4uGUaDbDw2O+nR1+U5p6qHPzmJ7ggFjSN6Utu+35dS1sS0P9N\"")
+
+      // BACKUP_SERVER_PUBLIC_PARAMS — staging-equivalent fallback;
+      // backup features are deferred beyond MP-007.
+      buildConfigField("String", "BACKUP_SERVER_PUBLIC_PARAMS", "\"AHYrGb9IfugAAJiPKp+mdXUx+OL9zBolPYHYQz6GI1gWjpEu5me3zVNSvmYY4zWboZHif+HG1sDHSuvwFd0QszSwuSF4X4kRP3fJREdTZ5MCR0n55zUppTwfHRW2S4sdQ0JGz7YDQIJCufYSKh0pGNEHL6hv79Agrdnr4momr3oXdnkpVBIp3HWAQ6IbXQVSG18X36GaicI1vdT0UFmTwU2KTneluC2eyL9c5ff8PcmiS+YcLzh0OKYQXB5ZfQ06d6DiINvDQLy75zcfUOniLAj0lGJiHxGczin/RXisKSR8\"")
+
+      buildConfigField("String", "MOBILE_COIN_ENVIRONMENT", "\"testnet\"")
+
+      // Captcha endpoints — local fixture serves these on the same
+      // host:port via the test-server's HTTP routes.
+      buildConfigField("String", "SIGNAL_CAPTCHA_URL", "\"http://10.0.2.2:8080/captchas/registration/generate.html\"")
+      buildConfigField("String", "RECAPTCHA_PROOF_URL", "\"http://10.0.2.2:8080/captchas/challenge/generate.html\"")
+
+      // libsignal-net Environment — fixed at compile time in
+      // libsignal-client. STAGING is the closest fallback; the
+      // legacy HTTP REST routes (registration, link device) used by
+      // MP-003 are configured via SIGNAL_URL above and don't depend
+      // on the libsignal-net Environment. Newer libsignal-net flows
+      // (CDSI contact discovery, SVR2 password recovery) will need
+      // a libsignal-client patch in a future substrate slice if they
+      // are exercised; A1-A5 of this Android workstream do not
+      // require them.
+      buildConfigField("org.signal.libsignal.net.Network.Environment", "LIBSIGNAL_NET_ENV", "org.signal.libsignal.net.Network.Environment.STAGING")
+      buildConfigField("int", "LIBSIGNAL_LOG_LEVEL", "org.signal.libsignal.protocol.logging.SignalProtocolLogger.DEBUG")
+
+      buildConfigField("String", "BUILD_ENVIRONMENT_TYPE", "\"LocalFixture\"")
+      buildConfigField("String", "STRIPE_PUBLISHABLE_KEY", "\"pk_test_sngOd8FnXNkpce9nPXawKrJD00kIDngZkD\"")
     }
 
     create("staging") {
