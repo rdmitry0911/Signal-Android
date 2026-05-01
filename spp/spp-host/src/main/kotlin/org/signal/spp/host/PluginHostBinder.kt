@@ -4,48 +4,61 @@ import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
 import org.signal.spp.IPluginCallback
 import org.signal.spp.ISignalPluginHost
-import org.signal.spp.protocol.JsonRpcRequest
-import org.signal.spp.protocol.JsonRpcResponse
-import org.signal.spp.protocol.RpcError
+import org.signal.spp.protocol.PluginRequestDispatcher
+import org.signal.spp.protocol.SignalCapabilityGate
 
 /**
- * AIDL binder that plugins call for signal methods.
- * Deserializes JSON-RPC, dispatches to SignalHandlers, returns JSON-RPC response.
+ * AIDL binder that plugins call for signal-namespace methods.
+ * Each plugin connection gets its OWN PluginHostBinder instance,
+ * scoped to that plugin's identity (`pluginId`) and approved
+ * capabilities (`approvedMethods` — derived from the plugin
+ * manifest's `requests` block at construction time, or
+ * dynamically via `lookupApprovedMethods` when grants/manifest
+ * change).
+ *
+ * Deserializes JSON-RPC, ENFORCES that the requested method is
+ * in the plugin's approved capability set, then dispatches to
+ * `SignalHandlers`. Methods outside the approved set return a
+ * JSON-RPC error with `CapabilityDenied` (-32001) and never
+ * reach the handler.
+ *
+ * SPP capability contract (per `docs/multi-profile-acceptance-spec.md`
+ * MP-011 Capability Grant Handling, `docs/signal-plugin-protocol-v2.md`
+ * §3.4 Grant Token):
+ *   - the plugin must not call donor methods without a grant;
+ *   - capability additions must be narrowly scoped per plugin;
+ *   - a plugin's binder may call only the methods listed in
+ *     that plugin's manifest `requests`.
  */
 class PluginHostBinder(
   private val handlers: SignalHandlers,
+  private val pluginId: String,
+  private val lookupApprovedMethods: () -> Set<String>,
   private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO)
 ) : ISignalPluginHost.Stub() {
 
   companion object {
     private const val TAG = "PluginHostBinder"
+
+    /**
+     * JSON-RPC error code for capability denial. Mirrors
+     * [SignalCapabilityGate.ERROR_CAPABILITY_DENIED] so callers
+     * that already imported the binder don't need a second
+     * import.
+     */
+    const val ERROR_CAPABILITY_DENIED: Int = SignalCapabilityGate.ERROR_CAPABILITY_DENIED
   }
 
   override fun sendMessage(jsonRpcMessage: String): String {
-    return try {
-      val request = Json.decodeFromString<JsonRpcRequest>(jsonRpcMessage)
-      Log.d(TAG, "signal/${request.method} id=${request.id}")
-
-      val result = runBlocking(Dispatchers.IO) {
-        handlers.handle(request.method, request.params)
-      }
-
-      Json.encodeToString(JsonRpcResponse.success(request.id, result))
-    } catch (e: Exception) {
-      Log.e(TAG, "Error handling message", e)
-      try {
-        val request = Json.decodeFromString<JsonRpcRequest>(jsonRpcMessage)
-        Json.encodeToString(JsonRpcResponse.error(request.id, -32603, e.message ?: "Internal error"))
-      } catch (_: Exception) {
-        Json.encodeToString(JsonRpcResponse.error(0, -32700, "Parse error: ${e.message}"))
-      }
-    }
+    Log.d(TAG, "[$pluginId] sendMessage")
+    return PluginRequestDispatcher.dispatchBlocking(
+      jsonRpcMessage = jsonRpcMessage,
+      pluginId = pluginId,
+      approvedMethods = lookupApprovedMethods(),
+      handler = { method, params -> handlers.handle(method, params) }
+    )
   }
 
   override fun sendAsync(jsonRpcMessage: String, callback: IPluginCallback?) {
@@ -54,7 +67,7 @@ class PluginHostBinder(
       try {
         callback?.onResponse(response)
       } catch (e: Exception) {
-        Log.w(TAG, "Callback failed", e)
+        Log.w(TAG, "[$pluginId] Callback failed", e)
       }
     }
   }

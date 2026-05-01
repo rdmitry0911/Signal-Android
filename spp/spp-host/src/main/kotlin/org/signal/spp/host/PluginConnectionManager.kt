@@ -24,8 +24,31 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * Manages bound service connections to plugin APKs.
  * Handles lifecycle, death rebinding, and message dispatch.
+ *
+ * Each plugin connection gets its OWN per-plugin
+ * `PluginHostBinder`, constructed via `hostBinderFactory` and
+ * delivered to the plugin via `ISignalPluginService.attachHost`
+ * after a successful bindService. The per-plugin binder enforces
+ * the plugin's manifest-declared capability set (only methods
+ * listed in the plugin's `requests` block can reach
+ * `SignalHandlers`); requests for any other signal-namespace
+ * method are rejected with JSON-RPC error code
+ * `PluginHostBinder.ERROR_CAPABILITY_DENIED` (-32001) and never
+ * reach the handler.
+ *
+ * Old plugins compiled against the pre-attachHost AIDL respond
+ * with `RemoteException UNKNOWN_TRANSACTION` when the donor
+ * calls `attachHost`; the call site swallows it so legacy
+ * plugins continue functioning for donor->plugin calls only.
+ *
+ * Note: Kotlin block comments nest, so phrases like
+ * `signal/<verb>` are used in place of literal
+ * slash-star-slash sequences inside KDoc.
  */
-class PluginConnectionManager(private val context: Context) {
+class PluginConnectionManager(
+  private val context: Context,
+  private val hostBinderFactory: ((pluginId: String) -> PluginHostBinder)? = null
+) {
 
   companion object {
     private const val TAG = "PluginConnMgr"
@@ -62,6 +85,27 @@ class PluginConnectionManager(private val context: Context) {
         connections[pluginId] = PluginConnection(pluginId, discovered.packageName, service, this)
         _connectedPlugins.value = connections.keys.toSet()
         Log.i(TAG, "Connected to plugin: $pluginId")
+
+        // Deliver a PER-PLUGIN host binder so the plugin can
+        // make signal-namespace calls back into the donor
+        // (e.g. signal/linkDevice) AND so the donor can enforce
+        // capability denial against the plugin's manifest
+        // requests. Legacy plugins compiled against the
+        // pre-attachHost AIDL respond with UNKNOWN_TRANSACTION
+        // (RemoteException); swallow so donor->plugin calls
+        // keep working.
+        val factory = hostBinderFactory
+        if (factory != null) {
+          try {
+            val perPluginHost = factory(pluginId)
+            service.attachHost(perPluginHost)
+            Log.i(TAG, "attachHost delivered to plugin: $pluginId")
+          } catch (e: android.os.RemoteException) {
+            Log.w(TAG, "attachHost not supported by $pluginId (legacy AIDL): ${e.message}")
+          } catch (e: Exception) {
+            Log.w(TAG, "attachHost failed for $pluginId", e)
+          }
+        }
       }
 
       override fun onServiceDisconnected(name: ComponentName) {

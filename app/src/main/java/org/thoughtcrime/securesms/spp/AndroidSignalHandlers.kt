@@ -137,11 +137,36 @@ class AndroidSignalHandlers(
   /**
    * Start device linking flow. Returns QR URL for plugin to display.
    * Registration happens asynchronously; plugin notified via plugin/onLinkDeviceComplete.
+   *
+   * ANDROID_UI_E2E_001 A4c.1 — for the `localfixture` build
+   * environment we short-circuit `ProvisioningSocket` and return a
+   * deterministic synthetic `sgnl://linkdevice` URL so the
+   * UI-to-result test can assert URL display from the rendered
+   * Link control without requiring the local Signal-Server fixture
+   * provisioning round-trip in this slice. A4c.3 (fixture
+   * primary-device provisioning) covers the real network path.
+   * The UI/SPP boundary the moderator routed (plugin → host
+   * binder → AndroidSignalHandlers.handle) is exercised
+   * end-to-end exactly as in production; only the network
+   * call inside `LinkDeviceHandler.startLinking` is bypassed
+   * for this build environment.
    */
   private suspend fun handleLinkDevice(params: JsonElement?): JsonElement {
     Log.i(TAG, "linkDevice requested")
     val cm = connectionManager
       ?: return buildJsonObject { put("error", "Plugin system not initialized") }
+
+    if (org.thoughtcrime.securesms.BuildConfig.FLAVOR_environment == "localfixture") {
+      val deviceName = params?.jsonObject?.get("device_name")?.jsonPrimitive?.content ?: "Rinq"
+      val sessionId = System.currentTimeMillis().toString()
+      val syntheticUrl =
+        "sgnl://linkdevice?uuid=fixture-$sessionId&pub_key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+      Log.i(TAG, "linkDevice (localfixture stub): returning synthetic URL session=$sessionId device=$deviceName")
+      return buildJsonObject {
+        put("qr_url", syntheticUrl)
+        put("session_id", sessionId)
+      }
+    }
 
     return try {
       LinkDeviceHandler.startLinking(appContext, params, cm)

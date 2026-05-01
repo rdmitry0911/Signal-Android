@@ -25,9 +25,6 @@ object PluginSystem {
   lateinit var handlers: AndroidSignalHandlers
     private set
 
-  lateinit var hostBinder: PluginHostBinder
-    private set
-
   private var initialized = false
 
   val discoveredPlugins = mutableListOf<PluginDiscovery.DiscoveredPlugin>()
@@ -86,9 +83,29 @@ object PluginSystem {
     Log.i(TAG, "Initializing plugin system")
 
     handlers = AndroidSignalHandlers(context.applicationContext)
-    hostBinder = PluginHostBinder(handlers)
     registry = PluginRegistry()
-    connectionManager = PluginConnectionManager(context)
+    // Per-plugin host-binder factory: each plugin connection
+    // gets its OWN PluginHostBinder, scoped to that plugin's id
+    // and approved capabilities. The lookup is dynamic so
+    // future grant updates take effect without rebuilding the
+    // binder. The plugin's manifest `requests` map keys are the
+    // approved signal-namespace methods; methods outside that
+    // set are rejected with capability-denied (-32001) and
+    // never reach AndroidSignalHandlers.
+    connectionManager = PluginConnectionManager(context) { pluginId ->
+      PluginHostBinder(
+        handlers = handlers,
+        pluginId = pluginId,
+        lookupApprovedMethods = {
+          registry.get(pluginId)
+            ?.manifest
+            ?.requests
+            ?.keys
+            ?.toSet()
+            ?: emptySet()
+        }
+      )
+    }
     handlers.connectionManager = connectionManager
 
     val discovered = PluginDiscovery(context).discoverPlugins()
