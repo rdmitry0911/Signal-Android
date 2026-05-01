@@ -194,6 +194,21 @@ private val DefaultJson = Json {
  * `plugin/onUIAction` handler expects. The wire shape mirrors
  * Signal-Desktop's `dispatchUiAction(slot, action)` payload —
  * `{ method, params }`.
+ *
+ * NOTE: aligning this dispatch payload with the canonical Rust
+ * `OnUiActionParams { slot, action_method, params, call_id?,
+ * slot_instance_id? }` shape (`crates/spp-protocol/src/methods/plugin.rs`)
+ * is a follow-on slice that requires (a) the Android plugin
+ * service request handler to consume the canonical `action_method`
+ * key (the current `MultiProfileService.handleUIAction` reads
+ * `params.method`), and (b) a UI-to-result test that taps a
+ * rendered descriptor button and asserts a captured donor/plugin
+ * payload or persisted plugin state. Per audit decision
+ * `commit-approval/decisions/COMMIT_DECISION_req_20260501T165000Z_android_ui_e2e_a4b_uiaction_discriminator.md`
+ * blocking finding #1, that change is deferred so this slice
+ * stays scoped to the descriptor decode/render half (the half
+ * the live A4a navigator already verifies by asserting
+ * `descriptorTitlePresent=true`).
  */
 private fun uiActionToJson(action: UiAction, json: Json): JsonElement {
   return when (action) {

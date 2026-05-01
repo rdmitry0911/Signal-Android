@@ -1,8 +1,10 @@
 package org.signal.spp.protocol
 
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNames
 
 /**
  * UI Descriptor Language — wire-compatible with Rust spp-protocol UiDescriptor.
@@ -27,11 +29,40 @@ sealed class UiComponent {
   @Serializable @SerialName("grid")
   data class Grid(val columns: Int, val children: List<UiComponent> = emptyList()) : UiComponent()
 
+  /**
+   * Text component. Canonical Rust field name is `value`
+   * (`crates/spp-protocol/src/ui_descriptor.rs`). The
+   * `@JsonNames("value", "content")` alias accepts the legacy
+   * `content` key emitted by some Kotlin-native plugin
+   * implementations (e.g. rinq-multiprofile-plugin's
+   * `MultiProfileService.kt` emits `"content"`); the donor
+   * normalizes to the canonical `value` on decode. Generic —
+   * no plugin name hard-coded.
+   */
+  @OptIn(ExperimentalSerializationApi::class)
   @Serializable @SerialName("text")
-  data class Text(val value: String, val style: TextStyle? = null, val color: String? = null) : UiComponent()
+  data class Text(
+    @JsonNames("value", "content") val value: String,
+    val style: TextStyle? = null,
+    val color: String? = null
+  ) : UiComponent()
 
+  /**
+   * Button component. Canonical Rust field name is `title`
+   * (`crates/spp-protocol/src/ui_descriptor.rs`). The
+   * `@JsonNames("title", "label")` alias accepts the legacy
+   * `label` key emitted by some Kotlin-native plugin
+   * implementations; canonical wire is preferred and produced
+   * on encode.
+   */
+  @OptIn(ExperimentalSerializationApi::class)
   @Serializable @SerialName("button")
-  data class Button(val title: String, val icon: String? = null, val style: ButtonStyle? = null, val action: UiAction) : UiComponent()
+  data class Button(
+    @JsonNames("title", "label") val title: String,
+    val icon: String? = null,
+    val style: ButtonStyle? = null,
+    val action: UiAction
+  ) : UiComponent()
 
   @Serializable @SerialName("image")
   data class Image(val src: String, val width: Int? = null, val height: Int? = null) : UiComponent()
@@ -86,17 +117,38 @@ data class ListItem(
   val action: UiAction? = null
 )
 
+/**
+ * UI action wire shape — wire-compatible with Rust spp-protocol
+ * `UiAction` (`crates/spp-protocol/src/ui_descriptor.rs`):
+ * `#[serde(tag = "type", rename_all = "snake_case")]` produces
+ * the canonical flat tagged JSON
+ * `{"type":"plugin_call","method":"...","params":{...}}`.
+ *
+ * kotlinx-serialization defaults the polymorphic class
+ * discriminator field to `"type"`, so the SerialName values
+ * below align with Rust's snake_case enum-variant rename to make
+ * Android decode the canonical wire shape any rinq-plugin
+ * produces. Bug fix: the prior PascalCase SerialNames
+ * (`"PluginCall"` / `"Navigate"` / `"OpenUrl"` / `"Submit"`) were
+ * inherited from kotlinx defaults but never matched what plugins
+ * actually emit, which caused
+ * `Serializer for subclass 'plugin_call' is not found in the
+ * polymorphic scope of 'UiAction'` and surfaced as the
+ * `Plugin UI load error` sentinel in `PluginDetailScreen` (see
+ * decision
+ * `commit-approval/decisions/COMMIT_DECISION_req_20260501T161000Z_android_ui_e2e_a4a_bis_plugin_ui_launcher_v2.md`).
+ */
 @Serializable
 sealed class UiAction {
-  @Serializable @SerialName("PluginCall")
+  @Serializable @SerialName("plugin_call")
   data class PluginCall(val method: String, val params: Map<String, JsonElement> = emptyMap()) : UiAction()
 
-  @Serializable @SerialName("Navigate")
+  @Serializable @SerialName("navigate")
   data class Navigate(val target: String, val params: Map<String, JsonElement> = emptyMap()) : UiAction()
 
-  @Serializable @SerialName("OpenUrl")
+  @Serializable @SerialName("open_url")
   data class OpenUrl(val url: String) : UiAction()
 
-  @Serializable @SerialName("Submit")
+  @Serializable @SerialName("submit")
   data class Submit(val method: String) : UiAction()
 }

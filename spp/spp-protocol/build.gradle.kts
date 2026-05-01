@@ -17,4 +17,5 @@ kotlin {
 
 dependencies {
   implementation(libs.kotlinx.serialization.json)
+  testImplementation(testLibs.junit.junit)
 }
