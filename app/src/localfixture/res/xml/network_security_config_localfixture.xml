@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  ANDROID_UI_E2E_001 substrate slice A2 — network security config
+  for the localfixture build flavor. Scoped narrowly: cleartext
+  HTTP is permitted ONLY for the Android emulator's host-loopback
+  alias (10.0.2.2) and the literal IPv4 loopback (127.0.0.1).
+  Everything else still inherits Android's secure-by-default
+  HTTPS-only policy.
+
+  This config is sourced by `app/src/localfixture/AndroidManifest.xml`
+  via `<application android:networkSecurityConfig=...>` and is
+  active ONLY for the rinqLocalfixture* build variants (debug and
+  instrumentation). Production rinqProd, staging, and the rest of
+  the Play/website/github/nightly distributions remain unaffected.
+
+  The localfixture APK targets the local Java Signal-Server
+  -Ptest-server fixture at http://10.0.2.2:8080 (host-loopback
+  from the emulator). Without this override the Android 9+ default
+  NetworkSecurityConfig blocks cleartext traffic outright; the
+  rinqLocalfixtureDebug APK would fail to reach the fixture for
+  registration / link-device / message / call flows in the
+  eventual A4 MP-003 UI-to-result test.
+-->
+<network-security-config>
+  <domain-config cleartextTrafficPermitted="true">
+    <domain includeSubdomains="false">10.0.2.2</domain>
+    <domain includeSubdomains="false">127.0.0.1</domain>
+    <domain includeSubdomains="false">localhost</domain>
+  </domain-config>
+</network-security-config>

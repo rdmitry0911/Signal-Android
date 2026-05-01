@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  ANDROID_UI_E2E_001 substrate slice A2 — manifest overlay for the
+  rinqLocalfixture* build variants. Adds android:networkSecurityConfig
+  pointing at the cleartext-permissive XML committed in
+  app/src/localfixture/res/xml/network_security_config_localfixture.xml.
+
+  Repository boundary: only the localfixture flavor sourceSet
+  receives this overlay. Production rinqProd, staging,
+  Play/website/github/nightly distributions inherit the default
+  HTTPS-only policy. This file MUST NOT add any feature, capability,
+  or permission that would leak into a non-fixture build.
+
+  Manifest merger semantics: this file is merged INTO the main
+  manifest's <application> element (and all activity/service
+  declarations are inherited from main). The only addition is the
+  networkSecurityConfig attribute on <application>.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+          xmlns:tools="http://schemas.android.com/tools">
+
+    <application
+        android:networkSecurityConfig="@xml/network_security_config_localfixture"
+        tools:replace="android:networkSecurityConfig" />
+
+</manifest>
