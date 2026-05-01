@@ -1,10 +1,6 @@
 package org.thoughtcrime.securesms.spp
 
 import android.content.Context
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -14,9 +10,7 @@ import kotlinx.serialization.json.put
 import org.signal.core.util.logging.Log
 import org.signal.spp.host.PluginConnectionManager
 import org.signal.spp.host.SignalHandlers
-import org.signal.spp.protocol.PluginMethods
 import org.signal.spp.protocol.SignalMethods
-import org.thoughtcrime.securesms.dependencies.AppDependencies
 import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.recipients.Recipient
 
@@ -31,16 +25,6 @@ class AndroidSignalHandlers(
 
   companion object {
     private val TAG = Log.tag(AndroidSignalHandlers::class)
-
-    /**
-     * Delay between handleLinkDevice (localfixture stub)
-     * returning the synthetic URL and firing the synthetic
-     * `plugin/onLinkDeviceComplete`. Long enough for the
-     * plugin to render the URL and the verifier to capture a
-     * pre-completion dump; short enough that the verifier
-     * does not need to wait minutes. ANDROID_UI_E2E_001 A4c.2.
-     */
-    private const val LOCALFIXTURE_LINK_COMPLETION_DELAY_MS: Long = 1500
   }
 
   /** Set after PluginSystem.init() creates the connection manager. */
@@ -153,62 +137,29 @@ class AndroidSignalHandlers(
    * Start device linking flow. Returns QR URL for plugin to display.
    * Registration happens asynchronously; plugin notified via plugin/onLinkDeviceComplete.
    *
-   * ANDROID_UI_E2E_001 A4c.1 — for the `localfixture` build
-   * environment we short-circuit `ProvisioningSocket` and return a
-   * deterministic synthetic `sgnl://linkdevice` URL so the
-   * UI-to-result test can assert URL display from the rendered
-   * Link control without requiring the local Signal-Server fixture
-   * provisioning round-trip in this slice. A4c.3 (fixture
-   * primary-device provisioning) covers the real network path.
-   * The UI/SPP boundary the moderator routed (plugin → host
-   * binder → AndroidSignalHandlers.handle) is exercised
-   * end-to-end exactly as in production; only the network
-   * call inside `LinkDeviceHandler.startLinking` is bypassed
-   * for this build environment.
+   * All build flavors take the same path: `LinkDeviceHandler.startLinking`
+   * opens a `ProvisioningSocket` against the configured Signal service
+   * URL, waits for the server-issued `sgnl://linkdevice` URL, and
+   * returns it to the plugin. Localfixture-flavor builds resolve to
+   * `BuildConfig.SIGNAL_URL = http://10.0.2.2:8080` (Android emulator's
+   * host-loopback alias to the local Java `-Ptest-server` fixture);
+   * production/staging flavors resolve to real Signal infrastructure.
+   *
+   * ANDROID_UI_E2E_001 A4c.3b — the localfixture-flavor synthetic-URL
+   * short-circuit (returning a deterministic `sgnl://linkdevice?uuid=
+   * fixture-<sessionId>&pub_key=AAAA...` and a coroutine-launched
+   * synthetic `plugin/onLinkDeviceComplete`) was removed in this slice
+   * so the localfixture flavor exercises the real ProvisioningSocket +
+   * `RegistrationRepository.registerAsLinkedDevice` path against the
+   * Java fixture. A4c.3a's committed orchestrator/verifier substrate
+   * (`Signal-Desktop/ts/test-helpers/signalServerFixture/a4c3aFixtureOrchestrator.node.ts`
+   * and `Signal-Server/service/scripts/verify-android-localfixture-a4c3a-fixture-orchestrator.sh`)
+   * provides the primary-device side of the round-trip.
    */
   private suspend fun handleLinkDevice(params: JsonElement?): JsonElement {
     Log.i(TAG, "linkDevice requested")
     val cm = connectionManager
       ?: return buildJsonObject { put("error", "Plugin system not initialized") }
-
-    if (org.thoughtcrime.securesms.BuildConfig.FLAVOR_environment == "localfixture") {
-      val deviceName = params?.jsonObject?.get("device_name")?.jsonPrimitive?.content ?: "Rinq"
-      val sessionId = System.currentTimeMillis().toString()
-      val syntheticUrl =
-        "sgnl://linkdevice?uuid=fixture-$sessionId&pub_key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
-      Log.i(TAG, "linkDevice (localfixture stub): returning synthetic URL session=$sessionId device=$deviceName")
-
-      // ANDROID_UI_E2E_001 A4c.2 — schedule a synthetic
-      // plugin/onLinkDeviceComplete notification so the
-      // localfixture flow exercises the donor->plugin
-      // notification path AND the plugin's linked-state
-      // transition end-to-end without requiring the real
-      // ProvisioningSocket / Signal-Server fixture round-trip
-      // (that remains A4c.3 scope). Synthetic ACI/E.164/
-      // profile_name values are deterministic per fixture
-      // session so verifier scripts can assert exact text
-      // matches in the post-action UI dump.
-      val syntheticAccountId = "fixture-$sessionId"
-      val syntheticE164 = "+15555550100"
-      val syntheticProfileName = "Fixture Linked Account"
-      CoroutineScope(Dispatchers.IO).launch {
-        delay(LOCALFIXTURE_LINK_COMPLETION_DELAY_MS)
-        val notifyParams = buildJsonObject {
-          put("status", "linked")
-          put("account_id", syntheticAccountId)
-          put("e164", syntheticE164)
-          put("profile_name", syntheticProfileName)
-          put("session_id", sessionId)
-        }
-        Log.i(TAG, "linkDevice (localfixture stub): firing synthetic onLinkDeviceComplete session=$sessionId")
-        cm.notifyAllPlugins(PluginMethods.ON_LINK_DEVICE_COMPLETE, notifyParams)
-      }
-
-      return buildJsonObject {
-        put("qr_url", syntheticUrl)
-        put("session_id", sessionId)
-      }
-    }
 
     return try {
       LinkDeviceHandler.startLinking(appContext, params, cm)

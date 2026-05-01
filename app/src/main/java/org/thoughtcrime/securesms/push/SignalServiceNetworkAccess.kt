@@ -268,8 +268,25 @@ class SignalServiceNetworkAccess(context: Context) {
     COUNTRY_CODE_PAKISTAN
   )
 
+  // ANDROID_UI_E2E_001 A4c.3b — when SIGNAL_URL is configured as
+  // cleartext (test-fixture / proxy build flavors such as
+  // localfixture pointing at http://10.0.2.2:8080), pass the
+  // OkHttp ConnectionSpec.CLEARTEXT explicitly so OkHttp does not
+  // fall back to RESTRICTED_TLS in `buildOkHttpClient` (see
+  // `SignalUrlExtensions.buildOkHttpClient` line 39, where missing
+  // connectionSpecs default to RESTRICTED_TLS, blocking cleartext
+  // and producing `UnknownServiceException: CLEARTEXT communication
+  // not enabled for client` on every request including the
+  // provisioning WebSocket). Generic substrate concern, not
+  // multi-profile policy: any cleartext-configured Signal URL needs
+  // a cleartext-capable connection spec. Production / staging /
+  // nightly resolve `https://`, so this branch passes `null` and
+  // the existing RESTRICTED_TLS default applies.
+  private val signalServiceConnectionSpec: ConnectionSpec? =
+    if (BuildConfig.SIGNAL_URL.startsWith("http://")) ConnectionSpec.CLEARTEXT else null
+
   val uncensoredConfiguration: SignalServiceConfiguration = SignalServiceConfiguration(
-    signalServiceUrls = arrayOf(SignalServiceUrl(BuildConfig.SIGNAL_URL, serviceTrustStore)),
+    signalServiceUrls = arrayOf(SignalServiceUrl(BuildConfig.SIGNAL_URL, null, serviceTrustStore, signalServiceConnectionSpec)),
     signalCdnUrlMap = mapOf(
       0 to arrayOf(SignalCdnUrl(BuildConfig.SIGNAL_CDN_URL, serviceTrustStore)),
       2 to arrayOf(SignalCdnUrl(BuildConfig.SIGNAL_CDN2_URL, serviceTrustStore)),
