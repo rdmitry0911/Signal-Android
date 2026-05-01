@@ -3,7 +3,10 @@ package org.signal.spp.protocol
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -234,6 +237,198 @@ class UiActionWireShapeTest {
     val addButton = children[2] as UiComponent.Button
     assertEquals("Add Account", addButton.title)
     assertEquals("add_account", (addButton.action as UiAction.PluginCall).method)
+  }
+
+  // ── OnUiActionParams dispatch payload ─────────────────────────
+  // Verifies the donor-side compatibility bridge that emits BOTH
+  // the canonical Rust `OnUiActionParams { slot, action_method,
+  // params }` shape AND the legacy `method` key the current
+  // Kotlin-native plugin services read.
+
+  @Test
+  fun dispatchPluginCallEmitsCanonicalAndLegacyKeys() {
+    val payload = uiActionToOnUiActionParams(
+      slot = "navigation.tab",
+      action = UiAction.PluginCall(
+        method = "add_account",
+        params = mapOf("source" to JsonPrimitive("ui"))
+      )
+    )
+    val obj = payload.jsonObject
+    assertEquals("navigation.tab", obj["slot"]!!.jsonPrimitive.content)
+    assertEquals("add_account", obj["action_method"]!!.jsonPrimitive.content)
+    assertEquals("add_account", obj["method"]!!.jsonPrimitive.content)
+    assertEquals(
+      JsonPrimitive("ui"),
+      obj["params"]!!.jsonObject["source"]
+    )
+  }
+
+  @Test
+  fun dispatchPluginCallEmptyParamsEmitsEmptyParamsObject() {
+    val payload = uiActionToOnUiActionParams(
+      slot = "navigation.tab",
+      action = UiAction.PluginCall(method = "refresh")
+    )
+    val obj = payload.jsonObject
+    assertEquals("refresh", obj["action_method"]!!.jsonPrimitive.content)
+    assertEquals("refresh", obj["method"]!!.jsonPrimitive.content)
+    assertTrue(obj["params"]!!.jsonObject.isEmpty())
+  }
+
+  @Test
+  fun dispatchSubmitEmitsCanonicalAndLegacyKeys() {
+    val payload = uiActionToOnUiActionParams(
+      slot = "navigation.tab",
+      action = UiAction.Submit(method = "save_profile")
+    )
+    val obj = payload.jsonObject
+    assertEquals("navigation.tab", obj["slot"]!!.jsonPrimitive.content)
+    assertEquals("save_profile", obj["action_method"]!!.jsonPrimitive.content)
+    assertEquals("save_profile", obj["method"]!!.jsonPrimitive.content)
+    assertTrue(obj["params"]!!.jsonObject.isEmpty())
+  }
+
+  @Test
+  fun dispatchNavigateEmitsTargetAsActionMethodAndLegacyMethod() {
+    val payload = uiActionToOnUiActionParams(
+      slot = "settings.page",
+      action = UiAction.Navigate(
+        target = "profile_detail",
+        params = mapOf("id" to JsonPrimitive("default"))
+      )
+    )
+    val obj = payload.jsonObject
+    assertEquals("settings.page", obj["slot"]!!.jsonPrimitive.content)
+    assertEquals("profile_detail", obj["action_method"]!!.jsonPrimitive.content)
+    assertEquals("profile_detail", obj["method"]!!.jsonPrimitive.content)
+    assertEquals(
+      JsonPrimitive("default"),
+      obj["params"]!!.jsonObject["id"]
+    )
+  }
+
+  @Test
+  fun dispatchOpenUrlEmitsOpenUrlMethodAndUrlParam() {
+    val payload = uiActionToOnUiActionParams(
+      slot = "navigation.tab",
+      action = UiAction.OpenUrl(url = "https://example.com/help")
+    )
+    val obj = payload.jsonObject
+    assertEquals("open_url", obj["action_method"]!!.jsonPrimitive.content)
+    assertEquals("open_url", obj["method"]!!.jsonPrimitive.content)
+    assertEquals(
+      JsonPrimitive("https://example.com/help"),
+      obj["params"]!!.jsonObject["url"]
+    )
+  }
+
+  @Test
+  fun dispatchSlotIsNeverNullOrMissing() {
+    // Generic invariant — the donor must always emit `slot`.
+    // Verifier asserts this for every variant so a downstream
+    // canonical handler can route by slot regardless of which
+    // UiAction subtype the plugin emitted.
+    listOf(
+      UiAction.PluginCall(method = "x"),
+      UiAction.Submit(method = "y"),
+      UiAction.Navigate(target = "z"),
+      UiAction.OpenUrl(url = "https://e.com")
+    ).forEach { action ->
+      val obj = uiActionToOnUiActionParams("any.slot", action).jsonObject
+      assertEquals("any.slot", obj["slot"]!!.jsonPrimitive.content)
+      assertNull("legacy `params.action` must NOT be emitted", obj["action"])
+    }
+  }
+
+  // ── OnUiActionResult response decoding ──────────────────────
+  // Pins the donor's response-shape compatibility bridge that
+  // accepts BOTH the canonical Rust
+  // `OnUiActionResult { updated_ui }` envelope AND the legacy
+  // direct-`UiDescriptor` body emitted by Kotlin-native plugin
+  // services. Per audit decision
+  // `commit-approval/decisions/COMMIT_DECISION_req_20260501T172200Z_android_ui_e2e_a4b_dispatch_bridge.md`
+  // blocking finding #2.
+
+  @Test
+  fun decodeOnUiActionResultAcceptsCanonicalEnvelope() {
+    val wire = """
+      {
+        "updated_ui": {
+          "title": "Profiles",
+          "root": {"type":"vstack","children":[{"type":"divider"}]}
+        }
+      }
+    """.trimIndent()
+    val result = json.parseToJsonElement(wire)
+    val descriptor = decodeOnUiActionResult(json, result)
+    assertEquals("Profiles", descriptor?.title)
+    assertTrue(descriptor?.root is UiComponent.Vstack)
+  }
+
+  @Test
+  fun decodeOnUiActionResultAcceptsCanonicalEnvelopeWithNullUpdatedUi() {
+    val wire = """{"updated_ui": null}"""
+    val result = json.parseToJsonElement(wire)
+    val descriptor = decodeOnUiActionResult(json, result)
+    assertNull(descriptor)
+  }
+
+  @Test
+  fun decodeOnUiActionResultAcceptsCanonicalEnvelopeWithMissingUpdatedUi() {
+    // Rust serde with `#[serde(default)]` produces `{}` when
+    // `updated_ui` is `None` — kotlinx default for
+    // `Option<UiDescriptor>` mapped Kotlin-side as
+    // `UiDescriptor? = null` decodes the empty object the
+    // same way.
+    val wire = """{}"""
+    val result = json.parseToJsonElement(wire)
+    val descriptor = decodeOnUiActionResult(json, result)
+    assertNull(descriptor)
+  }
+
+  @Test
+  fun decodeOnUiActionResultAcceptsLegacyDirectDescriptor() {
+    // The rinq-multiprofile-plugin Kotlin-native
+    // `MultiProfileService.handleUIAction` returns the bare
+    // descriptor as `result`, no `updated_ui` envelope.
+    // Donor must accept both wire shapes.
+    val wire = """
+      {
+        "title": "Accounts",
+        "root": {
+          "type": "vstack",
+          "children": [
+            {"type":"button","label":"Add Account","action":{"type":"plugin_call","method":"add_account"}}
+          ]
+        }
+      }
+    """.trimIndent()
+    val result = json.parseToJsonElement(wire)
+    val descriptor = decodeOnUiActionResult(json, result)
+    assertEquals("Accounts", descriptor?.title)
+    assertTrue(descriptor?.root is UiComponent.Vstack)
+    val children = (descriptor!!.root as UiComponent.Vstack).children
+    assertTrue(children[0] is UiComponent.Button)
+    assertEquals("Add Account", (children[0] as UiComponent.Button).title)
+  }
+
+  @Test
+  fun decodeOnUiActionResultDistinguishesByRootKey() {
+    // Disambiguation contract: presence of top-level `root`
+    // means a bare UiDescriptor; absence means the canonical
+    // envelope. Here the canonical envelope's inner descriptor
+    // also has a `root` field, but the top-level object does
+    // NOT — the wrapper's only top-level field is
+    // `updated_ui`. The decoder must descend into
+    // `updated_ui` and not mistake the inner descriptor as
+    // the top-level one.
+    val canonical = """{"updated_ui":{"title":"X","root":{"type":"divider"}}}"""
+    val direct = """{"title":"Y","root":{"type":"divider"}}"""
+    val canonicalResult = decodeOnUiActionResult(json, json.parseToJsonElement(canonical))
+    val directResult = decodeOnUiActionResult(json, json.parseToJsonElement(direct))
+    assertEquals("X", canonicalResult?.title)
+    assertEquals("Y", directResult?.title)
   }
 
   @Test

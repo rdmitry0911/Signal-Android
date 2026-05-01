@@ -20,17 +20,17 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 import org.signal.spp.host.PluginConnectionManager
 import org.signal.spp.protocol.PluginMethods
-import org.signal.spp.protocol.UiAction
 import org.signal.spp.protocol.UiDescriptor
+import org.signal.spp.protocol.decodeOnUiActionResult
+import org.signal.spp.protocol.uiActionToOnUiActionParams
 
 /**
  * ANDROID_UI_E2E_001 substrate slice A4a-bis — generic plugin UI
@@ -65,10 +65,25 @@ import org.signal.spp.protocol.UiDescriptor
  *   3. The descriptor is rendered via `PluginUiRenderer`. Any
  *      `UiAction` the user triggers (button tap, list-item tap)
  *      is forwarded back to the plugin via
- *      `connectionManager.notifyPlugin(pluginId,
- *      "plugin/onUIAction", { method, params })`. The plugin's
- *      `handleUIAction(params)` arm (Android side) consumes the
- *      action.
+ *      `connectionManager.sendToPlugin(pluginId,
+ *      "plugin/onUIAction",
+ *      uiActionToOnUiActionParams(slot, action))` on the IO
+ *      dispatcher (request path — the plugin's request-side
+ *      `handleUIAction` arm consumes it; the prior
+ *      `notifyPlugin` notification was discarded by the
+ *      Android plugin AIDL `handleNotification` log-only
+ *      stub). The dispatched payload is the canonical
+ *      `OnUiActionParams { slot, action_method, params, ... }`
+ *      shape (see Rust
+ *      `crates/spp-protocol/src/methods/plugin.rs`) AND
+ *      mirrors the legacy `method` key for plugin services
+ *      that haven't adopted `action_method` yet. The plugin's
+ *      response is decoded via `decodeOnUiActionResult(...)`
+ *      which accepts BOTH the canonical
+ *      `OnUiActionResult { updated_ui }` envelope AND the
+ *      legacy direct-`UiDescriptor` shape; the resulting
+ *      descriptor (if any) replaces local Compose state and
+ *      the screen re-renders.
  *
  * Why request-response (not push-based): the Android SPP host
  * does not yet implement a `host/uiSlotUpdate` notification path
@@ -86,10 +101,49 @@ fun PluginDetailScreen(
   pluginName: String,
   connectionManager: PluginConnectionManager,
   modifier: Modifier = Modifier,
+  /**
+   * Slot the descriptor came from. Forwarded to the plugin in the
+   * canonical `OnUiActionParams.slot` field of every dispatched
+   * action — see Rust
+   * `crates/spp-protocol/src/methods/plugin.rs`
+   * `OnUiActionParams { slot, action_method, params, ... }`.
+   * Defaults to `"navigation.tab"` because this destination
+   * renders the plugin's `provides.navigation.tab` slot.
+   */
+  slot: String = "navigation.tab",
   json: Json = DefaultJson
 ) {
   var descriptor by remember(pluginId) { mutableStateOf<UiDescriptor?>(null) }
   var loadError by remember(pluginId) { mutableStateOf<String?>(null) }
+  val coroutineScope = rememberCoroutineScope()
+
+  /**
+   * Apply a `plugin/onUIAction` response to the local
+   * descriptor state. Accepts BOTH wire shapes the donor's
+   * generic dispatch bridge has to handle — canonical
+   * `OnUiActionResult { updated_ui }` AND the legacy direct-
+   * `UiDescriptor` body — via
+   * `decodeOnUiActionResult(json, result)`. If the canonical
+   * envelope contains `updated_ui = null` the donor leaves
+   * the existing descriptor in place (the plugin
+   * acknowledged the action without producing a fresh
+   * render).
+   */
+  fun applyResponseDescriptor(result: JsonElement?, errorMessage: String?) {
+    if (result != null) {
+      try {
+        val updated = decodeOnUiActionResult(json, result)
+        loadError = null
+        if (updated != null) {
+          descriptor = updated
+        }
+      } catch (e: Exception) {
+        loadError = "decode failed: ${e.message}"
+      }
+    } else if (errorMessage != null) {
+      loadError = errorMessage
+    }
+  }
 
   LaunchedEffect(pluginId) {
     val response = withContext(Dispatchers.IO) {
@@ -144,11 +198,33 @@ fun PluginDetailScreen(
         PluginUiRenderer(
           descriptor = currentDescriptor,
           onAction = { action ->
-            connectionManager.notifyPlugin(
-              pluginId,
-              PluginMethods.ON_UI_ACTION,
-              uiActionToJson(action, json)
-            )
+            // Dispatch on the IO dispatcher so the AIDL
+            // round-trip does not block the Compose thread,
+            // then refresh the local descriptor state from the
+            // plugin's response. The plugin's onUIAction
+            // handler typically returns the post-action
+            // descriptor (rinq-multiprofile-plugin's
+            // MultiProfileService.handleUIAction returns
+            // renderUI()), so the response feeds the
+            // re-render directly.
+            coroutineScope.launch {
+              val response = withContext(Dispatchers.IO) {
+                try {
+                  connectionManager.sendToPlugin(
+                    pluginId,
+                    PluginMethods.ON_UI_ACTION,
+                    uiActionToOnUiActionParams(slot, action)
+                  )
+                } catch (e: Exception) {
+                  null
+                }
+              }
+              val result = response?.result
+              val errorMessage = response?.error?.message?.let { "plugin error: $it" }
+              if (result != null || errorMessage != null) {
+                applyResponseDescriptor(result, errorMessage)
+              }
+            }
           }
         )
       }
@@ -187,38 +263,4 @@ private val DefaultJson = Json {
   ignoreUnknownKeys = true
   isLenient = true
   encodeDefaults = false
-}
-
-/**
- * Encode a `UiAction` into a JSON params object the plugin's
- * `plugin/onUIAction` handler expects. The wire shape mirrors
- * Signal-Desktop's `dispatchUiAction(slot, action)` payload —
- * `{ method, params }`.
- *
- * NOTE: aligning this dispatch payload with the canonical Rust
- * `OnUiActionParams { slot, action_method, params, call_id?,
- * slot_instance_id? }` shape (`crates/spp-protocol/src/methods/plugin.rs`)
- * is a follow-on slice that requires (a) the Android plugin
- * service request handler to consume the canonical `action_method`
- * key (the current `MultiProfileService.handleUIAction` reads
- * `params.method`), and (b) a UI-to-result test that taps a
- * rendered descriptor button and asserts a captured donor/plugin
- * payload or persisted plugin state. Per audit decision
- * `commit-approval/decisions/COMMIT_DECISION_req_20260501T165000Z_android_ui_e2e_a4b_uiaction_discriminator.md`
- * blocking finding #1, that change is deferred so this slice
- * stays scoped to the descriptor decode/render half (the half
- * the live A4a navigator already verifies by asserting
- * `descriptorTitlePresent=true`).
- */
-private fun uiActionToJson(action: UiAction, json: Json): JsonElement {
-  return when (action) {
-    is UiAction.PluginCall -> buildJsonObject {
-      put("method", action.method)
-      put("params", JsonObject(action.params))
-    }
-    is UiAction.Submit -> buildJsonObject {
-      put("method", action.method)
-    }
-    else -> json.encodeToJsonElement(UiAction.serializer(), action)
-  }
 }

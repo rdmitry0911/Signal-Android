@@ -5,6 +5,9 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNames
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /**
  * UI Descriptor Language — wire-compatible with Rust spp-protocol UiDescriptor.
@@ -151,4 +154,135 @@ sealed class UiAction {
 
   @Serializable @SerialName("submit")
   data class Submit(val method: String) : UiAction()
+}
+
+/**
+ * Encode a [UiAction] into the canonical `OnUiActionParams`
+ * payload that `plugin/onUIAction` expects, with a generic
+ * legacy-shape compatibility bridge.
+ *
+ * Canonical wire shape — Rust
+ * `crates/spp-protocol/src/methods/plugin.rs`:
+ *
+ * ```rust
+ * pub struct OnUiActionParams {
+ *     pub slot: String,
+ *     pub action_method: String,
+ *     pub params: HashMap<String, serde_json::Value>,
+ *     pub call_id: Option<String>,
+ *     pub slot_instance_id: Option<String>,
+ * }
+ * ```
+ *
+ * Some Kotlin-native plugin services (e.g.
+ * `rinq-multiprofile-plugin`'s
+ * `MultiProfileService.handleUIAction`) currently read the
+ * legacy `params.method` key emitted by Signal-Desktop's
+ * `dispatchUiAction` flat fallback. To keep the donor a
+ * generic substrate, this builder emits BOTH keys in the same
+ * payload object — the canonical `action_method` plus the
+ * legacy `method`, alongside `slot` and `params`. Plugin
+ * services already on the canonical shape ignore the legacy
+ * key; services still on legacy shape continue working until
+ * they adopt `action_method`. No multi-profile policy is
+ * encoded in the donor.
+ *
+ * Per-variant mapping:
+ * - [UiAction.PluginCall] → `action_method = method`,
+ *   legacy `method = method`, `params` verbatim.
+ * - [UiAction.Submit] → `action_method = method`,
+ *   legacy `method = method`, `params = {}`.
+ * - [UiAction.Navigate] → `action_method = target`,
+ *   legacy `method = target`, `params` verbatim.
+ * - [UiAction.OpenUrl] → `action_method = "open_url"`,
+ *   legacy `method = "open_url"`,
+ *   `params = { "url": <value> }`.
+ *
+ * Every payload carries `slot` so a plugin providing several
+ * slots can route by slot in its canonical handler.
+ */
+/**
+ * Canonical `plugin/onUIAction` result envelope —
+ * wire-compatible with Rust
+ * `crates/spp-protocol/src/methods/plugin.rs`:
+ *
+ * ```rust
+ * pub struct OnUiActionResult {
+ *     #[serde(default)]
+ *     pub updated_ui: Option<UiDescriptor>,
+ * }
+ * ```
+ *
+ * `kotlinx.serialization` decodes a missing key into the
+ * default `null`, so plugins that send
+ * `{"updated_ui": null}` or `{}` decode to
+ * `OnUiActionResult(updatedUi = null)` without error.
+ */
+@Serializable
+data class OnUiActionResult(
+  @SerialName("updated_ui") val updatedUi: UiDescriptor? = null
+)
+
+/**
+ * Decode a `plugin/onUIAction` JSON-RPC `result` value into a
+ * (possibly null) `UiDescriptor`. Accepts BOTH wire shapes the
+ * generic dispatch bridge has to deal with:
+ *
+ * - canonical Rust SPP envelope
+ *   `OnUiActionResult { updated_ui: Option<UiDescriptor> }`,
+ *   produced by Rust plugins via the `spp-client` `client.rs`
+ *   serialiser; AND
+ * - the legacy direct-`UiDescriptor` body emitted by some
+ *   Kotlin-native plugin services (e.g. rinq-multiprofile-
+ *   plugin's `MultiProfileService.handleUIAction` returns
+ *   `renderUI()` as the bare descriptor JSON).
+ *
+ * Decoding strategy: the canonical envelope has no
+ * `root` field at top level (its only field is
+ * `updated_ui`), while a bare `UiDescriptor` requires
+ * `root`. We disambiguate by checking for `root` first.
+ * If `root` is present, decode as `UiDescriptor`. Otherwise
+ * decode as `OnUiActionResult` and unwrap `updatedUi`.
+ *
+ * Returns `null` when the response is `OnUiActionResult` with
+ * `updated_ui = null` (plugin acknowledged the action but did
+ * not produce a fresh descriptor); the donor should leave the
+ * current descriptor in place.
+ */
+fun decodeOnUiActionResult(json: kotlinx.serialization.json.Json, result: JsonElement): UiDescriptor? {
+  val obj = result as? JsonObject ?: return null
+  return if (obj.containsKey("root")) {
+    json.decodeFromJsonElement(UiDescriptor.serializer(), result)
+  } else {
+    val envelope = json.decodeFromJsonElement(OnUiActionResult.serializer(), result)
+    envelope.updatedUi
+  }
+}
+
+fun uiActionToOnUiActionParams(slot: String, action: UiAction): JsonElement {
+  return buildJsonObject {
+    put("slot", slot)
+    when (action) {
+      is UiAction.PluginCall -> {
+        put("action_method", action.method)
+        put("method", action.method)
+        put("params", JsonObject(action.params))
+      }
+      is UiAction.Submit -> {
+        put("action_method", action.method)
+        put("method", action.method)
+        put("params", JsonObject(emptyMap()))
+      }
+      is UiAction.Navigate -> {
+        put("action_method", action.target)
+        put("method", action.target)
+        put("params", JsonObject(action.params))
+      }
+      is UiAction.OpenUrl -> {
+        put("action_method", "open_url")
+        put("method", "open_url")
+        put("params", buildJsonObject { put("url", action.url) })
+      }
+    }
+  }
 }
