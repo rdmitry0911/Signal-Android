@@ -1,6 +1,10 @@
 package org.thoughtcrime.securesms.spp
 
 import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -10,6 +14,7 @@ import kotlinx.serialization.json.put
 import org.signal.core.util.logging.Log
 import org.signal.spp.host.PluginConnectionManager
 import org.signal.spp.host.SignalHandlers
+import org.signal.spp.protocol.PluginMethods
 import org.signal.spp.protocol.SignalMethods
 import org.thoughtcrime.securesms.dependencies.AppDependencies
 import org.thoughtcrime.securesms.keyvalue.SignalStore
@@ -26,6 +31,16 @@ class AndroidSignalHandlers(
 
   companion object {
     private val TAG = Log.tag(AndroidSignalHandlers::class)
+
+    /**
+     * Delay between handleLinkDevice (localfixture stub)
+     * returning the synthetic URL and firing the synthetic
+     * `plugin/onLinkDeviceComplete`. Long enough for the
+     * plugin to render the URL and the verifier to capture a
+     * pre-completion dump; short enough that the verifier
+     * does not need to wait minutes. ANDROID_UI_E2E_001 A4c.2.
+     */
+    private const val LOCALFIXTURE_LINK_COMPLETION_DELAY_MS: Long = 1500
   }
 
   /** Set after PluginSystem.init() creates the connection manager. */
@@ -162,6 +177,33 @@ class AndroidSignalHandlers(
       val syntheticUrl =
         "sgnl://linkdevice?uuid=fixture-$sessionId&pub_key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
       Log.i(TAG, "linkDevice (localfixture stub): returning synthetic URL session=$sessionId device=$deviceName")
+
+      // ANDROID_UI_E2E_001 A4c.2 — schedule a synthetic
+      // plugin/onLinkDeviceComplete notification so the
+      // localfixture flow exercises the donor->plugin
+      // notification path AND the plugin's linked-state
+      // transition end-to-end without requiring the real
+      // ProvisioningSocket / Signal-Server fixture round-trip
+      // (that remains A4c.3 scope). Synthetic ACI/E.164/
+      // profile_name values are deterministic per fixture
+      // session so verifier scripts can assert exact text
+      // matches in the post-action UI dump.
+      val syntheticAccountId = "fixture-$sessionId"
+      val syntheticE164 = "+15555550100"
+      val syntheticProfileName = "Fixture Linked Account"
+      CoroutineScope(Dispatchers.IO).launch {
+        delay(LOCALFIXTURE_LINK_COMPLETION_DELAY_MS)
+        val notifyParams = buildJsonObject {
+          put("status", "linked")
+          put("account_id", syntheticAccountId)
+          put("e164", syntheticE164)
+          put("profile_name", syntheticProfileName)
+          put("session_id", sessionId)
+        }
+        Log.i(TAG, "linkDevice (localfixture stub): firing synthetic onLinkDeviceComplete session=$sessionId")
+        cm.notifyAllPlugins(PluginMethods.ON_LINK_DEVICE_COMPLETE, notifyParams)
+      }
+
       return buildJsonObject {
         put("qr_url", syntheticUrl)
         put("session_id", sessionId)
