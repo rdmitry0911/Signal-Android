@@ -5,6 +5,8 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -42,7 +44,19 @@ import org.signal.spp.host.PluginDiscovery
 private const val PLUGIN_CATALOG_URL = "https://abxdev.com/downloads#rinq-plugins"
 
 @Composable
-fun PluginTabScreen(modifier: Modifier = Modifier) {
+fun PluginTabScreen(
+  modifier: Modifier = Modifier,
+  /**
+   * ANDROID_UI_E2E_001 substrate slice A4a-bis — invoked when the
+   * user taps a plugin tile. Routes to a host-rendered plugin UI
+   * destination (see Signal-Android `PluginsNavHost` +
+   * `MainNavigationDetailLocation.Plugins.PluginUi`). Donor code
+   * is generic — it does not encode multi-profile policy. Default
+   * is a no-op so existing call sites that don't yet wire
+   * navigation continue to compile.
+   */
+  onPluginClick: (pluginId: String) -> Unit = {}
+) {
   val context = LocalContext.current
   var plugins by remember { mutableStateOf<List<PluginDiscovery.DiscoveredPlugin>>(emptyList()) }
 
@@ -100,7 +114,7 @@ fun PluginTabScreen(modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
       ) {
         items(plugins) { plugin ->
-          PluginCard(plugin)
+          PluginCard(plugin, onPluginClick = onPluginClick)
         }
       }
     }
@@ -108,9 +122,25 @@ fun PluginTabScreen(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun PluginCard(plugin: PluginDiscovery.DiscoveredPlugin) {
+private fun PluginCard(
+  plugin: PluginDiscovery.DiscoveredPlugin,
+  onPluginClick: (pluginId: String) -> Unit = {}
+) {
+  // ANDROID_UI_E2E_001 substrate slice A4a-bis — make the tile
+  // tap-navigable so the eventual A4a UI navigator can drive
+  // user-visible flows. Modifier.clickable fires the host-side
+  // navigation; Modifier.semantics{contentDescription} surfaces a
+  // stable accessible name AccessibilityNodeInfo exposes as
+  // clickable=true (UiAutomator-discoverable) for verifier
+  // selectors. Generic donor substrate — no plugin-specific
+  // policy here.
+  val pluginId = plugin.manifest.plugin.id
+  val pluginName = plugin.manifest.plugin.name
   Card(
-    modifier = Modifier.fillMaxWidth(),
+    modifier = Modifier
+      .fillMaxWidth()
+      .semantics { contentDescription = "Open $pluginName" }
+      .clickable { onPluginClick(pluginId) },
     shape = RoundedCornerShape(12.dp),
     colors = CardDefaults.cardColors(
       containerColor = MaterialTheme.colorScheme.surfaceVariant

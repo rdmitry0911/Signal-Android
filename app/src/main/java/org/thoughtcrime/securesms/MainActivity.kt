@@ -519,6 +519,7 @@ class MainActivity : PassphraseRequiredActivity(), VoiceNoteMediaControllerOwner
 
               is MainNavigationDetailLocation.Calls -> callsNavHostController.navigateToDetailLocation(location)
               is MainNavigationDetailLocation.Stories -> storiesNavHostController.navigateToDetailLocation(location)
+              is MainNavigationDetailLocation.Plugins -> pluginsNavHostController.navigateToDetailLocation(location)
             }
           }
 
@@ -690,7 +691,28 @@ class MainActivity : PassphraseRequiredActivity(), VoiceNoteMediaControllerOwner
                     LaunchedEffect(Unit) {
                       onFirstRender()
                     }
-                    org.signal.spp.ui.PluginTabScreen(modifier = Modifier.fillMaxSize())
+                    // ANDROID_UI_E2E_001 substrate slice A4a-bis — wire
+                    // the tile-tap callback to navigate to the host-
+                    // rendered plugin UI destination on the Plugins
+                    // detail navhost. Donor substrate; no plugin
+                    // policy here.
+                    org.signal.spp.ui.PluginTabScreen(
+                      modifier = Modifier.fillMaxSize(),
+                      onPluginClick = { pluginId ->
+                        val pluginName = org.thoughtcrime.securesms.spp.PluginSystem
+                          .discoveredPlugins
+                          .firstOrNull { it.manifest.plugin.id == pluginId }
+                          ?.manifest?.plugin?.name
+                          ?: pluginId
+                        mainNavigationViewModel.goTo(
+                          MainNavigationDetailLocation.Plugins.PluginUi(
+                            pluginId = pluginId,
+                            pluginName = pluginName
+                          )
+                        )
+                        mainNavigationViewModel.setFocusedPane(ThreePaneScaffoldRole.Primary)
+                      }
+                    )
                   }
                 }
 

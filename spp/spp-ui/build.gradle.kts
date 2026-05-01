@@ -15,6 +15,7 @@ dependencies {
   implementation(project(":spp:spp-protocol"))
   implementation(project(":spp:spp-host"))
   implementation(project(":core:ui"))
+  implementation(libs.kotlinx.serialization.json)
 
   platform(libs.androidx.compose.bom).let { composeBom ->
     implementation(composeBom)

@@ -107,4 +107,25 @@ sealed class MainNavigationDetailLocation : Parcelable {
 
   @Parcelize
   sealed class Stories : MainNavigationDetailLocation()
+
+  /**
+   * ANDROID_UI_E2E_001 substrate slice A4a-bis — content displayed
+   * while the user is navigating the Plugins tab. The
+   * `PluginUi(pluginId, pluginName)` route opens the host-rendered
+   * plugin descriptor screen for the tapped tile. Donor-side
+   * generic substrate; plugin policy stays in the plugin.
+   */
+  @Parcelize
+  sealed class Plugins : MainNavigationDetailLocation() {
+
+    @Serializable
+    data class PluginUi(
+      val pluginId: String,
+      val pluginName: String
+    ) : Plugins() {
+      @Transient
+      @IgnoredOnParcel
+      override val isContentRoot: Boolean = true
+    }
+  }
 }
