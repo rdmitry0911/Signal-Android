@@ -9,12 +9,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import org.json.JSONObject
 import org.signal.core.util.logging.Log
 import org.signal.spp.host.PluginConnectionManager
 import org.signal.spp.host.SignalHandlers
@@ -55,8 +58,91 @@ class AndroidSignalHandlers(
       // MP-005 current-profile delete pointer repair primitives.
       SignalMethods.SET_DEFAULT_PROFILE -> handleSetDefaultProfile(params)
       SignalMethods.REMOUNT_PROFILE -> handleRemountProfile(params)
+      // MP-008 pending-import-on-mount primitives.
+      SignalMethods.IMPORT_PENDING_PROFILE_EVENTS -> handleImportPendingProfileEvents(params)
+      SignalMethods.UPDATE_SHELL_STATE -> handleUpdateShellState(params)
       else -> throw UnsupportedOperationException("Unknown method: $method")
     }
+  }
+
+  // -- MP-008 canonical pending-import + shell-state primitives --
+  //
+  // Wire shapes mirror crates/spp-protocol/src/methods/signal.rs:186-219:
+  //   ImportPendingProfileEventsParams { profile_id: String, limit: Option<u32> }
+  //   ImportPendingProfileEventsResult { imported: u32, remaining: u32 }
+  //   UpdateShellStateParams           { profile_id, unread_count?, last_message?,
+  //                                      ringing?, badge_color? }
+  //   UpdateShellStateResult           { updated: Boolean }
+  // Plugin owns trigger policy; donor exposes only generic file-level idempotent
+  // import + a localfixture-visible ledger and per-profile shell_state.json.
+
+  private fun handleImportPendingProfileEvents(params: JsonElement?): JsonElement {
+    val profileId = params?.jsonObject?.get("profile_id")?.jsonPrimitive?.contentOrNull
+    if (profileId.isNullOrEmpty()) {
+      Log.w(TAG, "AndroidSignalHandlers: importPendingProfileEvents rejected missing profile_id")
+      return buildJsonObject {
+        put("imported", 0)
+        put("remaining", 0)
+      }
+    }
+
+    val accountDir = AccountContextManager.accountDir(appContext, profileId)
+    if (!accountDir.exists()) {
+      Log.w(TAG, "AndroidSignalHandlers: importPendingProfileEvents rejected unknown profile_id=$profileId (account dir missing)")
+      return buildJsonObject {
+        put("imported", 0)
+        put("remaining", 0)
+      }
+    }
+
+    val limit = params.jsonObject["limit"]?.jsonPrimitive?.intOrNull
+    val outcome = PendingEnvelopeStore.importPending(appContext, profileId, limit)
+    Log.i(TAG, "AndroidSignalHandlers: importPendingProfileEvents profile_id=$profileId imported=${outcome.imported} remaining=${outcome.remaining}")
+
+    return buildJsonObject {
+      put("imported", outcome.imported)
+      put("remaining", outcome.remaining)
+    }
+  }
+
+  private fun handleUpdateShellState(params: JsonElement?): JsonElement {
+    val profileId = params?.jsonObject?.get("profile_id")?.jsonPrimitive?.contentOrNull
+    if (profileId.isNullOrEmpty()) {
+      Log.w(TAG, "AndroidSignalHandlers: updateShellState rejected missing profile_id")
+      return buildJsonObject { put("updated", false) }
+    }
+
+    val accountDir = AccountContextManager.accountDir(appContext, profileId)
+    if (!accountDir.exists()) {
+      Log.w(TAG, "AndroidSignalHandlers: updateShellState rejected unknown profile_id=$profileId (account dir missing)")
+      return buildJsonObject { put("updated", false) }
+    }
+
+    val obj = params.jsonObject
+    val unreadCount = obj["unread_count"]?.jsonPrimitive?.intOrNull
+    val lastMessageElement = obj["last_message"]
+    val lastMessage = lastMessageElement?.jsonPrimitive?.contentOrNull
+    val lastMessageIsExplicitNull = lastMessageElement is JsonNull
+    val ringing = obj["ringing"]?.jsonPrimitive?.booleanOrNull
+    val badgeColor = obj["badge_color"]?.jsonPrimitive?.contentOrNull
+
+    val shellStateFile = File(accountDir, "shell_state.json")
+    val existing = if (shellStateFile.exists()) {
+      try { JSONObject(shellStateFile.readText()) } catch (e: Exception) { JSONObject() }
+    } else JSONObject()
+    if (unreadCount != null) existing.put("unread_count", unreadCount)
+    if (lastMessage != null) {
+      existing.put("last_message", lastMessage)
+    } else if (lastMessageIsExplicitNull) {
+      existing.put("last_message", JSONObject.NULL)
+    }
+    if (ringing != null) existing.put("ringing", ringing)
+    if (badgeColor != null) existing.put("badge_color", badgeColor)
+    shellStateFile.parentFile?.mkdirs()
+    shellStateFile.writeText(existing.toString())
+
+    Log.i(TAG, "AndroidSignalHandlers: updateShellState profile_id=$profileId updated=true")
+    return buildJsonObject { put("updated", true) }
   }
 
   // -- MP-005 deferred-restart scheduler --

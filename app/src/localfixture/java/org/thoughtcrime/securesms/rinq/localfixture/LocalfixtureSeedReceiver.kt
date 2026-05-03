@@ -6,6 +6,7 @@ import android.content.Intent
 import org.signal.core.util.logging.Log
 import org.thoughtcrime.securesms.BuildConfig
 import org.thoughtcrime.securesms.spp.AccountContextManager
+import org.thoughtcrime.securesms.spp.PendingEnvelopeStore
 
 // MP-001 substrate: localfixture-only seed surface used by the
 // scripts/verify-android-localfixture-mp001-profile-list.sh verifier
@@ -34,6 +35,7 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
     const val ACTION_SEED_MISSING_METADATA_ACCOUNT = "$ACTION_PREFIX.SEED_MISSING_METADATA_ACCOUNT"
     const val ACTION_SET_ACTIVE_ACCOUNT = "$ACTION_PREFIX.SET_ACTIVE_ACCOUNT"
     const val ACTION_CLEAR_SEEDED_ACCOUNTS = "$ACTION_PREFIX.CLEAR_SEEDED_ACCOUNTS"
+    const val ACTION_SEED_PENDING_ENVELOPE = "$ACTION_PREFIX.SEED_PENDING_ENVELOPE"
   }
 
   override fun onReceive(context: Context, intent: Intent) {
@@ -47,8 +49,31 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
       ACTION_SEED_MISSING_METADATA_ACCOUNT -> handleSeedMissingMetadataAccount(appContext, intent)
       ACTION_SET_ACTIVE_ACCOUNT -> handleSetActiveAccount(appContext, intent)
       ACTION_CLEAR_SEEDED_ACCOUNTS -> handleClearSeededAccounts(appContext, intent)
+      ACTION_SEED_PENDING_ENVELOPE -> handleSeedPendingEnvelope(appContext, intent)
       else -> Log.w(TAG, "LocalfixtureSeed: unknown action ${intent.action}")
     }
+  }
+
+  // MP-008: seed a pending envelope file under <accountDir>/pending/ for the
+  // donor's idempotent import primitive. Localfixture-only.
+  private fun handleSeedPendingEnvelope(context: Context, intent: Intent) {
+    val aciHash = intent.getStringExtra("aci_hash")
+    val envelopeBase64 = intent.getStringExtra("envelope_b64")
+    if (aciHash.isNullOrEmpty() || envelopeBase64.isNullOrEmpty()) {
+      Log.w(TAG, "LocalfixtureSeed: SEED_PENDING_ENVELOPE missing aci_hash or envelope_b64 extra")
+      return
+    }
+    val serverTimestamp = intent.getLongExtra("server_timestamp", -1L)
+    val bytes = try {
+      android.util.Base64.decode(envelopeBase64, android.util.Base64.NO_WRAP)
+    } catch (e: Exception) {
+      Log.w(TAG, "LocalfixtureSeed: SEED_PENDING_ENVELOPE failed to decode envelope_b64", e)
+      return
+    }
+    val ts = if (serverTimestamp > 0) serverTimestamp else System.currentTimeMillis()
+    PendingEnvelopeStore.store(context, aciHash, bytes, ts)
+    val pendingCount = PendingEnvelopeStore.getPendingCount(context, aciHash)
+    Log.i(TAG, "LocalfixtureSeed: SEED_PENDING_ENVELOPE aciHash=$aciHash bytes=${bytes.size} ts=$ts pending_count=$pendingCount")
   }
 
   private fun handleSeedAccount(context: Context, intent: Intent) {

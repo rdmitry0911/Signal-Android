@@ -11,6 +11,7 @@ import assertk.assertThat
 import assertk.assertions.contains
 import assertk.assertions.isEqualTo
 import assertk.assertions.isFalse
+import assertk.assertions.isNotNull
 import assertk.assertions.isTrue
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonNull
@@ -262,5 +263,174 @@ class AndroidSignalHandlersBatchTest {
     val reasonFile = java.io.File(context.filesDir, ".last_remount_reason")
     assertThat(reasonFile.exists()).isTrue()
     assertThat(reasonFile.readText()).isEqualTo("manual_switch")
+  }
+
+  // -- MP-008 canonical pending-import + shell-state primitives --
+
+  private fun seedPendingEnvelope(aciHash: String, bytes: ByteArray, ts: Long = System.currentTimeMillis()) {
+    PendingEnvelopeStore.store(context, aciHash, bytes, ts)
+  }
+
+  private fun ledgerLines(aciHash: String): List<String> {
+    val ledger = java.io.File(AccountContextManager.accountDir(context, aciHash), "imported_events.txt")
+    if (!ledger.exists()) return emptyList()
+    return ledger.readLines().filter { it.isNotEmpty() }
+  }
+
+  private fun importedFiles(aciHash: String): List<java.io.File> {
+    val dir = java.io.File(AccountContextManager.accountDir(context, aciHash), "imported")
+    return dir.listFiles()?.toList()?.sortedBy { it.name } ?: emptyList()
+  }
+
+  private fun shellStateJson(aciHash: String): org.json.JSONObject? {
+    val f = java.io.File(AccountContextManager.accountDir(context, aciHash), "shell_state.json")
+    if (!f.exists()) return null
+    return org.json.JSONObject(f.readText())
+  }
+
+  @Test
+  fun `importPendingProfileEvents returns canonical imported and remaining on success`() {
+    seedABActiveA()
+    seedPendingEnvelope(A_HASH, "envelope-one".toByteArray(), 1L)
+    seedPendingEnvelope(A_HASH, "envelope-two".toByteArray(), 2L)
+    val result = call(
+      SignalMethods.IMPORT_PENDING_PROFILE_EVENTS,
+      buildJsonObject { put("profile_id", A_HASH) }
+    )
+    assertThat(result["imported"]!!.jsonPrimitive.int).isEqualTo(2)
+    assertThat(result["remaining"]!!.jsonPrimitive.int).isEqualTo(0)
+    assertThat(PendingEnvelopeStore.getPendingCount(context, A_HASH)).isEqualTo(0)
+    assertThat(ledgerLines(A_HASH).size).isEqualTo(2)
+    assertThat(importedFiles(A_HASH).size).isEqualTo(2)
+  }
+
+  @Test
+  fun `importPendingProfileEvents is idempotent on retry`() {
+    seedABActiveA()
+    seedPendingEnvelope(A_HASH, "envelope-one".toByteArray(), 1L)
+    seedPendingEnvelope(A_HASH, "envelope-two".toByteArray(), 2L)
+    call(SignalMethods.IMPORT_PENDING_PROFILE_EVENTS, buildJsonObject { put("profile_id", A_HASH) })
+    val retry = call(SignalMethods.IMPORT_PENDING_PROFILE_EVENTS, buildJsonObject { put("profile_id", A_HASH) })
+    assertThat(retry["imported"]!!.jsonPrimitive.int).isEqualTo(0)
+    assertThat(retry["remaining"]!!.jsonPrimitive.int).isEqualTo(0)
+    assertThat(ledgerLines(A_HASH).size).isEqualTo(2)
+    assertThat(importedFiles(A_HASH).size).isEqualTo(2)
+  }
+
+  @Test
+  fun `importPendingProfileEvents skips duplicate bytes and removes pending file`() {
+    seedABActiveA()
+    val payload = "envelope-dup".toByteArray()
+    seedPendingEnvelope(A_HASH, payload, 1L)
+    call(SignalMethods.IMPORT_PENDING_PROFILE_EVENTS, buildJsonObject { put("profile_id", A_HASH) })
+    seedPendingEnvelope(A_HASH, payload, 99L)
+    assertThat(PendingEnvelopeStore.getPendingCount(context, A_HASH)).isEqualTo(1)
+    val result = call(SignalMethods.IMPORT_PENDING_PROFILE_EVENTS, buildJsonObject { put("profile_id", A_HASH) })
+    assertThat(result["imported"]!!.jsonPrimitive.int).isEqualTo(0)
+    assertThat(result["remaining"]!!.jsonPrimitive.int).isEqualTo(0)
+    assertThat(PendingEnvelopeStore.getPendingCount(context, A_HASH)).isEqualTo(0)
+    assertThat(ledgerLines(A_HASH).size).isEqualTo(1)
+    assertThat(importedFiles(A_HASH).size).isEqualTo(1)
+  }
+
+  @Test
+  fun `importPendingProfileEvents respects limit`() {
+    seedABActiveA()
+    seedPendingEnvelope(A_HASH, "env-1".toByteArray(), 1L)
+    seedPendingEnvelope(A_HASH, "env-2".toByteArray(), 2L)
+    seedPendingEnvelope(A_HASH, "env-3".toByteArray(), 3L)
+    val result = call(
+      SignalMethods.IMPORT_PENDING_PROFILE_EVENTS,
+      buildJsonObject {
+        put("profile_id", A_HASH)
+        put("limit", 2)
+      }
+    )
+    assertThat(result["imported"]!!.jsonPrimitive.int).isEqualTo(2)
+    assertThat(result["remaining"]!!.jsonPrimitive.int).isEqualTo(1)
+    assertThat(ledgerLines(A_HASH).size).isEqualTo(2)
+    assertThat(PendingEnvelopeStore.getPendingCount(context, A_HASH)).isEqualTo(1)
+  }
+
+  @Test
+  fun `importPendingProfileEvents returns zero on unknown profile_id`() {
+    seedABActiveA()
+    val result = call(
+      SignalMethods.IMPORT_PENDING_PROFILE_EVENTS,
+      buildJsonObject { put("profile_id", "00000000_unknown") }
+    )
+    assertThat(result["imported"]!!.jsonPrimitive.int).isEqualTo(0)
+    assertThat(result["remaining"]!!.jsonPrimitive.int).isEqualTo(0)
+  }
+
+  @Test
+  fun `importPendingProfileEvents returns zero on missing profile_id`() {
+    seedABActiveA()
+    val result = runBlocking { handlers.handle(SignalMethods.IMPORT_PENDING_PROFILE_EVENTS, null).jsonObject }
+    assertThat(result["imported"]!!.jsonPrimitive.int).isEqualTo(0)
+    assertThat(result["remaining"]!!.jsonPrimitive.int).isEqualTo(0)
+  }
+
+  @Test
+  fun `updateShellState returns updated true on success`() {
+    seedABActiveA()
+    val result = call(
+      SignalMethods.UPDATE_SHELL_STATE,
+      buildJsonObject {
+        put("profile_id", A_HASH)
+        put("unread_count", 0)
+        put("last_message", JsonNull)
+        put("ringing", false)
+      }
+    )
+    assertThat(result["updated"]!!.jsonPrimitive.boolean).isTrue()
+    val json = shellStateJson(A_HASH)
+    assertThat(json).isNotNull()
+    assertThat(json!!.optInt("unread_count", -1)).isEqualTo(0)
+    assertThat(json.has("last_message")).isTrue()
+    assertThat(json.isNull("last_message")).isTrue()
+    assertThat(json.optBoolean("ringing", true)).isFalse()
+  }
+
+  @Test
+  fun `updateShellState returns updated false on unknown profile_id`() {
+    seedABActiveA()
+    val result = call(
+      SignalMethods.UPDATE_SHELL_STATE,
+      buildJsonObject { put("profile_id", "00000000_unknown") }
+    )
+    assertThat(result["updated"]!!.jsonPrimitive.boolean).isFalse()
+  }
+
+  @Test
+  fun `updateShellState returns updated false on missing profile_id`() {
+    seedABActiveA()
+    val result = runBlocking { handlers.handle(SignalMethods.UPDATE_SHELL_STATE, null).jsonObject }
+    assertThat(result["updated"]!!.jsonPrimitive.boolean).isFalse()
+  }
+
+  @Test
+  fun `updateShellState merges partial updates`() {
+    seedABActiveA()
+    call(
+      SignalMethods.UPDATE_SHELL_STATE,
+      buildJsonObject {
+        put("profile_id", A_HASH)
+        put("unread_count", 7)
+        put("ringing", true)
+      }
+    )
+    val result = call(
+      SignalMethods.UPDATE_SHELL_STATE,
+      buildJsonObject {
+        put("profile_id", A_HASH)
+        put("unread_count", 5)
+      }
+    )
+    assertThat(result["updated"]!!.jsonPrimitive.boolean).isTrue()
+    val json = shellStateJson(A_HASH)
+    assertThat(json).isNotNull()
+    assertThat(json!!.optInt("unread_count", -1)).isEqualTo(5)
+    assertThat(json.optBoolean("ringing", false)).isTrue()
   }
 }

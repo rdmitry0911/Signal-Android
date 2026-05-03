@@ -19,6 +19,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.thoughtcrime.securesms.spp.AccountContextManager
+import org.thoughtcrime.securesms.spp.PendingEnvelopeStore
 
 // MP-001: LocalfixtureSeedReceiver is the localfixture-only seed surface
 // used by scripts/verify-android-localfixture-mp001-profile-list.sh to
@@ -78,6 +79,73 @@ class LocalfixtureSeedReceiverTest {
     }
     receiver.onReceive(context, intent)
     assertThat(AccountContextManager.getActiveAccountId(context)).isEqualTo("deadbeefcafebabe")
+  }
+
+  // -- MP-008: SEED_PENDING_ENVELOPE --
+
+  private val MP008_ACI = "00000000-0000-4000-8000-000000000801"
+  private val MP008_HASH get() = AccountContextManager.aciHash(MP008_ACI)
+
+  private fun seedAccountForPending(): String {
+    val intent = Intent(LocalfixtureSeedReceiver.ACTION_SEED_ACCOUNT).apply {
+      putExtra("aci", MP008_ACI)
+      putExtra("e164", "+15555550800")
+      putExtra("display_name", "Mp008")
+    }
+    receiver.onReceive(context, intent)
+    return MP008_HASH
+  }
+
+  @Test
+  fun `SEED_PENDING_ENVELOPE writes bytes to pending dir`() {
+    val hash = seedAccountForPending()
+    val payload = "test-envelope-bytes".toByteArray()
+    val intent = Intent(LocalfixtureSeedReceiver.ACTION_SEED_PENDING_ENVELOPE).apply {
+      putExtra("aci_hash", hash)
+      putExtra("envelope_b64", android.util.Base64.encodeToString(payload, android.util.Base64.NO_WRAP))
+      putExtra("server_timestamp", 1746268800000L)
+    }
+    receiver.onReceive(context, intent)
+    assertThat(PendingEnvelopeStore.getPendingCount(context, hash)).isEqualTo(1)
+    val files = PendingEnvelopeStore.getPendingFiles(context, hash)
+    assertThat(files.size).isEqualTo(1)
+    assertThat(files[0].readBytes()).isEqualTo(payload)
+  }
+
+  @Test
+  fun `SEED_PENDING_ENVELOPE missing extras is no-op`() {
+    val hash = seedAccountForPending()
+    val intent = Intent(LocalfixtureSeedReceiver.ACTION_SEED_PENDING_ENVELOPE)
+    receiver.onReceive(context, intent)
+    assertThat(PendingEnvelopeStore.getPendingCount(context, hash)).isEqualTo(0)
+  }
+
+  @Test
+  fun `SEED_PENDING_ENVELOPE invalid base64 is no-op`() {
+    val hash = seedAccountForPending()
+    val intent = Intent(LocalfixtureSeedReceiver.ACTION_SEED_PENDING_ENVELOPE).apply {
+      putExtra("aci_hash", hash)
+      putExtra("envelope_b64", "!!! not base64 !!!")
+    }
+    receiver.onReceive(context, intent)
+    assertThat(PendingEnvelopeStore.getPendingCount(context, hash)).isEqualTo(0)
+  }
+
+  @Test
+  fun `SEED_PENDING_ENVELOPE defaults timestamp to now when omitted`() {
+    val hash = seedAccountForPending()
+    val before = System.currentTimeMillis()
+    val payload = "ts-default".toByteArray()
+    val intent = Intent(LocalfixtureSeedReceiver.ACTION_SEED_PENDING_ENVELOPE).apply {
+      putExtra("aci_hash", hash)
+      putExtra("envelope_b64", android.util.Base64.encodeToString(payload, android.util.Base64.NO_WRAP))
+    }
+    receiver.onReceive(context, intent)
+    val files = PendingEnvelopeStore.getPendingFiles(context, hash)
+    assertThat(files.size).isEqualTo(1)
+    val tsPart = files[0].name.substringBefore("_")
+    val ts = tsPart.toLongOrNull() ?: -1L
+    assertThat(ts >= before).isTrue()
   }
 
   @Test

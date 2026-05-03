@@ -72,6 +72,13 @@ object SignalMethods {
   // Wire shapes mirror crates/spp-protocol/src/methods/signal.rs:160-184.
   const val SET_DEFAULT_PROFILE = "signal/setDefaultProfile"
   const val REMOUNT_PROFILE = "signal/remountProfile"
+
+  // MP-008 pending-import-on-mount — canonical pending-event drainage primitives.
+  // Plugin owns trigger policy (when to call after switch/start); donor exposes
+  // only generic file-level idempotent import + a localfixture-visible ledger.
+  // Wire shapes mirror crates/spp-protocol/src/methods/signal.rs:186-219.
+  const val IMPORT_PENDING_PROFILE_EVENTS = "signal/importPendingProfileEvents"
+  const val UPDATE_SHELL_STATE = "signal/updateShellState"
 }
 
 /** Method name constants for plugin callbacks. */

@@ -40,6 +40,7 @@
                 <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_MISSING_METADATA_ACCOUNT" />
                 <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SET_ACTIVE_ACCOUNT" />
                 <action android:name="org.thoughtcrime.securesms.rinq.localfixture.CLEAR_SEEDED_ACCOUNTS" />
+                <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_PENDING_ENVELOPE" />
             </intent-filter>
         </receiver>
 
