@@ -21,6 +21,28 @@
 
     <application
         android:networkSecurityConfig="@xml/network_security_config_localfixture"
-        tools:replace="android:networkSecurityConfig" />
+        tools:replace="android:networkSecurityConfig">
+
+        <!--
+          MP-001 substrate: localfixture-only seed receiver used by
+          scripts/verify-android-localfixture-mp001-profile-list.sh to
+          arrange Accounts A/B/C state. Receiver lives in the
+          localfixture/ sourceSet and never appears in
+          rinqProd*/staging* merged manifests. No custom permission —
+          the build-flavor isolation IS the security boundary.
+        -->
+        <receiver
+            android:name="org.thoughtcrime.securesms.rinq.localfixture.LocalfixtureSeedReceiver"
+            android:exported="true"
+            android:enabled="true">
+            <intent-filter>
+                <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_ACCOUNT" />
+                <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_MISSING_METADATA_ACCOUNT" />
+                <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SET_ACTIVE_ACCOUNT" />
+                <action android:name="org.thoughtcrime.securesms.rinq.localfixture.CLEAR_SEEDED_ACCOUNTS" />
+            </intent-filter>
+        </receiver>
+
+    </application>
 
 </manifest>

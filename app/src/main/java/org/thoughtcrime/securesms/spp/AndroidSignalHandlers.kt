@@ -2,6 +2,7 @@ package org.thoughtcrime.securesms.spp
 
 import android.content.Context
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -38,7 +39,86 @@ class AndroidSignalHandlers(
       SignalMethods.LINK_DEVICE -> handleLinkDevice(params)
       SignalMethods.LIST_ACCOUNTS -> handleListAccounts()
       SignalMethods.UPDATE_PROFILE_CONFIG -> handleUpdateProfileConfig(params)
+      // MP-001 Profile List substrate — pointer-read primitives consumed
+      // by the multi-profile plugin's renderUI ground-truth.
+      SignalMethods.GET_DEFAULT_PROFILE -> handleGetDefaultProfile()
+      SignalMethods.GET_CURRENT_PROFILE_ID -> handleGetCurrentProfileId()
+      SignalMethods.LIST_PROFILES -> handleListProfiles()
+      SignalMethods.READ_PROFILE_DB -> handleReadProfileDb(params)
       else -> throw UnsupportedOperationException("Unknown method: $method")
+    }
+  }
+
+  // -- MP-001 Profile List handlers --
+
+  private fun jsonError(code: Int, messageText: String): JsonElement = buildJsonObject {
+    put("error", buildJsonObject {
+      put("code", code)
+      put("message", messageText)
+    })
+  }
+
+  private fun handleGetDefaultProfile(): JsonElement {
+    val active = AccountContextManager.getActiveAccountId(appContext)
+    Log.i(TAG, "AndroidSignalHandlers: getDefaultProfile profile_id=$active")
+    return buildJsonObject {
+      if (active != null) put("profile_id", active) else put("profile_id", JsonNull)
+    }
+  }
+
+  private fun handleGetCurrentProfileId(): JsonElement {
+    // MP-001 (per FIX_PLAN_v2 §3.2.b): donor-only alias of getDefaultProfile.
+    // The "currently mounted" pointer in the v2 substrate is the same
+    // active_account marker the redirect uses; reading SignalStore.account.aci
+    // would diverge from the marker on a fresh post-restart run when the
+    // self-recipient has not been re-mounted yet.
+    val active = AccountContextManager.getActiveAccountId(appContext)
+    Log.i(TAG, "AndroidSignalHandlers: getCurrentProfileId profile_id=$active")
+    return buildJsonObject {
+      if (active != null) put("profile_id", active) else put("profile_id", JsonNull)
+    }
+  }
+
+  private fun handleListProfiles(): JsonElement {
+    val accounts = AccountContextManager.listAccounts(appContext)
+    val activeId = AccountContextManager.getActiveAccountId(appContext)
+    Log.i(TAG, "AndroidSignalHandlers: listProfiles count=${accounts.size}")
+
+    return buildJsonObject {
+      put("profiles", buildJsonArray {
+        for (account in accounts) {
+          val hash = AccountContextManager.aciHash(account.aci)
+          add(buildJsonObject {
+            put("profile_id", hash)
+            put("aci", account.aci)
+            put("e164", account.e164)
+            put("display_name", account.displayName)
+            put("is_active", hash == activeId)
+            put("pending_count", AccountContextManager.getPendingCount(appContext, hash))
+          })
+        }
+      })
+    }
+  }
+
+  private fun handleReadProfileDb(params: JsonElement?): JsonElement {
+    val profileId = params?.jsonObject?.get("profile_id")?.jsonPrimitive?.content
+      ?: return jsonError(-32000, "profile_id required")
+    val credentials = AccountContextManager.getCredentials(appContext, profileId)
+      ?: return jsonError(-32004, "Profile not found: $profileId")
+
+    val displayName = if (credentials.displayName.isNotEmpty()) {
+      credentials.displayName
+    } else {
+      "Unknown profile"
+    }
+
+    Log.i(TAG, "AndroidSignalHandlers: readProfileDb profile_id=$profileId")
+    return buildJsonObject {
+      put("profile_id", profileId)
+      put("aci", credentials.aci)
+      put("e164", credentials.e164)
+      put("display_name", displayName)
     }
   }
 

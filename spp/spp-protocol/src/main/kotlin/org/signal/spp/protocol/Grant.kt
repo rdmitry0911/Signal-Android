@@ -58,6 +58,13 @@ object SignalMethods {
   // should be refreshed through donor APIs such as
   // signal/getProfile and persisted through signal/updateProfileConfig."
   const val UPDATE_PROFILE_CONFIG = "signal/updateProfileConfig"
+
+  // MP-001 Profile List substrate — pointer-read primitives for the
+  // plugin's renderUI ground-truth (signal/getDefaultProfile points at
+  // the active profile; signal/getCurrentProfileId is a non-manifested
+  // donor-only alias of the same pointer covered by JVM tests).
+  const val GET_DEFAULT_PROFILE = "signal/getDefaultProfile"
+  const val GET_CURRENT_PROFILE_ID = "signal/getCurrentProfileId"
 }
 
 /** Method name constants for plugin callbacks. */
