@@ -65,6 +65,13 @@ object SignalMethods {
   // donor-only alias of the same pointer covered by JVM tests).
   const val GET_DEFAULT_PROFILE = "signal/getDefaultProfile"
   const val GET_CURRENT_PROFILE_ID = "signal/getCurrentProfileId"
+
+  // MP-005 current-profile delete pointer repair — canonical mounted-profile
+  // pointer flip + cold-restart primitives. Plugin owns survivor-selection
+  // policy; donor exposes only generic pointer write and process-restart.
+  // Wire shapes mirror crates/spp-protocol/src/methods/signal.rs:160-184.
+  const val SET_DEFAULT_PROFILE = "signal/setDefaultProfile"
+  const val REMOUNT_PROFILE = "signal/remountProfile"
 }
 
 /** Method name constants for plugin callbacks. */

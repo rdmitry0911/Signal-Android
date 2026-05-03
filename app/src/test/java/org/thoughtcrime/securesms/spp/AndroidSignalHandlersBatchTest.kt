@@ -137,4 +137,130 @@ class AndroidSignalHandlersBatchTest {
     assertThat(default["profile_id"]!!.jsonPrimitive.content).isEqualTo(hash)
     assertThat(current["profile_id"]).isEqualTo(default["profile_id"])
   }
+
+  // -- MP-005 canonical mounted-profile primitives --
+
+  private val ACI_A = "00000000-0000-4000-8000-000000000A01"
+  private val ACI_B = "00000000-0000-4000-8000-000000000B02"
+  private val A_HASH get() = AccountContextManager.aciHash(ACI_A)
+  private val B_HASH get() = AccountContextManager.aciHash(ACI_B)
+
+  private class RecordingExitScheduler : AndroidSignalHandlers.RemountExitScheduler {
+    val recorded = mutableListOf<() -> Unit>()
+    override fun scheduleExit(action: () -> Unit) { recorded.add(action) }
+  }
+
+  private fun seedABActiveA() {
+    seedAccount(ACI_A, "+15555550100", "A")
+    seedAccount(ACI_B, "+15555550200", "B")
+    AccountContextManager.setActiveAccountId(context, A_HASH)
+  }
+
+  @Test
+  fun `setDefaultProfile returns ok true on success and updates marker`() {
+    seedABActiveA()
+    val result = call(SignalMethods.SET_DEFAULT_PROFILE, buildJsonObject { put("profile_id", B_HASH) })
+    assertThat(result["ok"]!!.jsonPrimitive.boolean).isTrue()
+    assertThat(AccountContextManager.getActiveAccountId(context)).isEqualTo(B_HASH)
+    val lastActive = java.io.File(context.filesDir, ".last_active_account")
+    assertThat(lastActive.exists()).isTrue()
+    assertThat(lastActive.readText()).isEqualTo(A_HASH)
+  }
+
+  @Test
+  fun `setDefaultProfile returns ok false on unknown profile_id`() {
+    seedABActiveA()
+    val result = call(SignalMethods.SET_DEFAULT_PROFILE, buildJsonObject { put("profile_id", "00000000_unknown") })
+    assertThat(result["ok"]!!.jsonPrimitive.boolean).isFalse()
+    assertThat(AccountContextManager.getActiveAccountId(context)).isEqualTo(A_HASH)
+  }
+
+  @Test
+  fun `setDefaultProfile returns ok false on missing profile_id`() {
+    seedABActiveA()
+    val result = runBlocking { handlers.handle(SignalMethods.SET_DEFAULT_PROFILE, null).jsonObject }
+    assertThat(result["ok"]!!.jsonPrimitive.boolean).isFalse()
+  }
+
+  @Test
+  fun `setDefaultProfile returns ok false on empty profile_id`() {
+    seedABActiveA()
+    val result = call(SignalMethods.SET_DEFAULT_PROFILE, buildJsonObject { put("profile_id", "") })
+    assertThat(result["ok"]!!.jsonPrimitive.boolean).isFalse()
+  }
+
+  @Test
+  fun `setDefaultProfile to same target is idempotent ok and does not write last_active`() {
+    seedABActiveA()
+    val result = call(SignalMethods.SET_DEFAULT_PROFILE, buildJsonObject { put("profile_id", A_HASH) })
+    assertThat(result["ok"]!!.jsonPrimitive.boolean).isTrue()
+    val lastActive = java.io.File(context.filesDir, ".last_active_account")
+    assertThat(lastActive.exists()).isFalse()
+  }
+
+  @Test
+  fun `remountProfile returns canonical result and schedules exit when target is active`() {
+    seedABActiveA()
+    AccountContextManager.setActiveAccountId(context, B_HASH)
+    val recorder = RecordingExitScheduler()
+    handlers.remountExitScheduler = recorder
+    val result = call(
+      SignalMethods.REMOUNT_PROFILE,
+      buildJsonObject {
+        put("target_profile_id", B_HASH)
+        put("reason", "delete_recovery")
+      }
+    )
+    assertThat(result["restart_required"]!!.jsonPrimitive.boolean).isTrue()
+    assertThat(result["initiated"]!!.jsonPrimitive.boolean).isTrue()
+    val reasonFile = java.io.File(context.filesDir, ".last_remount_reason")
+    assertThat(reasonFile.exists()).isTrue()
+    assertThat(reasonFile.readText()).isEqualTo("delete_recovery")
+    assertThat(recorder.recorded.size).isEqualTo(1)
+  }
+
+  @Test
+  fun `remountProfile returns initiated false on target mismatch and does not schedule exit`() {
+    seedABActiveA()
+    val recorder = RecordingExitScheduler()
+    handlers.remountExitScheduler = recorder
+    val result = call(SignalMethods.REMOUNT_PROFILE, buildJsonObject { put("target_profile_id", B_HASH) })
+    assertThat(result["restart_required"]!!.jsonPrimitive.boolean).isTrue()
+    assertThat(result["initiated"]!!.jsonPrimitive.boolean).isFalse()
+    assertThat(recorder.recorded.size).isEqualTo(0)
+    assertThat(java.io.File(context.filesDir, ".last_remount_reason").exists()).isFalse()
+  }
+
+  @Test
+  fun `remountProfile returns both false on unknown target_profile_id`() {
+    seedABActiveA()
+    val recorder = RecordingExitScheduler()
+    handlers.remountExitScheduler = recorder
+    val result = call(SignalMethods.REMOUNT_PROFILE, buildJsonObject { put("target_profile_id", "00000000_unknown") })
+    assertThat(result["restart_required"]!!.jsonPrimitive.boolean).isFalse()
+    assertThat(result["initiated"]!!.jsonPrimitive.boolean).isFalse()
+    assertThat(recorder.recorded.size).isEqualTo(0)
+  }
+
+  @Test
+  fun `remountProfile returns both false on missing target_profile_id`() {
+    seedABActiveA()
+    val recorder = RecordingExitScheduler()
+    handlers.remountExitScheduler = recorder
+    val result = runBlocking { handlers.handle(SignalMethods.REMOUNT_PROFILE, null).jsonObject }
+    assertThat(result["restart_required"]!!.jsonPrimitive.boolean).isFalse()
+    assertThat(result["initiated"]!!.jsonPrimitive.boolean).isFalse()
+    assertThat(recorder.recorded.size).isEqualTo(0)
+  }
+
+  @Test
+  fun `remountProfile default reason is manual_switch when reason omitted`() {
+    seedABActiveA()
+    val recorder = RecordingExitScheduler()
+    handlers.remountExitScheduler = recorder
+    call(SignalMethods.REMOUNT_PROFILE, buildJsonObject { put("target_profile_id", A_HASH) })
+    val reasonFile = java.io.File(context.filesDir, ".last_remount_reason")
+    assertThat(reasonFile.exists()).isTrue()
+    assertThat(reasonFile.readText()).isEqualTo("manual_switch")
+  }
 }

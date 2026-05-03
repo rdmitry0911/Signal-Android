@@ -1,10 +1,17 @@
 package org.thoughtcrime.securesms.spp
 
 import android.content.Context
+import androidx.annotation.VisibleForTesting
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -45,7 +52,115 @@ class AndroidSignalHandlers(
       SignalMethods.GET_CURRENT_PROFILE_ID -> handleGetCurrentProfileId()
       SignalMethods.LIST_PROFILES -> handleListProfiles()
       SignalMethods.READ_PROFILE_DB -> handleReadProfileDb(params)
+      // MP-005 current-profile delete pointer repair primitives.
+      SignalMethods.SET_DEFAULT_PROFILE -> handleSetDefaultProfile(params)
+      SignalMethods.REMOUNT_PROFILE -> handleRemountProfile(params)
       else -> throw UnsupportedOperationException("Unknown method: $method")
+    }
+  }
+
+  // -- MP-005 deferred-restart scheduler --
+
+  // MP-005: schedules the deferred Runtime.exit triggered by handleRemountProfile.
+  // The default implementation runs the exit on a background coroutine after a
+  // 100 ms delay so the SPP host can flush the JSON-RPC response. JVM unit
+  // tests replace this scheduler with a synchronous recorder.
+  @VisibleForTesting
+  internal interface RemountExitScheduler {
+    fun scheduleExit(action: () -> Unit)
+  }
+
+  @VisibleForTesting
+  internal var remountExitScheduler: RemountExitScheduler = object : RemountExitScheduler {
+    override fun scheduleExit(action: () -> Unit) {
+      CoroutineScope(Dispatchers.IO).launch {
+        delay(100L)
+        action()
+      }
+    }
+  }
+
+  // -- MP-005 canonical mounted-profile primitives --
+  //
+  // Wire shapes mirror crates/spp-protocol/src/methods/signal.rs:160-184:
+  //   SetDefaultProfileParams { profile_id: String }
+  //   SetDefaultProfileResult { ok: Boolean }
+  //   RemountProfileParams    { target_profile_id: String, reason: String }
+  //   RemountProfileResult    { restart_required: Boolean, initiated: Boolean }
+  // Plugin owns survivor-selection and deletion policy; donor exposes only
+  // generic pointer write and deferred process-restart.
+
+  private fun handleSetDefaultProfile(params: JsonElement?): JsonElement {
+    val target = params?.jsonObject?.get("profile_id")?.jsonPrimitive?.contentOrNull
+    if (target.isNullOrEmpty()) {
+      Log.w(TAG, "AndroidSignalHandlers: setDefaultProfile rejected missing profile_id")
+      return buildJsonObject { put("ok", false) }
+    }
+
+    val exists = AccountContextManager.listAccounts(appContext)
+      .any { AccountContextManager.aciHash(it.aci) == target }
+    if (!exists) {
+      Log.w(TAG, "AndroidSignalHandlers: setDefaultProfile rejected unknown profile_id=$target")
+      return buildJsonObject { put("ok", false) }
+    }
+
+    val oldActive = AccountContextManager.getActiveAccountId(appContext)
+    if (oldActive != null && oldActive != target) {
+      File(appContext.filesDir, ".last_active_account").writeText(oldActive)
+    }
+    AccountContextManager.setActiveAccountId(appContext, target)
+    Log.i(TAG, "AndroidSignalHandlers: setDefaultProfile profile_id=$target")
+
+    return buildJsonObject { put("ok", true) }
+  }
+
+  private fun handleRemountProfile(params: JsonElement?): JsonElement {
+    val target = params?.jsonObject?.get("target_profile_id")?.jsonPrimitive?.contentOrNull
+    val reason = params?.jsonObject?.get("reason")?.jsonPrimitive?.contentOrNull ?: "manual_switch"
+    if (target.isNullOrEmpty()) {
+      Log.w(TAG, "AndroidSignalHandlers: remountProfile rejected missing target_profile_id")
+      return buildJsonObject {
+        put("restart_required", false)
+        put("initiated", false)
+      }
+    }
+
+    val exists = AccountContextManager.listAccounts(appContext)
+      .any { AccountContextManager.aciHash(it.aci) == target }
+    if (!exists) {
+      Log.w(TAG, "AndroidSignalHandlers: remountProfile rejected unknown target_profile_id=$target")
+      return buildJsonObject {
+        put("restart_required", false)
+        put("initiated", false)
+      }
+    }
+
+    val current = AccountContextManager.getActiveAccountId(appContext)
+    if (current != target) {
+      Log.w(TAG, "AndroidSignalHandlers: remountProfile rejected target_profile_id=$target current_active=$current; caller must setDefaultProfile first")
+      return buildJsonObject {
+        put("restart_required", true)
+        put("initiated", false)
+      }
+    }
+
+    File(appContext.filesDir, ".last_remount_reason").writeText(reason)
+    Log.i(TAG, "AndroidSignalHandlers: remountProfile target_profile_id=$target reason=$reason")
+
+    // Defer the actual Runtime.exit so the SPP host can flush the canonical
+    // JSON-RPC response back to the plugin before the donor process exits.
+    remountExitScheduler.scheduleExit {
+      val intent = appContext.packageManager.getLaunchIntentForPackage(appContext.packageName)
+      if (intent != null) {
+        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        appContext.startActivity(intent)
+      }
+      Runtime.getRuntime().exit(0)
+    }
+
+    return buildJsonObject {
+      put("restart_required", true)
+      put("initiated", true)
     }
   }
 
