@@ -1,11 +1,17 @@
 package org.thoughtcrime.securesms.spp
 
 import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.signal.core.util.logging.Log
 import org.signal.spp.host.PluginConnectionManager
 import org.signal.spp.host.PluginDiscovery
 import org.signal.spp.host.PluginHostBinder
 import org.signal.spp.host.PluginRegistry
+import org.signal.spp.protocol.PluginMethods
 
 /**
  * Singleton entry point for the SPP plugin system.
@@ -92,20 +98,27 @@ object PluginSystem {
     // approved signal-namespace methods; methods outside that
     // set are rejected with capability-denied (-32001) and
     // never reach AndroidSignalHandlers.
-    connectionManager = PluginConnectionManager(context) { pluginId ->
-      PluginHostBinder(
-        handlers = handlers,
-        pluginId = pluginId,
-        lookupApprovedMethods = {
-          registry.get(pluginId)
-            ?.manifest
-            ?.requests
-            ?.keys
-            ?.toSet()
-            ?: emptySet()
-        }
-      )
-    }
+    connectionManager = PluginConnectionManager(
+      context = context,
+      hostBinderFactory = { pluginId ->
+        PluginHostBinder(
+          handlers = handlers,
+          pluginId = pluginId,
+          lookupApprovedMethods = {
+            registry.get(pluginId)
+              ?.manifest
+              ?.requests
+              ?.keys
+              ?.toSet()
+              ?: emptySet()
+          }
+        )
+      },
+      // MP-006/MP-008: when a plugin connects at startup, invoke the accepted
+      // plugin/preMountProfile hook for the mounted default_profile so the
+      // plugin can run its mounted-startup policy (idempotent pending import).
+      onPluginConnected = { pluginId -> notifyPreMountProfile(context, pluginId) }
+    )
     handlers.connectionManager = connectionManager
 
     val discovered = PluginDiscovery(context).discoverPlugins()
@@ -142,6 +155,28 @@ object PluginSystem {
     return discoveredPlugins.any { plugin ->
       plugin.manifest.provides.values.any { it.slot == "navigation.tab" } &&
         plugin.manifest.lifecycle.keepAlive
+    }
+  }
+
+  /**
+   * MP-006/MP-008: invoke the accepted plugin/preMountProfile hook on a freshly
+   * connected plugin for the currently-mounted default_profile (active_account).
+   * Generic host wiring only — the plugin owns the mounted-startup policy
+   * (idempotent pending-event import + conditional shell-state clear) and runs
+   * it via the existing signal-namespace primitives. No-op when no
+   * default_profile is set (single-profile / no multi-account state). Safe on
+   * reconnect because the import primitive is idempotent.
+   */
+  private fun notifyPreMountProfile(context: Context, pluginId: String) {
+    val activeId = AccountContextManager.getActiveAccountId(context) ?: return
+    val params = buildJsonObject { put("profile_id", activeId) }
+    CoroutineScope(Dispatchers.IO).launch {
+      try {
+        connectionManager.notifyPlugin(pluginId, PluginMethods.PRE_MOUNT_PROFILE, params)
+        Log.i(TAG, "preMountProfile sent to $pluginId for default_profile=$activeId")
+      } catch (e: Exception) {
+        Log.w(TAG, "Failed to send preMountProfile to $pluginId", e)
+      }
     }
   }
 

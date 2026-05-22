@@ -47,7 +47,12 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class PluginConnectionManager(
   private val context: Context,
-  private val hostBinderFactory: ((pluginId: String) -> PluginHostBinder)? = null
+  private val hostBinderFactory: ((pluginId: String) -> PluginHostBinder)? = null,
+  // Generic post-connect callback fired once per plugin after the host binder
+  // is attached (so the plugin can already make signal/* calls back). The donor
+  // app uses this to drive accepted host->plugin startup hooks such as
+  // plugin/preMountProfile; spp-host stays generic and product-policy-free.
+  private val onPluginConnected: ((pluginId: String) -> Unit)? = null
 ) {
 
   companion object {
@@ -105,6 +110,14 @@ class PluginConnectionManager(
           } catch (e: Exception) {
             Log.w(TAG, "attachHost failed for $pluginId", e)
           }
+        }
+
+        // Generic post-connect hook (donor drives accepted startup hooks like
+        // plugin/preMountProfile here; idempotent on reconnect/rebind).
+        try {
+          onPluginConnected?.invoke(pluginId)
+        } catch (e: Exception) {
+          Log.w(TAG, "onPluginConnected callback failed for $pluginId", e)
         }
       }
 

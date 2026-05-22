@@ -95,4 +95,11 @@ object PluginMethods {
   const val ON_LINK_DEVICE_COMPLETE = "plugin/onLinkDeviceComplete"
   const val ON_ACCOUNT_SWITCHED = "plugin/onAccountSwitched"
   const val ON_BACKGROUND_MESSAGE = "plugin/onBackgroundMessage"
+
+  // MP-006/MP-008 mounted-startup hook (boundary contract S2). The host
+  // invokes this on the connected account-manager plugin at startup, after the
+  // pointer-keyed default_profile mount, so the plugin can run its
+  // mounted-startup policy (e.g. idempotent pending-event import for the
+  // mounted default_profile) using the existing generic signal/* primitives.
+  const val PRE_MOUNT_PROFILE = "plugin/preMountProfile"
 }
