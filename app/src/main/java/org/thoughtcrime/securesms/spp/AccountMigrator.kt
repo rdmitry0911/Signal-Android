@@ -171,28 +171,35 @@ object AccountMigrator {
         migrateToPlugin(context)
       }
 
-      // Plugin removed, single account → auto-migrate back
+      // Plugin removed/absent: mount the chosen default_profile IN PLACE
+      // (zero-copy). MP-010 (docs/multi-profile-acceptance-spec.md), the
+      // host/plugin boundary contract (C-SINGLE-MOUNT / C-NO-PLUGIN) and
+      // AGENTS.md require plugin removal to leave one selected profile usable
+      // WITHOUT data migration and to preserve non-selected profile dirs as
+      // data ("Switching ... pointer/remount based, not DB-copy based").
+      //
+      // The pointer-keyed ApplicationContext redirect (onCreate, after early
+      // discovery) already mounts files/accounts/{active_account}/ in place, so
+      // here we only ensure the active_account pointer (the canonical
+      // default_profile) names a surviving account and return false: no
+      // destructive migrateToStandard, no DB copy/move into signal.db, no
+      // accountsRoot.deleteRecursively(), no active_account deletion, no cold
+      // restart. Returning false lets the existing in-place mount run; the
+      // donor then behaves as a normal single-profile client on the chosen
+      // profile while non-selected profile directories remain untouched data.
       !hasPlugin && hasAccountDirs -> {
-        val accounts = AccountContextManager.listAccounts(context)
-        when {
-          accounts.size == 1 -> {
-            Log.i(TAG, "Plugin removed: auto-migrating single account to standard mode")
-            migrateToStandard(context, AccountContextManager.aciHash(accounts[0].aci))
+        val activeId = AccountContextManager.getActiveAccountId(context)
+        if (activeId == null) {
+          val accounts = AccountContextManager.listAccounts(context)
+          if (accounts.isNotEmpty()) {
+            AccountContextManager.setActiveAccountId(
+              context,
+              AccountContextManager.aciHash(accounts[0].aci)
+            )
           }
-          accounts.size > 1 -> {
-            // Multiple accounts — needs user selection (ProfileSelectionActivity)
-            // For now, migrate the active account
-            val activeId = AccountContextManager.getActiveAccountId(context)
-            if (activeId != null) {
-              Log.i(TAG, "Plugin removed: migrating active account to standard mode (${accounts.size} accounts, others will be lost)")
-              migrateToStandard(context, activeId)
-            } else {
-              Log.w(TAG, "Plugin removed: no active account, migrating first")
-              migrateToStandard(context, AccountContextManager.aciHash(accounts[0].aci))
-            }
-          }
-          else -> false
         }
+        Log.i(TAG, "Plugin absent: default_profile mounted in place; non-selected profiles preserved (zero-copy)")
+        false
       }
 
       else -> false
