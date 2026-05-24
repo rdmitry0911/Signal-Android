@@ -36,6 +36,36 @@ class AndroidSignalHandlers(
 
   companion object {
     private val TAG = Log.tag(AndroidSignalHandlers::class)
+
+    /**
+     * MP-004 v4 — reflection-based access to the hidden `android.os.SystemProperties`
+     * API. The SDK doesn't expose it, but debug builds running on a
+     * `userdebug`/`eng` emulator can set `debug.*` properties via
+     * `adb shell setprop`. Used ONLY inside `BuildConfig.DEBUG` blocks so
+     * release builds compile out every call. Returns the empty string on any
+     * failure (treating the toggle as off — fail-closed).
+     */
+    @JvmStatic
+    internal fun debugSystemProperty(key: String): String {
+      return try {
+        val cls = Class.forName("android.os.SystemProperties")
+        val m = cls.getMethod("get", String::class.java, String::class.java)
+        (m.invoke(null, key, "") as? String) ?: ""
+      } catch (_: Throwable) {
+        ""
+      }
+    }
+
+    @JvmStatic
+    internal fun clearDebugSystemProperty(key: String) {
+      try {
+        val cls = Class.forName("android.os.SystemProperties")
+        val m = cls.getMethod("set", String::class.java, String::class.java)
+        m.invoke(null, key, "")
+      } catch (_: Throwable) {
+        /* best effort; verifier's cleanup phase clears toggles defensively */
+      }
+    }
   }
 
   /** Set after PluginSystem.init() creates the connection manager. */
@@ -78,6 +108,25 @@ class AndroidSignalHandlers(
 
   private fun handleImportPendingProfileEvents(params: JsonElement?): JsonElement {
     val profileId = params?.jsonObject?.get("profile_id")?.jsonPrimitive?.contentOrNull
+
+    // MP-004 v4 — donor-side one-shot forced-fail toggle (BuildConfig.DEBUG-gated).
+    // Verifier sub-cases drive failure branches 3b / 4 via
+    // `adb shell setprop debug.rinq.forceImportFailOnce true`. Release builds
+    // compile out the entire `if (BuildConfig.DEBUG)` block. The donor logs
+    // the received SPP request AND the forced response so donor-logcat
+    // evidence reflects honest donor-handler behaviour (per contract v4 §3
+    // donor-side injection requirement).
+    if (org.thoughtcrime.securesms.BuildConfig.DEBUG &&
+        debugSystemProperty("debug.rinq.forceImportFailOnce") == "true") {
+      clearDebugSystemProperty("debug.rinq.forceImportFailOnce")
+      Log.i(TAG, "AndroidSignalHandlers: importPendingProfileEvents DEBUG-FORCED error-envelope for profile_id=$profileId")
+      return buildJsonObject {
+        put("imported", 0)
+        put("remaining", -1)
+        put("error", "forced-test-failure")
+      }
+    }
+
     if (profileId.isNullOrEmpty()) {
       Log.w(TAG, "AndroidSignalHandlers: importPendingProfileEvents rejected missing profile_id")
       return buildJsonObject {
@@ -178,6 +227,17 @@ class AndroidSignalHandlers(
 
   private fun handleSetDefaultProfile(params: JsonElement?): JsonElement {
     val target = params?.jsonObject?.get("profile_id")?.jsonPrimitive?.contentOrNull
+
+    // MP-004 v4 — donor-side branch-1 forced-fail toggle (BuildConfig.DEBUG-gated).
+    // Verifier failure-branches sub-case 1 drives this via
+    // `adb shell setprop debug.rinq.forceSetDefaultFailOnce true`.
+    if (org.thoughtcrime.securesms.BuildConfig.DEBUG &&
+        debugSystemProperty("debug.rinq.forceSetDefaultFailOnce") == "true") {
+      clearDebugSystemProperty("debug.rinq.forceSetDefaultFailOnce")
+      Log.i(TAG, "AndroidSignalHandlers: setDefaultProfile DEBUG-FORCED ok=false for profile_id=$target")
+      return buildJsonObject { put("ok", false) }
+    }
+
     if (target.isNullOrEmpty()) {
       Log.w(TAG, "AndroidSignalHandlers: setDefaultProfile rejected missing profile_id")
       return buildJsonObject { put("ok", false) }
@@ -203,6 +263,22 @@ class AndroidSignalHandlers(
   private fun handleRemountProfile(params: JsonElement?): JsonElement {
     val target = params?.jsonObject?.get("target_profile_id")?.jsonPrimitive?.contentOrNull
     val reason = params?.jsonObject?.get("reason")?.jsonPrimitive?.contentOrNull ?: "manual_switch"
+
+    // MP-004 v4 — donor-side branch-2 forced-fail toggle (BuildConfig.DEBUG-gated).
+    // Verifier failure-branches sub-case 2 drives this via
+    // `adb shell setprop debug.rinq.forceRemountInitiationFailOnce true`. The
+    // donor logs the received SPP request AND the forced
+    // {restart_required:true, initiated:false} response.
+    if (org.thoughtcrime.securesms.BuildConfig.DEBUG &&
+        debugSystemProperty("debug.rinq.forceRemountInitiationFailOnce") == "true") {
+      clearDebugSystemProperty("debug.rinq.forceRemountInitiationFailOnce")
+      Log.i(TAG, "AndroidSignalHandlers: remountProfile DEBUG-FORCED initiated=false for target_profile_id=$target")
+      return buildJsonObject {
+        put("restart_required", true)
+        put("initiated", false)
+      }
+    }
+
     if (target.isNullOrEmpty()) {
       Log.w(TAG, "AndroidSignalHandlers: remountProfile rejected missing target_profile_id")
       return buildJsonObject {

@@ -102,4 +102,14 @@ object PluginMethods {
   // mounted-startup policy (e.g. idempotent pending-event import for the
   // mounted default_profile) using the existing generic signal/* primitives.
   const val PRE_MOUNT_PROFILE = "plugin/preMountProfile"
+
+  // MP-004 SPP emission-order rework — generic post-mount completion hook.
+  // The donor emits this AFTER every cold-restart mount (manual_switch /
+  // startup_mount / any reason) with the mounted profile_id and reason. The
+  // plugin runs its post-mount policy (e.g. idempotent
+  // signal/importPendingProfileEvents for a freshly-mounted manual-switch
+  // target so any pending envelopes queued before the switch drain through).
+  // Plugin defensive-ignores when the switch-flow flag is absent or the
+  // reason isn't "manual_switch" — generic emitter, plugin-side policy gate.
+  const val ON_PROFILE_REMOUNT_COMPLETE = "plugin/onProfileRemountComplete"
 }

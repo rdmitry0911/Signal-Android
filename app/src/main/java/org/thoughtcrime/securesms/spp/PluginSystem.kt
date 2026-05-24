@@ -117,7 +117,14 @@ object PluginSystem {
       // MP-006/MP-008: when a plugin connects at startup, invoke the accepted
       // plugin/preMountProfile hook for the mounted default_profile so the
       // plugin can run its mounted-startup policy (idempotent pending import).
-      onPluginConnected = { pluginId -> notifyPreMountProfile(context, pluginId) }
+      // MP-004 v4: also emit the generic plugin/onProfileRemountComplete hook
+      // on every mount completion (cold-restart-after-switch or first startup)
+      // so the plugin's post-mount policy (manual_switch import drain) can
+      // run via the existing signal/* primitives.
+      onPluginConnected = { pluginId ->
+        notifyPreMountProfile(context, pluginId)
+        notifyProfileRemountComplete(context, pluginId)
+      }
     )
     handlers.connectionManager = connectionManager
 
@@ -176,6 +183,47 @@ object PluginSystem {
         Log.i(TAG, "preMountProfile sent to $pluginId for default_profile=$activeId")
       } catch (e: Exception) {
         Log.w(TAG, "Failed to send preMountProfile to $pluginId", e)
+      }
+    }
+  }
+
+  /**
+   * MP-004 v4 — generic post-mount completion emitter. Fires on EVERY plugin
+   * connection (cold-restart-after-switch as well as a clean startup) carrying
+   * the mounted profile_id and the reason recorded in the donor-side
+   * `.last_remount_reason` marker file (written by AndroidSignalHandlers
+   * `handleRemountProfile`). Defaults to "startup_mount" when the marker is
+   * absent. Plugin defensive-ignores when the switch-flow flag is absent or
+   * the reason isn't "manual_switch" — generic emitter, plugin-side policy
+   * gate. Verifier failure-branches sub-case 3a/3b drive the suppress toggle
+   * `debug.rinq.suppressProfileRemountComplete` via `adb shell setprop` to
+   * simulate a missing callback.
+   */
+  private fun notifyProfileRemountComplete(context: Context, pluginId: String) {
+    val activeId = AccountContextManager.getActiveAccountId(context) ?: return
+
+    if (org.thoughtcrime.securesms.BuildConfig.DEBUG &&
+        AndroidSignalHandlers.debugSystemProperty("debug.rinq.suppressProfileRemountComplete") == "true") {
+      Log.i(TAG, "onProfileRemountComplete SUPPRESSED via debug.rinq.suppressProfileRemountComplete for plugin=$pluginId default_profile=$activeId")
+      return
+    }
+
+    val reasonMarker = java.io.File(context.filesDir, ".last_remount_reason")
+    val reason = if (reasonMarker.isFile) {
+      try { reasonMarker.readText().trim().ifEmpty { "startup_mount" } } catch (_: Exception) { "startup_mount" }
+    } else {
+      "startup_mount"
+    }
+    val params = buildJsonObject {
+      put("profile_id", activeId)
+      put("reason", reason)
+    }
+    CoroutineScope(Dispatchers.IO).launch {
+      try {
+        connectionManager.notifyPlugin(pluginId, PluginMethods.ON_PROFILE_REMOUNT_COMPLETE, params)
+        Log.i(TAG, "onProfileRemountComplete sent to $pluginId profile_id=$activeId reason=$reason")
+      } catch (e: Exception) {
+        Log.w(TAG, "Failed to send onProfileRemountComplete to $pluginId", e)
       }
     }
   }
