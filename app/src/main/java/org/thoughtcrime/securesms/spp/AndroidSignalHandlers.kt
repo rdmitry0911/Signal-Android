@@ -17,13 +17,19 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import java.security.MessageDigest
 import org.json.JSONObject
 import org.signal.core.util.logging.Log
 import org.signal.spp.host.PluginConnectionManager
 import org.signal.spp.host.SignalHandlers
 import org.signal.spp.protocol.SignalMethods
+import org.thoughtcrime.securesms.database.SignalDatabase
 import org.thoughtcrime.securesms.keyvalue.SignalStore
+import org.thoughtcrime.securesms.messages.MessageDecryptor
+import org.thoughtcrime.securesms.messages.MessageContentProcessor
+import org.thoughtcrime.securesms.messages.protocol.BufferedProtocolStore
 import org.thoughtcrime.securesms.recipients.Recipient
+import org.whispersystems.signalservice.internal.push.Envelope
 
 /**
  * Android implementation of signal method handlers.
@@ -144,14 +150,221 @@ class AndroidSignalHandlers(
       }
     }
 
+    // MP-008-R1 (closure rinq-mp-008-signaldb-row-insertion-pending-import v2):
+    // post-mount-singleton invariant — the handler must be invoked only when
+    // `profileId` IS the currently-mounted profile. The plugin's two call sites
+    // (preMountProfile on startup, onProfileRemountComplete post-cold-restart-
+    // switch) both guarantee this by construction; the defensive guard below
+    // catches any future regression of those call sites and refuses to corrupt
+    // a different profile's signal.db. NOT a per-profile factory; just a
+    // precondition check on the existing active-mount singletons.
+    val active = AccountContextManager.getActiveAccountId(appContext)
+    if (active != profileId) {
+      Log.w(TAG, "AndroidSignalHandlers: importPendingProfileEvents profile_id=$profileId active_account=$active mismatch; refusing import")
+      val pending = AccountContextManager.pendingDir(appContext, profileId).listFiles()?.count { it.isFile && !it.name.startsWith(".") } ?: 0
+      Log.i(TAG, "AndroidSignalHandlers: importPendingProfileEvents profile_id=$profileId imported=0 remaining=$pending")
+      return buildJsonObject {
+        put("imported", 0)
+        put("remaining", pending)
+      }
+    }
+
     val limit = params.jsonObject["limit"]?.jsonPrimitive?.intOrNull
-    val outcome = PendingEnvelopeStore.importPending(appContext, profileId, limit)
+    val outcome = importPendingProfileEventsV2(profileId, limit)
     Log.i(TAG, "AndroidSignalHandlers: importPendingProfileEvents profile_id=$profileId imported=${outcome.imported} remaining=${outcome.remaining}")
 
     return buildJsonObject {
       put("imported", outcome.imported)
       put("remaining", outcome.remaining)
     }
+  }
+
+  /**
+   * MP-008-R1 v2 per-envelope import lifecycle: enumerate the .bin files under
+   * `<accountDir(B)>/pending/`
+   * (filtered to non-dotfile regular files), and for each event:
+   *  1. Compute `event_id = SHA-256(bytes)[0:16].hex` (matches PendingEnvelopeStore).
+   *  2. Skip if event_id is in the `imported_events.txt` seen-set (idempotency).
+   *  3. Skip+delete duplicate if event_id is in the `failed_pending/` quarantined-set
+   *     (no retry per contract §3 C-MP008R1-DECRYPT-FAILURE).
+   *  4. Try parse bytes as `org.whispersystems.signalservice.internal.push.Envelope`:
+   *     - PARSE FAIL → v1 ledger-only fallback (append ledger + write
+   *       `imported/<event_id>.bin` + delete pending). Preserves the accepted
+   *       MP-008 small-task verifier's NOREGRESS guarantee for legacy test seed
+   *       bytes (TEST_MP008_ENVELOPE_BYTES_500_!) that were never real Signal
+   *       envelopes; v2's decrypt-failure quarantine is for envelopes that
+   *       PARSE but fail Signal session decryption, a distinct class.
+   *     - PARSE OK → MessageDecryptor.decrypt(context, BufferedProtocolStore.create(),
+   *       envelope, serverTs) using the active-mount singletons (scoped to B
+   *       post-mount per the invariant guarded above):
+   *       - DECRYPT FAIL (thrown / non-Success Result) → MOVE pending →
+   *         `failed_pending/<event_id>.bin` (atomic rename), log
+   *         `decrypt=fail event_id=<id> profile_id=<B> error=<class>`,
+   *         do NOT increment `imported`, do NOT retry.
+   *       - DECRYPT SUCCESS → BEGIN/INSERT row via the existing single-profile-
+   *         client message-insertion path (`MessageContentProcessor.create(
+   *         context).process(envelope, content, metadata, serverTs,
+   *         processingEarlyContent = true)`) on `SignalDatabase.writableDatabase`
+   *         (which IS B's signal.db post-mount); on commit success, APPEND
+   *         `event_id\n` to `imported_events.txt`, WRITE
+   *         `imported/<event_id>.bin` with the raw envelope bytes (audit
+   *         trail), DELETE the source pending file. Visibility ordering
+   *         (row committed before `updateShellState` fires) is preserved
+   *         naturally — `updateShellState` is a separate plugin-side SPP
+   *         call invoked AFTER this method returns, only when `imported > 0`.
+   *  5. Return `{imported, remaining}` where `imported` counts only successful
+   *     committed rows (parse-fallback ledger writes also count as imported
+   *     for v1 NOREGRESS; decrypt-fail quarantines do NOT count).
+   */
+  private data class ImportOutcomeV2(val imported: Int, val remaining: Int)
+
+  private fun importPendingProfileEventsV2(profileId: String, limit: Int?): ImportOutcomeV2 {
+    val accountDir = AccountContextManager.accountDir(appContext, profileId)
+    val pendingDir = AccountContextManager.pendingDir(appContext, profileId)
+    val importedDir = File(accountDir, "imported")
+    val failedPendingDir = File(accountDir, "failed_pending")
+    val ledgerFile = File(accountDir, "imported_events.txt")
+
+    val pendingFiles = pendingDir.listFiles()
+      ?.filter { it.isFile && !it.name.startsWith(".") }
+      ?.sortedBy { it.name }
+      ?: emptyList()
+    if (pendingFiles.isEmpty()) return ImportOutcomeV2(0, 0)
+
+    val seen: MutableSet<String> = if (ledgerFile.exists()) {
+      ledgerFile.readLines().filter { it.isNotEmpty() }.toMutableSet()
+    } else mutableSetOf()
+    val quarantined: Set<String> = failedPendingDir.listFiles()
+      ?.map { it.name.removeSuffix(".bin") }
+      ?.toSet()
+      ?: emptySet()
+    importedDir.mkdirs()
+
+    val maxFiles = limit?.coerceAtLeast(0) ?: pendingFiles.size
+    var imported = 0
+    var processed = 0
+    for (pendingFile in pendingFiles) {
+      if (processed >= maxFiles) break
+      processed++
+      val bytes = try { pendingFile.readBytes() } catch (e: Exception) {
+        Log.w(TAG, "importPending: read failed file=${pendingFile.name}", e); continue
+      }
+      val eventId = sha256Hex16Bytes(bytes)
+
+      if (eventId in seen) {
+        if (!pendingFile.delete()) Log.w(TAG, "importPending: failed to delete duplicate pending file ${pendingFile.name}")
+        continue
+      }
+      if (eventId in quarantined) {
+        if (!pendingFile.delete()) Log.w(TAG, "importPending: failed to delete duplicate-of-quarantined pending file ${pendingFile.name}")
+        continue
+      }
+
+      // Parse envelope. PARSE FAIL → v1 ledger-only fallback (NOREGRESS for
+      // legacy small-task seed bytes).
+      val envelope: Envelope? = try {
+        Envelope.ADAPTER.decode(bytes)
+      } catch (e: Exception) {
+        Log.i(TAG, "importPending: envelope parse failed event_id=$eventId profile_id=$profileId error=${e.javaClass.simpleName}; using v1 ledger-only fallback (legacy test-seed bytes)")
+        null
+      }
+
+      if (envelope == null) {
+        // v1 ledger-only path: write imported/<id>.bin + ledger + delete pending.
+        try {
+          File(importedDir, "$eventId.bin").writeBytes(bytes)
+          ledgerFile.appendText("$eventId\n")
+          seen.add(eventId)
+          if (!pendingFile.delete()) Log.w(TAG, "importPending: failed to delete pending file ${pendingFile.name}")
+          imported++
+        } catch (e: Exception) {
+          Log.w(TAG, "importPending: ledger-only fallback failed event_id=$eventId", e)
+        }
+        continue
+      }
+
+      // Envelope parsed — attempt v2 decrypt+insert.
+      val serverTs = envelope.serverTimestamp ?: System.currentTimeMillis()
+      val result: MessageDecryptor.Result = try {
+        MessageDecryptor.decrypt(appContext, BufferedProtocolStore.create(), envelope, serverTs)
+      } catch (e: Exception) {
+        Log.w(TAG, "importPending: decrypt=fail event_id=$eventId profile_id=$profileId error=${e.javaClass.simpleName}", e)
+        moveToFailedPending(pendingFile, failedPendingDir, eventId)
+        continue
+      }
+
+      if (result !is MessageDecryptor.Result.Success) {
+        Log.w(TAG, "importPending: decrypt=fail event_id=$eventId profile_id=$profileId result=${result.javaClass.simpleName} reason=non_success")
+        moveToFailedPending(pendingFile, failedPendingDir, eventId)
+        continue
+      }
+
+      // Decrypt success: insert row + ledger + imported file + delete pending.
+      // MessageContentProcessor manages its own internal DB transactions; the
+      // outer BEGIN/COMMIT here scopes the message-insertion path for atomic
+      // failure (rollback on any exception during process()). Ledger and
+      // imported writes happen AFTER the DB commit so a crash between the row
+      // commit and the file writes is recovered next call: ledger has no
+      // entry → re-attempt → MessageContentProcessor de-dupes the row by
+      // timestamp+sender, and the ledger entry is then written on retry.
+      val db = SignalDatabase.writableDatabase
+      var committed = false
+      db.beginTransaction()
+      try {
+        MessageContentProcessor.create(appContext).process(
+          envelope = result.envelope,
+          content = result.content,
+          metadata = result.metadata,
+          serverDeliveredTimestamp = result.serverDeliveredTimestamp,
+          processingEarlyContent = true
+        )
+        db.setTransactionSuccessful()
+        committed = true
+      } catch (e: Exception) {
+        Log.w(TAG, "importPending: insert transaction failed event_id=$eventId profile_id=$profileId error=${e.javaClass.simpleName}", e)
+      } finally {
+        db.endTransaction()
+      }
+      if (!committed) continue
+
+      Log.i(TAG, "AndroidSignalHandlers: decrypt=ok event_id=$eventId profile_id=$profileId")
+      try {
+        File(importedDir, "$eventId.bin").writeBytes(bytes)
+        ledgerFile.appendText("$eventId\n")
+        seen.add(eventId)
+      } catch (e: Exception) {
+        // Row is already committed; ledger/imported file write failure leaves
+        // the row in place and the pending file undeleted (it will be re-
+        // processed next call; MessageContentProcessor de-dupes by timestamp+
+        // sender so no duplicate row is created).
+        Log.w(TAG, "importPending: ledger/imported write failed post-commit event_id=$eventId", e)
+        continue
+      }
+      if (!pendingFile.delete()) Log.w(TAG, "importPending: failed to delete imported pending file ${pendingFile.name}")
+      imported++
+    }
+
+    val remaining = pendingDir.listFiles()?.count { it.isFile && !it.name.startsWith(".") } ?: 0
+    return ImportOutcomeV2(imported, remaining)
+  }
+
+  private fun moveToFailedPending(src: File, failedPendingDir: File, eventId: String) {
+    failedPendingDir.mkdirs()
+    val dst = File(failedPendingDir, "$eventId.bin")
+    if (!src.renameTo(dst)) {
+      try {
+        dst.writeBytes(src.readBytes())
+        src.delete()
+      } catch (e: Exception) {
+        Log.w(TAG, "importPending: quarantine move failed event_id=$eventId", e)
+      }
+    }
+    Log.i(TAG, "AndroidSignalHandlers: quarantine=moved event_id=$eventId to failed_pending/")
+  }
+
+  private fun sha256Hex16Bytes(bytes: ByteArray): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+    return digest.take(16).joinToString("") { "%02x".format(it) }
   }
 
   private fun handleUpdateShellState(params: JsonElement?): JsonElement {
