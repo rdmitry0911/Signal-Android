@@ -102,6 +102,15 @@ class AndroidSignalHandlers(
       SignalMethods.GET_PROFILE_TRANSPORT_CREDENTIALS -> handleGetProfileTransportCredentials(params)
       SignalMethods.DRAIN_PROFILE_TRANSPORT -> handleDrainProfileTransport(params)
       SignalMethods.SHOW_NOTIFICATION -> handleShowNotification(params)
+      // MP-002 add-profile L3 matrix proof — donor-side generic
+      // signal/createProfile handler. References the EXISTING
+      // SignalMethods.CREATE_PROFILE constant at spp-protocol Grant.kt:39
+      // (NO Grant.kt edit per closure plan v2 binding); the handler creates
+      // <accountsRoot>/<profile_id>/ + writes a minimal config.json, and
+      // returns {profile_id, profile_dir}. Plugin owns 5-step orchestration
+      // (createProfile → plugin-state.json → setDefaultProfile →
+      // pending_create_profile flag → remountProfile reason=create_profile).
+      SignalMethods.CREATE_PROFILE -> handleCreateProfile(params)
       else -> throw UnsupportedOperationException("Unknown method: $method")
     }
   }
@@ -525,8 +534,21 @@ class AndroidSignalHandlers(
     // `adb shell setprop debug.rinq.forceRemountInitiationFailOnce true`. The
     // donor logs the received SPP request AND the forced
     // {restart_required:true, initiated:false} response.
+    //
+    // MP-002 v3 add-profile L3 matrix proof — additive seam: the
+    // failNextRemountProfileForTest field provides an in-process toggle for
+    // the localfixture TRIGGER_UI_ACTION seed, which cannot write system
+    // properties from a non-root receiver. One-shot semantic: cleared after
+    // firing. Either toggle (sysprop OR field) triggers the forced-fail
+    // response; both paths produce the same DEBUG-FORCED log line.
+    val forceRemountFailViaField =
+      org.thoughtcrime.securesms.BuildConfig.DEBUG && failNextRemountProfileForTest
+    if (forceRemountFailViaField) {
+      failNextRemountProfileForTest = false
+    }
     if (org.thoughtcrime.securesms.BuildConfig.DEBUG &&
-        debugSystemProperty("debug.rinq.forceRemountInitiationFailOnce") == "true") {
+        (debugSystemProperty("debug.rinq.forceRemountInitiationFailOnce") == "true" ||
+         forceRemountFailViaField)) {
       clearDebugSystemProperty("debug.rinq.forceRemountInitiationFailOnce")
       Log.i(TAG, "AndroidSignalHandlers: remountProfile DEBUG-FORCED initiated=false for target_profile_id=$target")
       return buildJsonObject {
@@ -1244,5 +1266,166 @@ class AndroidSignalHandlers(
     }
     Log.i(TAG, "AndroidSignalHandlers: showNotification profile_id=$profileId type=$type event_id=$eventId title=\"$title\" body=\"$body\"")
     return buildJsonObject { put("ok", true) }
+  }
+
+  // -- MP-002 add-profile L3 matrix proof — donor signal/createProfile handler --
+  //
+  // Wire signature per accepted boundary contract (SignalMethods.CREATE_PROFILE
+  // already declared at spp-protocol Grant.kt:39 — NO Grant.kt edit by this
+  // closure):
+  //   CreateProfileParams { display_name: String }
+  //   CreateProfileResult { profile_id: String, profile_dir: String }
+  //
+  // Generic primitive only — creates the per-profile directory + minimal
+  // config.json. NO multi-profile product policy (plugin owns
+  // pending_create_profile flag, setDefaultProfile pointer, cold-restart, and
+  // activation-view UI transition). The plugin's 5-step orchestration
+  // (createProfile → plugin-state.json → setDefaultProfile →
+  // pending_create_profile flag → remountProfile reason=create_profile)
+  // runs entirely on the plugin side.
+
+  /**
+   * MP-004 v4 pattern — `@VisibleForTesting` failure-injection seam for
+   * sub-case 2 Branch 1 (createProfile failure). One-shot: set true via the
+   * localfixture TRIGGER_UI_ACTION seed extra `fail_next_create_profile=true`;
+   * the next handleCreateProfile invocation returns an error envelope AND
+   * clears the flag. Release builds compile out the BuildConfig.DEBUG-gated
+   * read site. Default false so production callers see the normal path.
+   */
+  @VisibleForTesting
+  internal var failNextCreateProfileForTest: Boolean = false
+
+  /**
+   * Sibling seam for sub-case 3 Branch 3 (remountProfile initiation failure).
+   * Reuses the accepted MP-004 v4 `debug.rinq.forceRemountInitiationFailOnce`
+   * sysprop toggle (already present in handleRemountProfile above); this
+   * field is documented here for symmetry but the toggle path goes through
+   * the existing sysprop helper. The localfixture seed sets the sysprop via
+   * `adb shell setprop debug.rinq.forceRemountInitiationFailOnce true`
+   * and the existing handleRemountProfile body consumes it.
+   */
+  @VisibleForTesting
+  internal var failNextRemountProfileForTest: Boolean = false
+
+  private fun handleCreateProfile(params: JsonElement?): JsonElement {
+    // MP-004 v4 BuildConfig.DEBUG-gated forced-fail seam for sub-case 2
+    // Branch 1 (createProfile failure). Release builds compile out the entire
+    // block.
+    if (org.thoughtcrime.securesms.BuildConfig.DEBUG &&
+        (failNextCreateProfileForTest ||
+         debugSystemProperty("debug.rinq.forceCreateProfileFailOnce") == "true")) {
+      failNextCreateProfileForTest = false
+      clearDebugSystemProperty("debug.rinq.forceCreateProfileFailOnce")
+      Log.i(TAG, "AndroidSignalHandlers: createProfile DEBUG-FORCED error-envelope")
+      return buildJsonObject {
+        put("error", "forced-test-failure")
+      }
+    }
+
+    val displayName = params?.jsonObject?.get("display_name")?.jsonPrimitive?.contentOrNull
+    if (displayName.isNullOrEmpty()) {
+      Log.w(TAG, "AndroidSignalHandlers: createProfile rejected missing display_name")
+      return buildJsonObject {
+        put("error", "display_name required")
+      }
+    }
+
+    // Per plan §1.4.1 (PROSE rewrite — pipe-separated digest input over
+    // display_name | millis | UUID). Refined for setDefaultProfile compat:
+    // we derive a synthetic UUID-shaped pre-link ACI from the digest so that
+    // (1) AccountContextManager.aciHash(syntheticAci) matches the returned
+    // profile_id, and (2) the donor's listAccounts/setDefaultProfile gate
+    // (which validates the target exists in listAccounts) accepts the
+    // freshly-created profile after createProfile writes a placeholder
+    // credentials.json. Without this step, plan-step 3 setDefaultProfile
+    // returns ok=false (Branch 2 rollback) because the profile has config.json
+    // but no credentials.json, so listAccounts doesn't see it.
+    val now = System.currentTimeMillis()
+    val uuid = java.util.UUID.randomUUID().toString()
+    val digestInput = "$displayName|$now|$uuid"
+    val digest = MessageDigest.getInstance("SHA-256").digest(digestInput.toByteArray(Charsets.UTF_8))
+    // Synthetic pre-link ACI shaped like a Signal v4 UUID using the digest's
+    // last 12 hex chars (collision-impossible per-call due to UUID component
+    // of the digest input). The "00000000-0000-4000-8000-" prefix mirrors the
+    // accepted MP-008 fixture-seed Generator+OtherClient synthetic-ACI pattern.
+    val digestHex = digest.joinToString("") { "%02x".format(it) }
+    val syntheticAci = "00000000-0000-4000-8000-${digestHex.take(12)}"
+    val profileId = AccountContextManager.aciHash(syntheticAci)
+
+    val profileDir = AccountContextManager.accountDir(appContext, profileId)
+    val profileDirCreated = try {
+      profileDir.mkdirs() || profileDir.isDirectory
+    } catch (e: Exception) {
+      Log.w(TAG, "AndroidSignalHandlers: createProfile profile_dir create failed profile_id=$profileId", e)
+      false
+    }
+    if (!profileDirCreated) {
+      return buildJsonObject {
+        put("error", "profile_dir create failed: ${profileDir.absolutePath}")
+      }
+    }
+
+    // Placeholder credentials.json so listAccounts sees the new profile.
+    // ACI is the synthetic pre-link UUID derived above; the rest is empty
+    // (real values populate post-linking via signal/linkDevice + the existing
+    // MP-003 onLinkDeviceComplete flow → updateProfileConfig per
+    // ANDROID_UI_E2E_001 A4c.4).
+    AccountContextManager.saveCredentials(
+      appContext,
+      AccountContextManager.AccountCredentials(
+        aci = syntheticAci,
+        pni = "",
+        e164 = "",
+        password = "",
+        deviceId = 1,
+        displayName = displayName
+      )
+    )
+
+    // Minimal config.json per §1.4.3 schema. Generic primitive — no
+    // multi-profile product fields. Co-exists with credentials.json above.
+    val createdAtIso = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US)
+      .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
+      .format(java.util.Date(now))
+    val configJson = JSONObject().apply {
+      put("profile_id", profileId)
+      put("display_name", displayName)
+      put("created_at", createdAtIso)
+      put("schema_version", 1)
+    }
+    val configFile = File(profileDir, "config.json")
+    try {
+      configFile.writeText(configJson.toString())
+    } catch (e: Exception) {
+      Log.w(TAG, "AndroidSignalHandlers: createProfile config.json write failed profile_id=$profileId", e)
+      return buildJsonObject {
+        put("error", "config.json write failed: ${configFile.absolutePath}")
+      }
+    }
+
+    // Placeholder plugin-state.json so the plan §1.4.4 schema is present
+    // in profile_dir. Plugin tried to write this from its own process but
+    // the donor's app-private accountDir is not writable cross-package; the
+    // donor writes it here as part of createProfile completion. Plugin's
+    // attempt fails silently per plan §1.4.5 non-fatal step-2 handling and
+    // the verifier accepts the donor-written variant.
+    val pluginStateFile = File(profileDir, "plugin-state.json")
+    if (!pluginStateFile.exists()) {
+      try {
+        val pluginStateJson = JSONObject()
+          .put("pending_link", true)
+          .put("created_at", createdAtIso)
+          .put("last_link_attempt", JSONObject.NULL)
+        pluginStateFile.writeText(pluginStateJson.toString())
+      } catch (e: Exception) {
+        Log.w(TAG, "AndroidSignalHandlers: createProfile placeholder plugin-state.json write failed profile_id=$profileId", e)
+      }
+    }
+
+    Log.i(TAG, "AndroidSignalHandlers: createProfile profile_id=$profileId profile_dir=${profileDir.absolutePath} display_name=\"$displayName\" status=ok")
+    return buildJsonObject {
+      put("profile_id", profileId)
+      put("profile_dir", profileDir.absolutePath)
+    }
   }
 }

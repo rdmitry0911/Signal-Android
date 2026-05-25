@@ -98,6 +98,19 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
     // via intent extra to simulate the per-coroutine sequential gate
     // across two sequential broadcasts.
     const val ACTION_TRIGGER_FCM_RECEIVE_PRODUCTION_SHAPED = "$ACTION_PREFIX.TRIGGER_FCM_RECEIVE_PRODUCTION_SHAPED"
+
+    // MP-002 add-profile L3 matrix proof (closure
+    // rinq-mp-002-add-profile-l3-matrix-proof v2). UI-boundary test harness:
+    // forwards a synthetic `plugin/onUIAction` notification to all connected
+    // plugins through the SAME PluginConnectionManager.notifyPlugin path
+    // the donor PluginDetailScreen uses for a rendered button tap. Intent
+    // extras: `action_method` (e.g., "add_profile"), `display_name` (passed
+    // through to plugin handler), `fail_next_create_profile` (boolean — sets
+    // AndroidSignalHandlers.failNextCreateProfileForTest for sub-case 2),
+    // `fail_next_remount_profile` (boolean — sets corresponding sysprop for
+    // sub-case 3). NOT a production trigger; localfixture-only verifier path
+    // per closure plan §1.4.9 + binding constraint #4.
+    const val ACTION_TRIGGER_UI_ACTION = "$ACTION_PREFIX.TRIGGER_UI_ACTION"
   }
 
   override fun onReceive(context: Context, intent: Intent) {
@@ -118,6 +131,7 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
       ACTION_SEED_CALL_OFFER_WITH_TRANSPORT_PRIORITY -> handleSeedCallOfferWithTransportPriority(appContext, intent)
       ACTION_SEED_CALL_STATE_FOLLOWUP -> handleSeedCallStateFollowup(appContext, intent)
       ACTION_TRIGGER_FCM_RECEIVE_PRODUCTION_SHAPED -> handleTriggerFcmReceiveProductionShaped(appContext, intent)
+      ACTION_TRIGGER_UI_ACTION -> handleTriggerUIAction(appContext, intent)
       else -> Log.w(TAG, "LocalfixtureSeed: unknown action ${intent.action}")
     }
   }
@@ -784,5 +798,67 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
       }
       else -> Log.w(TAG, "TriggerFcmReceiveProductionShaped: unknown mode='$mode' (expected S1 or S2)")
     }
+  }
+
+  // MP-002 add-profile L3 matrix proof (closure
+  // rinq-mp-002-add-profile-l3-matrix-proof v2 + plan §1.4.9): forwards a
+  // synthetic `plugin/onUIAction` notification to all connected plugins via
+  // `PluginSystem.notifyPluginUIAction` — the SAME PluginConnectionManager
+  // path the donor PluginDetailScreen uses for a rendered Add Profile button
+  // tap. NOT a production trigger; localfixture-only verifier substrate per
+  // binding constraint #4 ("UI action must be driven through plugin/onUIAction
+  // boundary"). Pass-through extras for failure-injection test flags
+  // (fail_next_create_profile → AndroidSignalHandlers.failNextCreateProfileForTest;
+  // fail_next_remount_profile → debug.rinq.forceRemountInitiationFailOnce sysprop).
+  private fun handleTriggerUIAction(context: Context, intent: Intent) {
+    val actionMethod = intent.getStringExtra("action_method")
+    if (actionMethod.isNullOrEmpty()) {
+      Log.w(TAG, "TriggerUIAction: missing action_method extra")
+      return
+    }
+
+    // Apply pass-through test flags BEFORE dispatching the UI action, so the
+    // synthetic action's downstream donor call (e.g., signal/createProfile,
+    // signal/remountProfile) sees the toggle.
+    if (intent.getBooleanExtra("fail_next_create_profile", false)) {
+      org.thoughtcrime.securesms.spp.PluginSystem.handlers.failNextCreateProfileForTest = true
+      Log.i(TAG, "TriggerUIAction: set failNextCreateProfileForTest=true")
+    }
+    if (intent.getBooleanExtra("fail_next_remount_profile", false)) {
+      // Use the additive failNextRemountProfileForTest field on
+      // AndroidSignalHandlers (added by MP-002 v3 plan §B.1). The MP-004 v4
+      // sysprop seam requires `adb shell setprop` (system-properties writes
+      // are restricted to system uids); a non-system broadcast receiver
+      // cannot reach the sysprop via reflection. The field-based toggle
+      // mirrors the sysprop's one-shot semantic and produces the same
+      // DEBUG-FORCED log line from handleRemountProfile.
+      org.thoughtcrime.securesms.spp.PluginSystem.handlers.failNextRemountProfileForTest = true
+      Log.i(TAG, "TriggerUIAction: set failNextRemountProfileForTest=true")
+    }
+
+    // Build the JSON-RPC `params` shape the plugin's handleNotification
+    // expects for `plugin/onUIAction`. Donor's PluginDetailScreen sends both
+    // canonical `action_method` and legacy `method` per the existing
+    // MultiProfileService dispatch bridge at handleUIAction:528. We mirror
+    // both so the same parser path works.
+    val nestedParams = JSONObject()
+    intent.getStringExtra("display_name")?.let { nestedParams.put("display_name", it) }
+    intent.getStringExtra("account_id")?.let { nestedParams.put("account_id", it) }
+    // Allow arbitrary additional string extras as plugin params by convention:
+    // any extra prefixed with `param_` is unwrapped into nestedParams.
+    intent.extras?.keySet()?.forEach { k ->
+      if (k.startsWith("param_")) {
+        val v = intent.getStringExtra(k)
+        if (v != null) nestedParams.put(k.substring("param_".length), v)
+      }
+    }
+    val rpcParams = JSONObject()
+      .put("action_method", actionMethod)
+      .put("method", actionMethod) // legacy field per MultiProfileService.kt:528
+      .put("params", nestedParams)
+
+    val paramsJson = kotlinx.serialization.json.Json.parseToJsonElement(rpcParams.toString())
+    org.thoughtcrime.securesms.spp.PluginSystem.notifyPluginUIAction(context, paramsJson)
+    Log.i(TAG, "TriggerUIAction: dispatched action_method=$actionMethod params=$nestedParams status=ok")
   }
 }

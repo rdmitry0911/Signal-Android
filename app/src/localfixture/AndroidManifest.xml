@@ -85,6 +85,19 @@
                      production drainAccount invokes — not a parallel test-only
                      code path. -->
                 <action android:name="org.thoughtcrime.securesms.rinq.localfixture.TRIGGER_FCM_RECEIVE_PRODUCTION_SHAPED" />
+                <!-- MP-002 add-profile L3 matrix proof (closure
+                     rinq-mp-002-add-profile-l3-matrix-proof v2): TRIGGER_UI_ACTION
+                     forwards a synthetic `plugin/onUIAction` notification to
+                     all connected plugins via PluginSystem.notifyPluginUIAction —
+                     the SAME PluginConnectionManager path the donor
+                     PluginDetailScreen uses when the user taps a rendered UI
+                     control. Drives the verifier's "add_profile" UI action
+                     through the public SPP boundary per closure binding
+                     constraint #4. Pass-through extras: action_method,
+                     display_name, account_id, param_*, plus failure-injection
+                     toggles (fail_next_create_profile, fail_next_remount_profile)
+                     consumed by sub-cases 2 + 3. -->
+                <action android:name="org.thoughtcrime.securesms.rinq.localfixture.TRIGGER_UI_ACTION" />
             </intent-filter>
         </receiver>
 

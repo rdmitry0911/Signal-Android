@@ -318,6 +318,44 @@ object PluginSystem {
     }
   }
 
+  /**
+   * MP-002 add-profile L3 matrix proof — broadcast convenience for the
+   * localfixture TRIGGER_UI_ACTION seed action. Iterates discoveredPlugins
+   * and invokes the SAME `plugin/onUIAction` REQUEST path that
+   * `PluginDetailScreen` uses when a user taps a rendered UI control
+   * (`connectionManager.sendToPlugin(pluginId, PluginMethods.ON_UI_ACTION,
+   * params)` → plugin's `binder.handleMessage` → `handleUIAction`).
+   * NOT an SPP method; donor-internal Kotlin convenience that keeps the
+   * verifier's UI-boundary acceptance test through the public SPP request
+   * path rather than reaching into a private plugin helper or sending a
+   * one-way notification (the plugin's handleNotification dispatcher does
+   * NOT have a `plugin/onUIAction` branch — UI actions are synchronous
+   * requests in production).
+   *
+   * `params` carries the JSON-RPC `params` shape the plugin's
+   * `handleUIAction` expects — typically `{action_method: <name>, params:
+   * { ... }}` or the legacy `{method: <name>, params: { ... }}` envelope
+   * per the existing plugin dispatch at `MultiProfileService.kt`.
+   */
+  @JvmStatic
+  fun notifyPluginUIAction(context: Context, params: kotlinx.serialization.json.JsonElement) {
+    val pluginIds = discoveredPlugins.map { it.manifest.plugin.id }
+    if (pluginIds.isEmpty()) {
+      Log.i(TAG, "notifyPluginUIAction: no discovered plugins; no-op")
+      return
+    }
+    CoroutineScope(Dispatchers.IO).launch {
+      for (pluginId in pluginIds) {
+        try {
+          val response = connectionManager.sendToPlugin(pluginId, PluginMethods.ON_UI_ACTION, params)
+          Log.i(TAG, "notifyPluginUIAction sent to $pluginId params=$params response=$response")
+        } catch (e: Exception) {
+          Log.w(TAG, "Failed to send notifyPluginUIAction to $pluginId", e)
+        }
+      }
+    }
+  }
+
   fun shutdown() {
     if (initialized) {
       connectionManager.disconnectAll()
