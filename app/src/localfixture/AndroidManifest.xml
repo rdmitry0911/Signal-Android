@@ -41,6 +41,11 @@
                 <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SET_ACTIVE_ACCOUNT" />
                 <action android:name="org.thoughtcrime.securesms.rinq.localfixture.CLEAR_SEEDED_ACCOUNTS" />
                 <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_PENDING_ENVELOPE" />
+                <!-- MP-008 decryptable-envelope fixture seed (closure
+                     rinq-mp-008-decryptable-envelope-fixture-seed v1): minimal
+                     intent-filter addition required to route the new action to
+                     the existing LocalfixtureSeedReceiver. -->
+                <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_DECRYPTABLE_PENDING_ENVELOPE" />
             </intent-filter>
         </receiver>
 

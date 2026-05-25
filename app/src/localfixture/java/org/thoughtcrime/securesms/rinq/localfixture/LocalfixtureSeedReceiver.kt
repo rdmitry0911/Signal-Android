@@ -3,10 +3,23 @@ package org.thoughtcrime.securesms.rinq.localfixture
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import org.signal.benchmark.setup.Generator
+import org.signal.benchmark.setup.OtherClient
+import org.signal.core.models.ServiceId
 import org.signal.core.util.logging.Log
+import org.signal.libsignal.protocol.IdentityKeyPair
+import org.signal.libsignal.zkgroup.profiles.ProfileKey
 import org.thoughtcrime.securesms.BuildConfig
+import org.thoughtcrime.securesms.crypto.PreKeyUtil
+import org.thoughtcrime.securesms.database.SignalDatabase
+import org.thoughtcrime.securesms.dependencies.AppDependencies
+import org.thoughtcrime.securesms.keyvalue.SignalStore
+import org.thoughtcrime.securesms.messages.MessageDecryptor
+import org.thoughtcrime.securesms.messages.protocol.BufferedProtocolStore
 import org.thoughtcrime.securesms.spp.AccountContextManager
 import org.thoughtcrime.securesms.spp.PendingEnvelopeStore
+import java.io.File
+import java.security.MessageDigest
 
 // MP-001 substrate: localfixture-only seed surface used by the
 // scripts/verify-android-localfixture-mp001-profile-list.sh verifier
@@ -36,6 +49,9 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
     const val ACTION_SET_ACTIVE_ACCOUNT = "$ACTION_PREFIX.SET_ACTIVE_ACCOUNT"
     const val ACTION_CLEAR_SEEDED_ACCOUNTS = "$ACTION_PREFIX.CLEAR_SEEDED_ACCOUNTS"
     const val ACTION_SEED_PENDING_ENVELOPE = "$ACTION_PREFIX.SEED_PENDING_ENVELOPE"
+    // MP-008 decryptable-envelope fixture seed (closure
+    // rinq-mp-008-decryptable-envelope-fixture-seed v1).
+    const val ACTION_SEED_DECRYPTABLE_PENDING_ENVELOPE = "$ACTION_PREFIX.SEED_DECRYPTABLE_PENDING_ENVELOPE"
   }
 
   override fun onReceive(context: Context, intent: Intent) {
@@ -50,6 +66,7 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
       ACTION_SET_ACTIVE_ACCOUNT -> handleSetActiveAccount(appContext, intent)
       ACTION_CLEAR_SEEDED_ACCOUNTS -> handleClearSeededAccounts(appContext, intent)
       ACTION_SEED_PENDING_ENVELOPE -> handleSeedPendingEnvelope(appContext, intent)
+      ACTION_SEED_DECRYPTABLE_PENDING_ENVELOPE -> handleSeedDecryptableEnvelope(appContext, intent)
       else -> Log.w(TAG, "LocalfixtureSeed: unknown action ${intent.action}")
     }
   }
@@ -142,5 +159,151 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
       removed++
     }
     Log.i(TAG, "LocalfixtureSeed: CLEAR_SEEDED_ACCOUNTS removed=$removed keep=$keep")
+  }
+
+  // MP-008 decryptable-envelope fixture seed (closure
+  // rinq-mp-008-decryptable-envelope-fixture-seed v1, plan §3 Slice B.3).
+  // Localfixture-only. Produces a Signal-protocol decryptable pending envelope
+  // for the MOUNTED profile B by reusing benchmarkShared's in-process
+  // OtherClient (synthetic sender) + Generator (envelope construction). The
+  // post-mount-singleton invariant (inherited from parent closure
+  // rinq-mp-008-signaldb-row-insertion-pending-import v2) requires the action
+  // be invoked while B is the active mounted profile (active-account guard
+  // below enforces it defensively). Marker-guarded idempotency: re-invocation
+  // with the same payload short-circuits before re-encryption. NO row
+  // insertion (parent v2 closure's job). NO Signal-Server. No per-profile
+  // factory: all reads/writes go through active-mount singletons
+  // (SignalDatabase.signedPreKeys / .kyberPreKeys, SignalStore.account,
+  // AppDependencies.protocolStore) which are scoped to B post-mount.
+  private fun handleSeedDecryptableEnvelope(context: Context, intent: Intent) {
+    val aciHash = intent.getStringExtra("aci_hash")
+    if (aciHash.isNullOrEmpty()) {
+      Log.w(TAG, "SeedDecryptableEnvelope: missing aci_hash extra")
+      return
+    }
+    val payload = intent.getStringExtra("payload") ?: "mp008-decryptable-seed-test"
+    val payloadDigest = sha256Hex16Bytes(payload.toByteArray())
+
+    // Active-mount guard (post-mount-singleton invariant).
+    val active = AccountContextManager.getActiveAccountId(context)
+    if (active != aciHash) {
+      Log.w(TAG, "SeedDecryptableEnvelope: profile_id=$aciHash active_account=$active status=fail error=not_mounted")
+      return
+    }
+
+    val pendingDir = File(AccountContextManager.accountDir(context, aciHash), "pending")
+    pendingDir.mkdirs()
+    val marker = File(pendingDir, ".seed_$payloadDigest.marker")
+    if (marker.exists() && marker.length() > 0) {
+      val existingEventId = marker.readText().trim()
+      Log.i(TAG, "SeedDecryptableEnvelope: profile_id=$aciHash event_id=$existingEventId bytes=0 plaintext_digest=$payloadDigest payload=\"$payload\" status=skipped_existing")
+      return
+    }
+
+    try {
+      // SEED_ACCOUNT only writes credentials.json; it does NOT populate
+      // SignalStore (no aci / identity / registrationId / prekeys). Before we
+      // can run OtherClient — which needs SignalStore.account.requireAci()
+      // + B's signed + last-resort-kyber prekeys — register the active self
+      // via benchmarkShared's TestUsers.setupSelf(). This is a production-
+      // donor primitive INVOKE (RegistrationRepository.registerAccountLocally
+      // + MasterSecretUtil + PreKeyUtil), not a production-donor SOURCE edit
+      // — permitted per plan §8 ("production-donor read, not edit").
+      // TestUsers.setupSelf registers Harness.SELF_ACI as the active self
+      // (the mounted profile B's data dir holds the resulting SignalStore
+      // state via the active-mount per-profile SharedPreferences redirect).
+      // Idempotent: only runs when SignalStore is not yet registered for this
+      // mounted profile (subsequent invocations short-circuit on the marker).
+      if (SignalStore.account.aci == null) {
+        Log.i(TAG, "SeedDecryptableEnvelope: profile_id=$aciHash SignalStore not yet registered; running TestUsers.setupSelf()")
+        org.signal.benchmark.setup.TestUsers.setupSelf()
+      }
+      // TestUsers.setupSelf also provisions signed + one-time + (via
+      // RegistrationRepository.generateSignedAndLastResortPreKeys) last-resort
+      // kyber prekeys. The explicit PreKeyUtil top-up below is a defensive
+      // no-op when setupSelf ran (existing entries) and a fallback if a
+      // future SignalStore-bootstrap variant ever lands without them.
+      val aciProtocolStore = AppDependencies.protocolStore.aci()
+      val aciPreKeysMeta = SignalStore.account.aciPreKeys
+      val selfAci = SignalStore.account.requireAci()
+      if (SignalDatabase.signedPreKeys.getAll(selfAci).isEmpty()) {
+        PreKeyUtil.generateAndStoreSignedPreKey(aciProtocolStore, aciPreKeysMeta)
+        Log.i(TAG, "SeedDecryptableEnvelope: profile_id=$aciHash provisioned signedPreKey for $selfAci")
+      }
+      if (SignalDatabase.kyberPreKeys.getAllLastResort(selfAci).isEmpty()) {
+        PreKeyUtil.generateAndStoreLastResortKyberPreKey(aciProtocolStore, aciPreKeysMeta)
+        Log.i(TAG, "SeedDecryptableEnvelope: profile_id=$aciHash provisioned lastResortKyberPreKey for $selfAci")
+      }
+
+      // Synthetic sender (Bob): deterministic identity constants. The Bob
+      // identity is local to this seed action; profileKey filled with 0x42
+      // bytes (32-byte ProfileKey accepted by Signal protocol harness).
+      val syntheticAci = ServiceId.parseOrThrow("00000000-0000-4000-8000-000000c0de01")
+      val syntheticE164 = "+15555550999"
+      val syntheticIdKeyPair = IdentityKeyPair.generate()
+      val syntheticProfileKey = ProfileKey(ByteArray(32) { 0x42 })
+      val otherClient = OtherClient(syntheticAci, syntheticE164, syntheticIdKeyPair, syntheticProfileKey)
+
+      // Single `now` for both the DataMessage content timestamp and the
+      // envelope timestamp — EnvelopeContentValidator rejects with "Timestamps
+      // don't match" if they diverge by even a millisecond.
+      val now = System.currentTimeMillis()
+      val envelopeContent = Generator.encryptedTextMessage(now = now, message = payload)
+      // Use the non-sealed-sender overload: MessageDecryptor's production
+      // SealedSenderAccessUtil.getCertificateValidator() rejects synthetic
+      // Harness-signed certificates (InvalidCertificateException) so the
+      // round-trip decrypt smoke (D2) must consume a non-sealed envelope.
+      val rawEnvelope = otherClient.encrypt(envelopeContent, now, useSealedSender = false)
+      // Generator.toEnvelope does not set sourceServiceId (it was designed for
+      // sealed-sender, which hides source). For a non-sealed envelope the
+      // receiver needs sourceServiceId/sourceServiceIdBinary to look up the
+      // sender's session — without it, MessageDecryptor throws
+      // InvalidMessageStructureException → Result.Ignore. Re-wrap the
+      // envelope with the synthetic sender's identifiers.
+      val envelope = rawEnvelope.newBuilder()
+        .sourceServiceId(syntheticAci.toString())
+        .sourceServiceIdBinary(syntheticAci.toByteString())
+        .sourceDevice(1)
+        .build()
+      val envelopeBytes = envelope.encode()
+      val eventId = sha256Hex16Bytes(envelopeBytes)
+      val serverTs = envelope.serverTimestamp ?: System.currentTimeMillis()
+
+      // Write the pending file FIRST (atomicity: a crash between this write
+      // and the marker write below leaves an orphan pending file the next
+      // invocation re-processes — acceptable per plan §3 Slice B.3 step (j);
+      // the inverse ordering would leave an orphan marker permanently short-
+      // circuiting on this payload).
+      PendingEnvelopeStore.store(context, aciHash, envelopeBytes, serverTs)
+      marker.writeText(eventId)
+
+      Log.i(TAG, "SeedDecryptableEnvelope: profile_id=$aciHash event_id=$eventId bytes=${envelopeBytes.size} plaintext_digest=$payloadDigest payload=\"$payload\" status=ok")
+
+      // Variant D2 (plan §3 Slice A step 7): observation-only decrypt smoke
+      // through the SAME decrypt path the parent v2 closure's handler will
+      // use (MessageDecryptor.decrypt + BufferedProtocolStore.create). MUST
+      // NOT insert a row (parent v2's responsibility).
+      try {
+        val bufferedStore = BufferedProtocolStore.create()
+        val result = MessageDecryptor.decrypt(context, bufferedStore, envelope, serverTs)
+        val plaintextOk = when (result) {
+          is MessageDecryptor.Result.Success -> result.content.dataMessage?.body == payload
+          else -> false
+        }
+        val resultClass = result.javaClass.simpleName
+        Log.i(TAG, "SeedDecryptableEnvelope: profile_id=$aciHash event_id=$eventId decrypt=ok plaintext_matches=$plaintextOk result=$resultClass")
+      } catch (e: Exception) {
+        Log.w(TAG, "SeedDecryptableEnvelope: profile_id=$aciHash event_id=$eventId decrypt=fail error=${e.javaClass.simpleName}", e)
+      }
+    } catch (e: Exception) {
+      Log.w(TAG, "SeedDecryptableEnvelope: profile_id=$aciHash status=fail sub_step=encrypt_or_store error=${e.javaClass.simpleName}", e)
+    }
+  }
+
+  // Content-addressed event_id matching PendingEnvelopeStore convention:
+  // SHA-256 over the bytes, take first 16 bytes, render as 32 hex chars.
+  private fun sha256Hex16Bytes(bytes: ByteArray): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+    return digest.take(16).joinToString("") { "%02x".format(it) }
   }
 }

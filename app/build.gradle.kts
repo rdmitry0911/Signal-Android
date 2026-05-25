@@ -703,6 +703,21 @@ android {
       java.srcDir("$projectDir/src/benchmarkShared/java")
       manifest.srcFile("$projectDir/src/benchmarkShared/AndroidManifest.xml")
     }
+
+    // MP-008 decryptable-envelope fixture seed (closure
+    // rinq-mp-008-decryptable-envelope-fixture-seed v1, plan §3 Slice B.1):
+    // wire benchmarkShared's java sources into the localfixture flavor so the
+    // localfixture-only SeedDecryptableEnvelope action can use the existing
+    // in-process Signal-protocol harness (OtherClient/Generator/Harness) to
+    // produce a decryptable pending envelope. java-only wiring (manifest is
+    // intentionally NOT included — benchmarkShared/AndroidManifest.xml uses
+    // the `applicationClass` placeholder defined only for the `mocked` and
+    // `benchmark` flavors, and the localfixture flavor does not need the
+    // benchmark BenchmarkSetupActivity / BenchmarkCommandReceiver registered
+    // — the seed action only consumes the benchmarkShared classes).
+    getByName("localfixture") {
+      java.srcDir("$projectDir/src/benchmarkShared/java")
+    }
   }
 
   applicationVariants.configureEach {

@@ -66,6 +66,22 @@ class OtherClient(val serviceId: ServiceId, val e164: String, val identityKeyPai
   }
 
   fun encrypt(envelopeContent: EnvelopeContent, timestamp: Long): Envelope {
+    return encrypt(envelopeContent, timestamp, useSealedSender = true)
+  }
+
+  /**
+   * Additive overload for the MP-008 decryptable-envelope fixture seed
+   * (closure rinq-mp-008-decryptable-envelope-fixture-seed v1). When invoked
+   * with `useSealedSender = false`, produces a non-sealed envelope whose
+   * sender certificate is NOT validated by the receiver's
+   * `SealedSenderAccessUtil.getCertificateValidator()`. This is required for
+   * fixture flows that round-trip through the production
+   * `MessageDecryptor.decrypt` path, which rejects synthetic
+   * Harness-signed certificates (`InvalidCertificateException: Validation
+   * failed`). Existing benchmark/mocked callers use the original two
+   * encrypt() entries unchanged (default behaviour preserved).
+   */
+  fun encrypt(envelopeContent: EnvelopeContent, timestamp: Long, useSealedSender: Boolean): Envelope {
     val cipher = SignalServiceCipher(serviceAddress, 1, aciStore, sessionLock, null)
 
     if (!aciStore.containsSession(getAliceProtocolAddress())) {
@@ -73,7 +89,8 @@ class OtherClient(val serviceId: ServiceId, val e164: String, val identityKeyPai
       sessionBuilder.process(getAlicePreKeyBundle())
     }
 
-    return cipher.encrypt(getAliceProtocolAddress(), getAliceUnidentifiedAccess(), envelopeContent)
+    val sealedSenderAccess = if (useSealedSender) getAliceUnidentifiedAccess() else null
+    return cipher.encrypt(getAliceProtocolAddress(), sealedSenderAccess, envelopeContent)
       .toEnvelope(timestamp, getAliceServiceId())
   }
 
