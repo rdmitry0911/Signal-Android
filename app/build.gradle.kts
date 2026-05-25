@@ -89,7 +89,24 @@ val selectableVariants = listOf(
   // explicitly an emulator-only test artifact and must never be
   // shipped.
   "rinqLocalfixtureDebug",
-  "rinqLocalfixtureInstrumentation"
+  "rinqLocalfixtureInstrumentation",
+  // rinq-release-packaging-multi-profile-live-binaries: sibling environment
+  // flavor producing the signed donor release APK for operator-authorized
+  // multi-profile live smoke. Pairs with the new `signingConfigs.release`
+  // declared below and is the only variant that uses it. `rinqLocalfixture`
+  // is left strictly untouched (C-REL-FLAVOR-SEPARATE /
+  // C-REL-NO-LOCALFIXTURE-REGRESSION).
+  //
+  // AGP variant-naming convention (binding — plan v4 §2): the AGP-generated
+  // variant name for `rinq` (distribution) × `rinqRelease` (environment) ×
+  // `release` (buildType) is the concatenation `rinq` + `RinqRelease` +
+  // `Release` = `rinqRinqReleaseRelease`. The doubled "Rinq" is mechanical
+  // — the env-flavor identifier itself starts with `rinq`, so AGP capitalises
+  // it inside the composite name. Do NOT "simplify" this to
+  // `rinqReleaseRelease`; that name does not exist in AGP's task graph and
+  // disables the variant via the `beforeVariants` filter below, which
+  // silently breaks the donor release APK build (the symptom plan v4 fixes).
+  "rinqRinqReleaseRelease"
 )
 
 wire {
@@ -136,6 +153,34 @@ android {
       storePassword = properties.getProperty("storePassword")
       keyAlias = properties.getProperty("keyAlias")
       keyPassword = properties.getProperty("keyPassword")
+    }
+  }
+
+  // rinq-release-packaging-multi-profile-live-binaries: release signing config
+  // for the `rinqRelease` environment flavor only (C-REL-SIGN). Key material is
+  // operator/CI-provided via env vars (RINQ_DONOR_KEYSTORE / ..._PASSWORD /
+  // ..._ALIAS / ..._KEY_PASSWORD) or matching gradle properties. Wired into the
+  // `rinqRelease` flavor below via `signingConfig =`; not applied to any other
+  // flavor's release variant. Donor release APK must NOT silently fall back to
+  // debug signing (plan §6); the runtime fail-fast guard at the end of this
+  // file enforces that on the `assembleRinqReleaseRelease` task.
+  signingConfigs {
+    create("release") {
+      val ksPath = providers.environmentVariable("RINQ_DONOR_KEYSTORE")
+        .orElse(providers.gradleProperty("rinq.donor.keystore"))
+        .orNull
+      if (!ksPath.isNullOrBlank()) {
+        storeFile = file(ksPath)
+      }
+      storePassword = providers.environmentVariable("RINQ_DONOR_KEYSTORE_PASSWORD")
+        .orElse(providers.gradleProperty("rinq.donor.keystorePassword"))
+        .orNull
+      keyAlias = providers.environmentVariable("RINQ_DONOR_KEY_ALIAS")
+        .orElse(providers.gradleProperty("rinq.donor.keyAlias"))
+        .orNull
+      keyPassword = providers.environmentVariable("RINQ_DONOR_KEY_PASSWORD")
+        .orElse(providers.gradleProperty("rinq.donor.keyPassword"))
+        .orNull
     }
   }
 
@@ -578,6 +623,44 @@ android {
 
       buildConfigField("String", "BUILD_ENVIRONMENT_TYPE", "\"LocalFixture\"")
       buildConfigField("String", "STRIPE_PUBLISHABLE_KEY", "\"pk_test_sngOd8FnXNkpce9nPXawKrJD00kIDngZkD\"")
+    }
+
+    create("rinqRelease") {
+      // rinq-release-packaging-multi-profile-live-binaries Slice A — sibling
+      // `environment` flavor producing the signed donor release APK used for
+      // operator-authorized multi-profile live smoke (install -> launch ->
+      // plugin-load only, per op_20260523T101406; no registration / messaging /
+      // calls). The AGP variant name for `rinq` × this flavor × `release` is
+      // `rinqRinqReleaseRelease` (doubled "Rinq" — see selectableVariants
+      // comment above + fail-fast guard at end of file).
+      // Production Signal endpoints are intentional here — this is the
+      // ONLY release variant authorized to contact real services, and is
+      // strictly separate from the `localfixture` flavor above
+      // (C-REL-FLAVOR-SEPARATE / C-REL-NO-LOCALFIXTURE-REGRESSION).
+      //
+      // Multi-profile product policy lives in rinq-multiprofile-plugin
+      // (C-POLICY); this flavor adds no donor-side multi-profile policy beyond
+      // the generic substrate already used by `rinqLocalfixture`. Service URLs
+      // are inherited from the `prod` flavor's defaults.
+      dimension = "environment"
+
+      applicationIdSuffix = ".rinqrelease"
+
+      // rinq-release-packaging-multi-profile-live-binaries plan v6 / operator
+      // op_20260523T150607 §(1): for the first iteration the donor `rinqRelease`
+      // APK is signed by the standard Android debug keystore
+      // (`~/.android/debug.keystore`, alias `androiddebugkey`, or AGP's
+      // auto-generated default). The release-keystore wiring lower in this file
+      // (`signingConfigs { create("release") { ... } }` reading
+      // RINQ_DONOR_KEYSTORE) stays declared-but-unused so the future
+      // release-key follow-up closure can flip this line back to
+      // `signingConfigs.getByName("release")` with minimum diff. ProductFlavor#
+      // signingConfig still applies only to this flavor's variants — other
+      // flavors' release variants are unaffected.
+      signingConfig = signingConfigs.getByName("debug")
+
+      buildConfigField("String", "BUILD_ENVIRONMENT_TYPE", "\"RinqRelease\"")
+      buildConfigField("String", "MOBILE_COIN_ENVIRONMENT", "\"mainnet\"")
     }
 
     create("staging") {
@@ -1093,4 +1176,62 @@ abstract class CopyBenchmarkBackupTask : DefaultTask() {
     logger.lifecycle("Using benchmark backup: ${backupFile.absolutePath} (${backupFile.length() / 1024}KB)")
     backupFile.copyTo(dest.resolve("backup.binproto"), overwrite = true)
   }
+}
+
+// rinq-release-packaging-multi-profile-live-binaries Slice A — fail-fast guard.
+// The donor release APK for the rinqRelease environment flavor MUST be signed
+// with a real release key; silent debug fallback for this variant is forbidden
+// by plan §6 ("Do not silently fall back to debug signing for the release
+// variant"). When the rinqRinqReleaseRelease build tasks are on the task graph,
+// we require RINQ_DONOR_KEYSTORE (env or rinq.donor.keystore gradle property)
+// to be set; otherwise the build fails before any APK is produced.
+//
+// Two corrections vs. the initial guard (plan v4 §3 Slice A):
+//   (a) settings.gradle.kts:121 renames project(":app").name = "Signal-Android"
+//       — the donor's Gradle path is :Signal-Android, not :app. A guard pinned
+//       at :app:... never matches any task on the graph and is silently inert.
+//   (b) AGP variant naming for `rinq` × `rinqRelease` × `release` produces
+//       `rinqRinqReleaseRelease` (doubled "Rinq"), not `rinqReleaseRelease`.
+//       See selectableVariants entry above for the full convention note.
+// Both corrections must remain in lockstep; reverting either re-disables the
+// guard.
+//
+// rinq-release-packaging-multi-profile-live-binaries plan v6 / operator
+// op_20260523T150607 §(1): GUARD BODY RETIRED for the first iteration.
+// Donor `rinqRelease` is debug-signed (see flavor.signingConfig flip above);
+// the release-key follow-up closure restores this guard (un-comments the
+// body below) and re-wires the `rinqRelease` flavor's signingConfig back to
+// `signingConfigs.getByName("release")` when a real release key is
+// provisioned. The block + task-name set are intentionally LEFT IN SOURCE so
+// the re-enable point + correct :Signal-Android:...RinqRinqReleaseRelease
+// task triplet are obvious to the future plan; do not delete.
+gradle.taskGraph.whenReady {
+  // op_20260523T150607 §(1) — intentional no-op for the first iteration.
+  // Re-enable verbatim when a real release key lands:
+  //
+  // val rinqReleaseTaskNames = setOf(
+  //   ":Signal-Android:assembleRinqRinqReleaseRelease",
+  //   ":Signal-Android:bundleRinqRinqReleaseRelease",
+  //   ":Signal-Android:packageRinqRinqReleaseRelease"
+  // )
+  // val onGraph = allTasks.any { task -> task.path in rinqReleaseTaskNames }
+  // if (onGraph) {
+  //   val keystore = providers.environmentVariable("RINQ_DONOR_KEYSTORE")
+  //     .orElse(providers.gradleProperty("rinq.donor.keystore"))
+  //     .orNull
+  //   if (keystore.isNullOrBlank()) {
+  //     throw GradleException(
+  //       """
+  //       |rinqRelease build requires a release signing key (plan §6 of
+  //       |rinq-release-packaging-multi-profile-live-binaries forbids silent
+  //       |debug-sign fallback for the donor release APK).
+  //       |
+  //       |Provide ONE of:
+  //       |  RINQ_DONOR_KEYSTORE=/path/to/keystore.jks  (env)
+  //       |  -Prinq.donor.keystore=/path/to/keystore.jks (gradle)
+  //       |plus the matching KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD pair.
+  //       """.trimMargin()
+  //     )
+  //   }
+  // }
 }

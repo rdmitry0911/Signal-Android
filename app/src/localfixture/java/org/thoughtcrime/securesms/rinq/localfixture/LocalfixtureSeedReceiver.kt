@@ -18,6 +18,7 @@ import org.thoughtcrime.securesms.messages.MessageDecryptor
 import org.thoughtcrime.securesms.messages.protocol.BufferedProtocolStore
 import org.thoughtcrime.securesms.spp.AccountContextManager
 import org.thoughtcrime.securesms.spp.PendingEnvelopeStore
+import org.thoughtcrime.securesms.spp.PluginSystem
 import java.io.File
 import java.security.MessageDigest
 
@@ -52,6 +53,20 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
     // MP-008 decryptable-envelope fixture seed (closure
     // rinq-mp-008-decryptable-envelope-fixture-seed v1).
     const val ACTION_SEED_DECRYPTABLE_PENDING_ENVELOPE = "$ACTION_PREFIX.SEED_DECRYPTABLE_PENDING_ENVELOPE"
+    // MP-007 v3 wake/background-drain (closure
+    // rinq-mp-007-wake-background-drain-l3-proof v3 message-only). Stages an
+    // encrypted message envelope (urgent=true) into
+    // <accountDir(B)>/inbound_transport_queue/ so the donor's
+    // signal/drainProfileTransport handler classifies and writes it to pending/
+    // at the next plugin/onWake invocation. NOT a production trigger; this is
+    // the localfixture-only test substrate per plan v3 §3 Slice B.5.
+    const val ACTION_SEED_DECRYPTABLE_TRANSPORT_MESSAGE = "$ACTION_PREFIX.SEED_DECRYPTABLE_TRANSPORT_MESSAGE"
+    // MP-007 v3 wake-trigger test harness. Re-invokes the SAME
+    // PluginSystem.notifyOnWake dispatch primitive that the production
+    // app_start path uses (just from a different source). Used by the verifier
+    // for idempotency re-tests AFTER the cold-start app_start has fired.
+    // Annotated as test-only in matrix evidence_ref and closure-notes.
+    const val ACTION_TRIGGER_WAKE = "$ACTION_PREFIX.TRIGGER_WAKE"
   }
 
   override fun onReceive(context: Context, intent: Intent) {
@@ -67,6 +82,8 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
       ACTION_CLEAR_SEEDED_ACCOUNTS -> handleClearSeededAccounts(appContext, intent)
       ACTION_SEED_PENDING_ENVELOPE -> handleSeedPendingEnvelope(appContext, intent)
       ACTION_SEED_DECRYPTABLE_PENDING_ENVELOPE -> handleSeedDecryptableEnvelope(appContext, intent)
+      ACTION_SEED_DECRYPTABLE_TRANSPORT_MESSAGE -> handleSeedTransportMessage(appContext, intent)
+      ACTION_TRIGGER_WAKE -> handleTriggerWake(appContext, intent)
       else -> Log.w(TAG, "LocalfixtureSeed: unknown action ${intent.action}")
     }
   }
@@ -305,5 +322,128 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
   private fun sha256Hex16Bytes(bytes: ByteArray): String {
     val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
     return digest.take(16).joinToString("") { "%02x".format(it) }
+  }
+
+  // MP-007 v3 wake/background-drain transport-queue seed (plan v3 §3 Slice B.5).
+  // Localfixture-only. Produces an encrypted message Envelope with urgent=true
+  // (so the donor drain handler's Option 2 classifier predicate matches —
+  // `urgent && EnvelopeClassifier.isMessage`) and writes the raw envelope bytes
+  // into <accountDir(B)>/inbound_transport_queue/<seq>_<plaintext_digest>.bin
+  // (NEW queue directory, NOT pending/). Idempotency marker .seed_<digest>.marker
+  // in the queue dir short-circuits re-invoke. Mirrors
+  // handleSeedDecryptableEnvelope's TestUsers.setupSelf + OtherClient/Generator
+  // pattern, but the output path differs: pending/ is the MP-008 import substrate;
+  // inbound_transport_queue/ is the MP-007 v3 drain-handler input substrate.
+  //
+  // The seeded envelope passes through B's per-profile SignalStore session state
+  // at the moment of seed (B MUST be the active mounted profile when this seed
+  // action runs — defensive active-mount guard below enforces it). After this
+  // action, B is typically switched out (verifier sets active to A and cold-starts)
+  // so that the wake-drain runs WHILE A is mounted and B is inactive — that's the
+  // whole point of MP-007 v3 (drain inactive profile B's pending events while A
+  // is mounted, WITHOUT decrypting the envelope body — encrypted bytes preserved
+  // for MP-008 to decrypt + insert at mount-time later).
+  //
+  // NO row insertion (MP-008's job). NO Signal-Server. NO per-profile factory:
+  // all reads/writes go through active-mount singletons scoped to B post-mount.
+  private fun handleSeedTransportMessage(context: Context, intent: Intent) {
+    val aciHash = intent.getStringExtra("aci_hash")
+    if (aciHash.isNullOrEmpty()) {
+      Log.w(TAG, "SeedTransportMessage: missing aci_hash extra")
+      return
+    }
+    val payload = intent.getStringExtra("payload") ?: "mp007-v3-transport-message"
+    val payloadDigest = sha256Hex16Bytes(payload.toByteArray())
+
+    // Active-mount guard: B MUST be the active mounted profile so OtherClient's
+    // encrypt path can write to B's session state.
+    val active = AccountContextManager.getActiveAccountId(context)
+    if (active != aciHash) {
+      Log.w(TAG, "SeedTransportMessage: profile_id=$aciHash active_account=$active status=fail error=not_mounted")
+      return
+    }
+
+    val queueDir = File(AccountContextManager.accountDir(context, aciHash), "inbound_transport_queue")
+    queueDir.mkdirs()
+    val marker = File(queueDir, ".seed_$payloadDigest.marker")
+    if (marker.exists() && marker.length() > 0) {
+      val existingEventId = marker.readText().trim()
+      Log.i(TAG, "SeedTransportMessage: profile_id=$aciHash event_id=$existingEventId bytes=0 plaintext_digest=$payloadDigest urgent=true payload=\"$payload\" queue_path=${marker.parent} status=skipped_existing")
+      return
+    }
+
+    try {
+      // Provision B's self + prekeys via the same primitives the accepted
+      // decryptable-envelope-fixture-seed uses. Idempotent: only runs when
+      // SignalStore is not yet registered for the mounted profile (subsequent
+      // invocations short-circuit on the marker above).
+      if (SignalStore.account.aci == null) {
+        Log.i(TAG, "SeedTransportMessage: profile_id=$aciHash SignalStore not yet registered; running TestUsers.setupSelf()")
+        org.signal.benchmark.setup.TestUsers.setupSelf()
+      }
+      val aciProtocolStore = AppDependencies.protocolStore.aci()
+      val aciPreKeysMeta = SignalStore.account.aciPreKeys
+      val selfAci = SignalStore.account.requireAci()
+      if (SignalDatabase.signedPreKeys.getAll(selfAci).isEmpty()) {
+        PreKeyUtil.generateAndStoreSignedPreKey(aciProtocolStore, aciPreKeysMeta)
+      }
+      if (SignalDatabase.kyberPreKeys.getAllLastResort(selfAci).isEmpty()) {
+        PreKeyUtil.generateAndStoreLastResortKyberPreKey(aciProtocolStore, aciPreKeysMeta)
+      }
+
+      val syntheticAci = ServiceId.parseOrThrow("00000000-0000-4000-8000-000000c0de07")
+      val syntheticE164 = "+15555550997"
+      val syntheticIdKeyPair = IdentityKeyPair.generate()
+      val syntheticProfileKey = ProfileKey(ByteArray(32) { 0x37 })
+      val otherClient = OtherClient(syntheticAci, syntheticE164, syntheticIdKeyPair, syntheticProfileKey)
+
+      val now = System.currentTimeMillis()
+      val envelopeContent = Generator.encryptedTextMessage(now = now, message = payload)
+      val rawEnvelope = otherClient.encrypt(envelopeContent, now, useSealedSender = false)
+      // Re-wrap with: (a) synthetic sourceServiceId so the drain handler's
+      // wrapper read picks up the sender; (b) urgent=true so the planner-chosen
+      // Option 2 classifier (`urgent && isMessage`) matches at drain time.
+      val envelope = rawEnvelope.newBuilder()
+        .sourceServiceId(syntheticAci.toString())
+        .sourceServiceIdBinary(syntheticAci.toByteString())
+        .sourceDevice(1)
+        .urgent(true)
+        .build()
+      val envelopeBytes = envelope.encode()
+      val eventId = sha256Hex16Bytes(envelopeBytes)
+
+      // Write the queue file FIRST, marker SECOND (atomicity: a crash between
+      // write + marker leaves an orphan queue file the next invocation re-
+      // processes; the inverse ordering would leave an orphan marker
+      // permanently short-circuiting).
+      val seq = System.currentTimeMillis()
+      val queueFile = File(queueDir, "${seq}_${payloadDigest}.bin")
+      queueFile.writeBytes(envelopeBytes)
+      marker.writeText(eventId)
+
+      Log.i(TAG, "SeedTransportMessage: profile_id=$aciHash event_id=$eventId bytes=${envelopeBytes.size} plaintext_digest=$payloadDigest urgent=true payload=\"$payload\" queue_path=${queueFile.absolutePath} status=ok")
+    } catch (e: Exception) {
+      Log.w(TAG, "SeedTransportMessage: profile_id=$aciHash status=fail sub_step=encrypt_or_store error=${e.javaClass.simpleName}", e)
+    }
+  }
+
+  // MP-007 v3 wake-trigger test harness (plan v3 §3 Slice B.5). Re-invokes the
+  // SAME PluginSystem.notifyOnWake dispatch primitive that the production
+  // app_start hook uses, so the verifier's idempotency re-test exercises the
+  // exact wake boundary the production path uses — not a parallel/private code
+  // path. The internal visibility on PluginSystem.notifyOnWake is module-local,
+  // so this localfixture-flavor receiver (in the same Kotlin module as main)
+  // can invoke it while production / staging callers cannot.
+  private fun handleTriggerWake(context: Context, intent: Intent) {
+    val reason = intent.getStringExtra("reason") ?: "app_start"
+    val plugins = PluginSystem.discoveredPlugins.map { it.manifest.plugin.id }
+    if (plugins.isEmpty()) {
+      Log.w(TAG, "TriggerWake: no discovered plugins; reason=$reason no-op")
+      return
+    }
+    for (pluginId in plugins) {
+      PluginSystem.notifyOnWake(context, pluginId, reason)
+      Log.i(TAG, "TriggerWake: invoked notifyOnWake(plugin=$pluginId, reason=$reason)")
+    }
   }
 }

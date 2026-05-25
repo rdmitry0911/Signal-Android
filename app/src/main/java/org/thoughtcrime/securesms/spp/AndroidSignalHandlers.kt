@@ -16,6 +16,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.security.MessageDigest
 import org.json.JSONObject
@@ -97,6 +98,10 @@ class AndroidSignalHandlers(
       // MP-008 pending-import-on-mount primitives.
       SignalMethods.IMPORT_PENDING_PROFILE_EVENTS -> handleImportPendingProfileEvents(params)
       SignalMethods.UPDATE_SHELL_STATE -> handleUpdateShellState(params)
+      // MP-007 v3 wake/background-drain (message-only).
+      SignalMethods.GET_PROFILE_TRANSPORT_CREDENTIALS -> handleGetProfileTransportCredentials(params)
+      SignalMethods.DRAIN_PROFILE_TRANSPORT -> handleDrainProfileTransport(params)
+      SignalMethods.SHOW_NOTIFICATION -> handleShowNotification(params)
       else -> throw UnsupportedOperationException("Unknown method: $method")
     }
   }
@@ -385,8 +390,23 @@ class AndroidSignalHandlers(
     val lastMessageElement = obj["last_message"]
     val lastMessage = lastMessageElement?.jsonPrimitive?.contentOrNull
     val lastMessageIsExplicitNull = lastMessageElement is JsonNull
+    val lastMessagePreviewElement = obj["last_message_preview"]
+    val lastMessagePreview = lastMessagePreviewElement?.jsonPrimitive?.contentOrNull
+    val lastMessagePreviewIsExplicitNull = lastMessagePreviewElement is JsonNull
     val ringing = obj["ringing"]?.jsonPrimitive?.booleanOrNull
     val badgeColor = obj["badge_color"]?.jsonPrimitive?.contentOrNull
+    // MP-007 v3 additive schema (backward-compatible; defaults preserved when
+    // caller omits the field — accepted MP-008 callers continue to work). At
+    // v3 plugin scope only message-related fields (unread_count + preview +
+    // badge_color) are SET by plugin code; ringing/call_offer_id/ringing_started_ts
+    // remain at their persisted defaults until the sibling closure
+    // rinq-mp-007-call-offer-ringing-classification ships and starts writing
+    // them.
+    val callOfferIdElement = obj["call_offer_id"]
+    val callOfferId = callOfferIdElement?.jsonPrimitive?.contentOrNull
+    val callOfferIdIsExplicitNull = callOfferIdElement is JsonNull
+    val ringingStartedTs = obj["ringing_started_ts"]?.jsonPrimitive?.longOrNull
+    val ringingStartedTsIsExplicitNull = obj["ringing_started_ts"] is JsonNull
 
     val shellStateFile = File(accountDir, "shell_state.json")
     val existing = if (shellStateFile.exists()) {
@@ -398,12 +418,35 @@ class AndroidSignalHandlers(
     } else if (lastMessageIsExplicitNull) {
       existing.put("last_message", JSONObject.NULL)
     }
+    if (lastMessagePreview != null) {
+      existing.put("last_message_preview", lastMessagePreview)
+    } else if (lastMessagePreviewIsExplicitNull) {
+      existing.put("last_message_preview", JSONObject.NULL)
+    }
     if (ringing != null) existing.put("ringing", ringing)
     if (badgeColor != null) existing.put("badge_color", badgeColor)
+    if (callOfferId != null) {
+      existing.put("call_offer_id", callOfferId)
+    } else if (callOfferIdIsExplicitNull) {
+      existing.put("call_offer_id", JSONObject.NULL)
+    }
+    if (ringingStartedTs != null) {
+      existing.put("ringing_started_ts", ringingStartedTs)
+    } else if (ringingStartedTsIsExplicitNull) {
+      existing.put("ringing_started_ts", JSONObject.NULL)
+    }
     shellStateFile.parentFile?.mkdirs()
     shellStateFile.writeText(existing.toString())
 
-    Log.i(TAG, "AndroidSignalHandlers: updateShellState profile_id=$profileId updated=true")
+    // Preserve the prefix `updateShellState profile_id=<H> updated=<bool>` the
+    // accepted MP-008 small-task verifier greps; new MP-007 v3 fields appear
+    // after the prefix so future verifiers can grep for ringing/call_offer_id/
+    // ringing_started_ts/badge_color without breaking MP-008's regex.
+    val ringingPersisted = existing.optBoolean("ringing", false)
+    val callOfferIdPersisted = if (existing.isNull("call_offer_id")) "null" else existing.optString("call_offer_id", "null")
+    val ringingStartedTsPersisted = if (existing.isNull("ringing_started_ts")) "null" else existing.optString("ringing_started_ts", "null")
+    val badgeColorPersisted = existing.optString("badge_color", "null")
+    Log.i(TAG, "AndroidSignalHandlers: updateShellState profile_id=$profileId updated=true ringing=$ringingPersisted call_offer_id=$callOfferIdPersisted ringing_started_ts=$ringingStartedTsPersisted badge_color=$badgeColorPersisted")
     return buildJsonObject { put("updated", true) }
   }
 
@@ -793,5 +836,263 @@ class AndroidSignalHandlers(
       put("display_name", updated.displayName)
       put("e164", updated.e164)
     }
+  }
+
+  // -- MP-007 v3 wake/background-drain handlers (message-only) --
+  //
+  // Wire shapes (per docs/signal-plugin-protocol-v2-mp007-addendum.md v3):
+  //   GetProfileTransportCredentialsParams { profile_id: String }
+  //   GetProfileTransportCredentialsResult { profile_id: String,
+  //                                          credentials: { aci, e164, device_id, password? } }
+  //   DrainProfileTransportParams          { profile_id: String,
+  //                                          credentials?: {...}, budget_ms?: Int }
+  //   DrainProfileTransportResult          { drained: Int, has_more: Boolean,
+  //                                          events: [{type, event_id, header: {...}}] }
+  //   ShowNotificationParams               { profile_id, type, title?, body?, event_id? }
+  //   ShowNotificationResult               { ok: Boolean }
+  //
+  // Plugin owns wake orchestration + per-event notification policy; donor exposes
+  // credential lookup (read-only from AccountContextManager) + a wrapper-only
+  // envelope drain that NEVER body-decrypts at wake-time (the wake path operates
+  // on inactive profile B while active profile A's singletons are bound for the
+  // process lifetime; per the v3 contract amendment + plan v3, MP-008 owns body
+  // decrypt + signal.db row insertion at the post-mount step). The drain handler
+  // preserves encrypted envelope bytes for ALL successfully drained envelopes at
+  // <accountDir(B)>/pending/<event_id>.bin (content-addressed; MP-008-compatible),
+  // and classifies via the existing EnvelopeClassifier surface for the
+  // typed-event response — message-only at v3 scope; non-message envelopes
+  // (receipts, future call-offers from the sibling closure, etc.) still land in
+  // pending/ as encrypted bytes but are omitted from the typed-event list.
+
+  private fun handleGetProfileTransportCredentials(params: JsonElement?): JsonElement {
+    val profileId = params?.jsonObject?.get("profile_id")?.jsonPrimitive?.contentOrNull
+    if (profileId.isNullOrEmpty()) {
+      Log.w(TAG, "AndroidSignalHandlers: getProfileTransportCredentials rejected missing profile_id")
+      return buildJsonObject { put("error", "profile_id required") }
+    }
+    val creds = AccountContextManager.getCredentials(appContext, profileId)
+    if (creds == null) {
+      Log.w(TAG, "AndroidSignalHandlers: getProfileTransportCredentials profile_id=$profileId credentials_ok=false")
+      return buildJsonObject {
+        put("profile_id", profileId)
+        put("credentials_ok", false)
+      }
+    }
+    Log.i(TAG, "AndroidSignalHandlers: getProfileTransportCredentials profile_id=$profileId credentials_ok=true")
+    return buildJsonObject {
+      put("profile_id", profileId)
+      put("credentials_ok", true)
+      put("credentials", buildJsonObject {
+        put("aci", creds.aci)
+        put("e164", creds.e164)
+        put("device_id", creds.deviceId)
+        // password intentionally omitted from logs and response surface; plugin
+        // does not need it for wake-drain orchestration (donor uses it
+        // internally when production transport-receiver follow-ons ship).
+      })
+    }
+  }
+
+  /**
+   * MP-007 v3 wake-drain handler — message-only.
+   *
+   * Source of work: NEW project-owned `<accountDir(profile_id)>/inbound_transport_queue/`
+   * directory (populated by the localfixture seed action at v3 scope; in
+   * production follow-on closures the existing transport receivers populate
+   * this queue for inactive profiles). For each `*.bin` file in the queue:
+   *
+   *  1. Read bytes; compute `event_id = SHA-256(bytes)[0:16].hex` (matches
+   *     PendingEnvelopeStore convention).
+   *  2. Parse OUTER `Envelope` proto wrapper via `Envelope.ADAPTER.decode(bytes)`.
+   *     On parse failure: log + skip; do NOT count toward `drained`; do NOT
+   *     write to `pending/`; move source to `inbound_transport_queue_failed/`
+   *     for audit.
+   *  3. Dedup via `<accountDir(profile_id)>/drained_events.txt`: if event_id
+   *     is already in the ledger, skip the source file (consumed) without
+   *     re-writing pending or appending to ledger.
+   *  4. Write encrypted bytes to `<accountDir(profile_id)>/pending/<event_id>.bin`
+   *     via direct `File.writeBytes` (preservation invariant per v3 contract
+   *     §3 S7 + binding 4: ALL successfully drained envelopes land in pending/
+   *     for MP-008 mount-time import, regardless of message/non-message
+   *     classification).
+   *  5. Append `event_id\n` to `drained_events.txt`.
+   *  6. Move queue source to `inbound_transport_queue_consumed/<original>.bin`
+   *     (audit retention).
+   *  7. Classify via planner-chosen Option 2 predicate (`urgent && isMessage`):
+   *     read `Envelope.urgent` from the parsed wrapper AND
+   *     `EnvelopeClassifier.classify(bytes).isMessage`. If both true → append
+   *     `{type: "message", event_id, header: {source_uuid, server_timestamp,
+   *     sealed_sender}}` to the typed-event response. Else (non-message:
+   *     receipt / future call-offer / etc.) → do NOT append (still in pending/
+   *     for MP-008 to handle). Fallback: if `Envelope.urgent` is null (older
+   *     fixtures that don't set urgent), fall back to Option 1 (strict
+   *     `isMessage`) per plan v3 §1.3.
+   *
+   * NO body decrypt; NO `BufferedProtocolStore`; NO `MessageDecryptor`; NO
+   * mount swap; NO per-profile factory; NO read of B's per-profile DB files.
+   * Outer wrapper proto parsing + the existing wrapper-only EnvelopeClassifier
+   * are the only state touched here.
+   */
+  private fun handleDrainProfileTransport(params: JsonElement?): JsonElement {
+    val profileId = params?.jsonObject?.get("profile_id")?.jsonPrimitive?.contentOrNull
+    if (profileId.isNullOrEmpty()) {
+      Log.w(TAG, "AndroidSignalHandlers: drainProfileTransport rejected missing profile_id")
+      return buildJsonObject {
+        put("drained", 0)
+        put("has_more", false)
+        put("events", buildJsonArray { })
+      }
+    }
+    val accountDir = AccountContextManager.accountDir(appContext, profileId)
+    if (!accountDir.exists()) {
+      Log.w(TAG, "AndroidSignalHandlers: drainProfileTransport rejected unknown profile_id=$profileId (account dir missing)")
+      return buildJsonObject {
+        put("drained", 0)
+        put("has_more", false)
+        put("events", buildJsonArray { })
+      }
+    }
+
+    val inboundQueueDir = File(accountDir, "inbound_transport_queue")
+    val consumedDir = File(accountDir, "inbound_transport_queue_consumed")
+    val failedDir = File(accountDir, "inbound_transport_queue_failed")
+    val pendingDir = AccountContextManager.pendingDir(appContext, profileId)
+    val ledgerFile = File(accountDir, "drained_events.txt")
+
+    val queueFiles = inboundQueueDir.listFiles()
+      ?.filter { it.isFile && !it.name.startsWith(".") && it.name.endsWith(".bin") }
+      ?.sortedBy { it.name }
+      ?: emptyList()
+    if (queueFiles.isEmpty()) {
+      Log.i(TAG, "AndroidSignalHandlers: drainProfileTransport profile_id=$profileId drained=0 has_more=false events=[]")
+      return buildJsonObject {
+        put("drained", 0)
+        put("has_more", false)
+        put("events", buildJsonArray { })
+      }
+    }
+
+    val seen: MutableSet<String> = if (ledgerFile.exists()) {
+      ledgerFile.readLines().filter { it.isNotEmpty() }.toMutableSet()
+    } else mutableSetOf()
+    pendingDir.mkdirs()
+    consumedDir.mkdirs()
+
+    var drained = 0
+    val events = mutableListOf<Triple<String, String, JsonElement>>() // (type, event_id, header JSON)
+    for (queueFile in queueFiles) {
+      val bytes = try { queueFile.readBytes() } catch (e: Exception) {
+        Log.w(TAG, "drainProfileTransport: read failed file=${queueFile.name}", e); continue
+      }
+      val eventId = sha256Hex16Bytes(bytes)
+
+      // Parse outer wrapper. PARSE FAIL → log + skip + move to failed/.
+      val envelope: Envelope? = try {
+        Envelope.ADAPTER.decode(bytes)
+      } catch (e: Exception) {
+        Log.w(TAG, "drainProfileTransport: parse_failure file=${queueFile.name} event_id=$eventId error=${e.javaClass.simpleName}", e)
+        failedDir.mkdirs()
+        val failedDst = File(failedDir, queueFile.name)
+        if (!queueFile.renameTo(failedDst)) {
+          try { failedDst.writeBytes(bytes); queueFile.delete() } catch (_: Exception) { /* best effort */ }
+        }
+        continue
+      }
+
+      if (eventId in seen) {
+        // Already drained on a prior wake; the queue source file is duplicate
+        // bytes (rare; defensive). Consume the source without re-writing.
+        val consumedDst = File(consumedDir, queueFile.name)
+        if (!queueFile.renameTo(consumedDst)) queueFile.delete()
+        Log.i(TAG, "drainProfileTransport: skip_duplicate event_id=$eventId profile_id=$profileId")
+        continue
+      }
+
+      // Preserve encrypted bytes for MP-008 mount-time import (binding 4).
+      try {
+        File(pendingDir, "$eventId.bin").writeBytes(bytes)
+      } catch (e: Exception) {
+        Log.w(TAG, "drainProfileTransport: pending write failed event_id=$eventId profile_id=$profileId", e)
+        continue
+      }
+      ledgerFile.appendText("$eventId\n")
+      seen.add(eventId)
+      val consumedDst = File(consumedDir, queueFile.name)
+      if (!queueFile.renameTo(consumedDst)) {
+        // Fall back to plain delete to keep queue empty.
+        queueFile.delete()
+      }
+      drained++
+
+      // Classify via Option 2 (urgent && isMessage); fall back to Option 1
+      // (strict isMessage) when wrapper does not surface `urgent`. The
+      // `envelope` reference may be null if `Envelope.ADAPTER.decode` returned
+      // null without throwing (Wire proto edge case); in that case fall back
+      // to the EnvelopeClassifier wrapper-only parse for the header fields.
+      val header = EnvelopeClassifier.classify(bytes)
+      val urgentFlag: Boolean? = envelope?.urgent
+      val classifiedMessage = if (urgentFlag != null) {
+        urgentFlag && header.isMessage
+      } else {
+        header.urgent && header.isMessage
+      }
+      if (classifiedMessage) {
+        val headerJson = buildJsonObject {
+          put("source_uuid", envelope?.sourceServiceId ?: header.sourceServiceId ?: "")
+          put("server_timestamp", envelope?.serverTimestamp ?: header.serverTimestamp)
+          put("sealed_sender", header.isSealedSender)
+        }
+        events.add(Triple("message", eventId, headerJson))
+      }
+    }
+
+    val eventsArray = buildJsonArray {
+      for ((type, eid, header) in events) {
+        add(buildJsonObject {
+          put("type", type)
+          put("event_id", eid)
+          put("header", header)
+        })
+      }
+    }
+    val eventsLog = events.joinToString(",") { "{type=${it.first},event_id=${it.second}}" }
+    Log.i(TAG, "AndroidSignalHandlers: drainProfileTransport profile_id=$profileId drained=$drained has_more=false events=[$eventsLog]")
+    return buildJsonObject {
+      put("drained", drained)
+      put("has_more", false)
+      put("events", eventsArray)
+    }
+  }
+
+  /**
+   * MP-007 v3 — generic notification dispatcher. Plugin owns notification policy
+   * (when to fire for which event); donor exposes only this thin dispatcher to
+   * the platform notification surface. At v3 scope `type` is always `"message"`
+   * (call-offer notifications deferred to sibling closure
+   * `rinq-mp-007-call-offer-ringing-classification`). The handler is generic —
+   * future event types (call_offer, call_state) will dispatch through the
+   * same handler with their own type strings; no per-event-type donor policy
+   * here.
+   *
+   * At v3 scope the handler logs the request and returns `{ok: true}` without
+   * actually surfacing a system notification (Signal-Android's existing
+   * MessageNotifier requires an inserted message row that doesn't exist at
+   * wake-time per the no-body-decrypt invariant; MP-008 mount-time import
+   * triggers the standard MessageNotifier path for the inserted rows). The
+   * log line IS the v3 verifier's evidence that the plugin invoked the
+   * notification dispatcher per its deterministic policy.
+   */
+  private fun handleShowNotification(params: JsonElement?): JsonElement {
+    val profileId = params?.jsonObject?.get("profile_id")?.jsonPrimitive?.contentOrNull
+    val type = params?.jsonObject?.get("type")?.jsonPrimitive?.contentOrNull ?: ""
+    val eventId = params?.jsonObject?.get("event_id")?.jsonPrimitive?.contentOrNull ?: ""
+    val title = params?.jsonObject?.get("title")?.jsonPrimitive?.contentOrNull ?: ""
+    val body = params?.jsonObject?.get("body")?.jsonPrimitive?.contentOrNull ?: ""
+    if (profileId.isNullOrEmpty()) {
+      Log.w(TAG, "AndroidSignalHandlers: showNotification rejected missing profile_id")
+      return buildJsonObject { put("ok", false) }
+    }
+    Log.i(TAG, "AndroidSignalHandlers: showNotification profile_id=$profileId type=$type event_id=$eventId title=\"$title\" body=\"$body\"")
+    return buildJsonObject { put("ok", true) }
   }
 }

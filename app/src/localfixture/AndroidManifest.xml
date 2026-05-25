@@ -46,6 +46,16 @@
                      intent-filter addition required to route the new action to
                      the existing LocalfixtureSeedReceiver. -->
                 <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_DECRYPTABLE_PENDING_ENVELOPE" />
+                <!-- MP-007 v3 wake/background-drain (closure
+                     rinq-mp-007-wake-background-drain-l3-proof v3 message-only):
+                     SEED_DECRYPTABLE_TRANSPORT_MESSAGE stages an encrypted
+                     message envelope (urgent=true) into
+                     <accountDir(B)>/inbound_transport_queue/; TRIGGER_WAKE
+                     re-invokes PluginSystem.notifyOnWake for the verifier's
+                     idempotency re-test through the SAME dispatch primitive
+                     the production app_start hook uses. -->
+                <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_DECRYPTABLE_TRANSPORT_MESSAGE" />
+                <action android:name="org.thoughtcrime.securesms.rinq.localfixture.TRIGGER_WAKE" />
             </intent-filter>
         </receiver>
 

@@ -79,6 +79,20 @@ object SignalMethods {
   // Wire shapes mirror crates/spp-protocol/src/methods/signal.rs:186-219.
   const val IMPORT_PENDING_PROFILE_EVENTS = "signal/importPendingProfileEvents"
   const val UPDATE_SHELL_STATE = "signal/updateShellState"
+
+  // MP-007 v3 wake/background-drain — message-only inactive-profile transport
+  // drain primitives. Plugin owns wake orchestration; donor exposes per-profile
+  // credentials lookup (read-only from AccountContextManager) + wake-time drain
+  // that parses ONLY the outer Envelope proto wrapper, classifies via the
+  // existing EnvelopeClassifier surface, writes encrypted bytes to
+  // <accountDir(B)>/pending/<event_id>.bin (MP-008-compatible), and returns
+  // message-typed events only (call_offer/call_state branch deferred to
+  // sibling closure rinq-mp-007-call-offer-ringing-classification). NO
+  // wake-time body decrypt; NO per-profile factory; NO mount swap.
+  const val GET_PROFILE_TRANSPORT_CREDENTIALS = "signal/getProfileTransportCredentials"
+  const val DRAIN_PROFILE_TRANSPORT = "signal/drainProfileTransport"
+  // SHOW_NOTIFICATION already declared above at line 46 — first production use
+  // ships with this closure for message-event notification dispatch.
 }
 
 /** Method name constants for plugin callbacks. */
@@ -112,4 +126,15 @@ object PluginMethods {
   // Plugin defensive-ignores when the switch-flow flag is absent or the
   // reason isn't "manual_switch" — generic emitter, plugin-side policy gate.
   const val ON_PROFILE_REMOUNT_COMPLETE = "plugin/onProfileRemountComplete"
+
+  // MP-007 v3 wake/background-drain hook. The donor invokes this on every
+  // connected plugin once per cold-restart (production app_start trigger via
+  // PluginSystem.onPluginConnected callback; localfixture-only ACTION_TRIGGER_WAKE
+  // re-test broadcast exercises the SAME notifyOnWake dispatch primitive). The
+  // plugin enumerates inactive linked profiles and drives signal/drainProfileTransport
+  // per profile to acquire pending events into <accountDir(B)>/pending/<event_id>.bin.
+  // Generic emitter; plugin owns per-profile orchestration and notification policy.
+  // Residual production wake triggers (push / call_push / resume / network_online)
+  // are deferred to follow-on closures.
+  const val ON_WAKE = "plugin/onWake"
 }

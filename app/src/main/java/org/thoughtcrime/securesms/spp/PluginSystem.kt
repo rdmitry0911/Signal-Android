@@ -121,9 +121,15 @@ object PluginSystem {
       // on every mount completion (cold-restart-after-switch or first startup)
       // so the plugin's post-mount policy (manual_switch import drain) can
       // run via the existing signal/* primitives.
+      // MP-007 v3: additionally emit plugin/onWake with reason="app_start" on
+      // every plugin connection. This is the single MVP production wake
+      // trigger shipped in MP-007 v3 message-only scope (residuals push /
+      // call_push / resume / network_online deferred to follow-on closures).
+      // Plugin enumerates inactive linked profiles and drives wake-drain.
       onPluginConnected = { pluginId ->
         notifyPreMountProfile(context, pluginId)
         notifyProfileRemountComplete(context, pluginId)
+        notifyOnWake(context, pluginId, "app_start")
       }
     )
     handlers.connectionManager = connectionManager
@@ -224,6 +230,40 @@ object PluginSystem {
         Log.i(TAG, "onProfileRemountComplete sent to $pluginId profile_id=$activeId reason=$reason")
       } catch (e: Exception) {
         Log.w(TAG, "Failed to send onProfileRemountComplete to $pluginId", e)
+      }
+    }
+  }
+
+  /**
+   * MP-007 v3 — generic wake-trigger dispatch. Fires plugin/onWake({reason}) on
+   * the connected plugin so it can run its wake-drain orchestration over
+   * inactive linked profiles (signal/getProfileTransportCredentials +
+   * signal/drainProfileTransport per inactive profile B; donor writes encrypted
+   * envelope bytes to <accountDir(B)>/pending/<event_id>.bin; plugin issues
+   * signal/updateShellState + signal/showNotification for message-typed events).
+   *
+   * Trigger reason at MP-007 v3 scope: only "app_start" (production hook —
+   * called from onPluginConnected above; cold-restart per plugin connection).
+   * Residual production triggers (push / call_push / resume / network_online)
+   * are deferred to follow-on closures; the helper is reusable when those
+   * triggers ship — call notifyOnWake(context, pluginId, "push") etc. from
+   * the respective receiver call sites.
+   *
+   * Visibility: `internal` so the localfixture flavor's
+   * LocalfixtureSeedReceiver.ACTION_TRIGGER_WAKE handler can re-trigger the
+   * SAME dispatch primitive for verifier re-tests (idempotency assertions).
+   * The localfixture sourceSet is in the same Kotlin module as `main`, so
+   * module-internal visibility is accessible from that receiver while
+   * remaining inaccessible to plugins or external callers.
+   */
+  internal fun notifyOnWake(context: Context, pluginId: String, reason: String) {
+    val params = buildJsonObject { put("reason", reason) }
+    CoroutineScope(Dispatchers.IO).launch {
+      try {
+        connectionManager.notifyPlugin(pluginId, PluginMethods.ON_WAKE, params)
+        Log.i(TAG, "onWake sent to $pluginId reason=$reason")
+      } catch (e: Exception) {
+        Log.w(TAG, "Failed to send onWake to $pluginId reason=$reason", e)
       }
     }
   }
