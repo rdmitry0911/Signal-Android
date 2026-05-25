@@ -323,6 +323,18 @@ public class ApplicationContext extends Application implements AppForegroundObse
       SignalStore.misc().setLastForegroundTime(currentTime);
     });
 
+    // MP-007 wake-trigger-routing: additive plugin/onWake broadcast for the
+    // "resume" trigger. AppForegroundObserver.Listener.onForeground only fires
+    // on background→foreground transition (per AppForegroundObserver's
+    // ProcessLifecycleOwner-based dispatch), so no extra edge-detection guard
+    // is needed at this site. Fire-and-forget; the per-plugin notifyOnWake
+    // hops to Dispatchers.IO inside PluginSystem. No new SPP method.
+    try {
+      org.thoughtcrime.securesms.spp.PluginSystem.notifyAllPluginsOnWake(this, "resume");
+    } catch (Throwable t) {
+      Log.w(TAG, "MP-007 wake-trigger-routing: notifyAllPluginsOnWake(resume) failed", t);
+    }
+
     Log.d(TAG, "onStart() took " + (System.currentTimeMillis() - startTime) + " ms");
   }
 

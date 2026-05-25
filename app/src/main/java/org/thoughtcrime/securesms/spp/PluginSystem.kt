@@ -268,6 +268,35 @@ object PluginSystem {
     }
   }
 
+  /**
+   * MP-007 wake-trigger-routing — public broadcast convenience for the donor's
+   * production hook sites (FcmReceiveService, ApplicationContext.onForeground,
+   * NetworkConstraintObserver). Iterates discoveredPlugins and invokes the
+   * existing internal per-plugin notifyOnWake for each connected plugin id.
+   *
+   * `@JvmStatic` so Java hook sites in `app/src/main` can call
+   * `PluginSystem.notifyAllPluginsOnWake(context, reason)` without dealing with
+   * Kotlin object-instance access or internal-visibility name mangling. NOT an
+   * SPP method; donor-internal Kotlin convenience added explicitly by contract
+   * §3 S1 ("if absent or not yet reason-agnostic: planner adds a minimal
+   * generic dispatcher method that accepts a string `reason`") — the per-plugin
+   * `notifyOnWake` IS already reason-agnostic, this just spares the three Java
+   * call sites from duplicating the `discoveredPlugins` iteration.
+   *
+   * The per-plugin `notifyOnWake` above remains `internal` and UNCHANGED.
+   */
+  @JvmStatic
+  fun notifyAllPluginsOnWake(context: Context, reason: String) {
+    val pluginIds = discoveredPlugins.map { it.manifest.plugin.id }
+    if (pluginIds.isEmpty()) {
+      Log.i(TAG, "notifyAllPluginsOnWake: no discovered plugins; reason=$reason no-op")
+      return
+    }
+    for (pluginId in pluginIds) {
+      notifyOnWake(context, pluginId, reason)
+    }
+  }
+
   fun shutdown() {
     if (initialized) {
       connectionManager.disconnectAll()
