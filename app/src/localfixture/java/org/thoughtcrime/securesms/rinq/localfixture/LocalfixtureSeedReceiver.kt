@@ -19,8 +19,14 @@ import org.thoughtcrime.securesms.messages.protocol.BufferedProtocolStore
 import org.thoughtcrime.securesms.spp.AccountContextManager
 import org.thoughtcrime.securesms.spp.PendingEnvelopeStore
 import org.thoughtcrime.securesms.spp.PluginSystem
+import org.json.JSONObject
+import org.whispersystems.signalservice.api.crypto.ContentHint
+import org.whispersystems.signalservice.api.crypto.EnvelopeContent
+import org.whispersystems.signalservice.internal.push.CallMessage
+import org.whispersystems.signalservice.internal.push.Content
 import java.io.File
 import java.security.MessageDigest
+import java.util.Optional
 
 // MP-001 substrate: localfixture-only seed surface used by the
 // scripts/verify-android-localfixture-mp001-profile-list.sh verifier
@@ -67,6 +73,18 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
     // for idempotency re-tests AFTER the cold-start app_start has fired.
     // Annotated as test-only in matrix evidence_ref and closure-notes.
     const val ACTION_TRIGGER_WAKE = "$ACTION_PREFIX.TRIGGER_WAKE"
+    // MP-007 call-offer/ringing classification sibling closure (closure
+    // rinq-mp-007-call-offer-ringing-classification v2). Two new seed actions
+    // that produce companion-metadata-file substrate at
+    // <accountDir(B)>/pending_metadata/. SEED_CALL_OFFER_WITH_TRANSPORT_PRIORITY
+    // writes an encrypted call-offer envelope into the transport queue PLUS a
+    // companion metadata file marking priority=voip; SEED_CALL_STATE_FOLLOWUP
+    // writes a standalone metadata-only file with call_state_followup (no
+    // companion envelope). The donor's handleDrainProfileTransport reads
+    // these alongside envelopes to classify call_offer / call_state typed
+    // events per the call-offer plan §1.4 binding.
+    const val ACTION_SEED_CALL_OFFER_WITH_TRANSPORT_PRIORITY = "$ACTION_PREFIX.SEED_CALL_OFFER_WITH_TRANSPORT_PRIORITY"
+    const val ACTION_SEED_CALL_STATE_FOLLOWUP = "$ACTION_PREFIX.SEED_CALL_STATE_FOLLOWUP"
   }
 
   override fun onReceive(context: Context, intent: Intent) {
@@ -84,6 +102,8 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
       ACTION_SEED_DECRYPTABLE_PENDING_ENVELOPE -> handleSeedDecryptableEnvelope(appContext, intent)
       ACTION_SEED_DECRYPTABLE_TRANSPORT_MESSAGE -> handleSeedTransportMessage(appContext, intent)
       ACTION_TRIGGER_WAKE -> handleTriggerWake(appContext, intent)
+      ACTION_SEED_CALL_OFFER_WITH_TRANSPORT_PRIORITY -> handleSeedCallOfferWithTransportPriority(appContext, intent)
+      ACTION_SEED_CALL_STATE_FOLLOWUP -> handleSeedCallStateFollowup(appContext, intent)
       else -> Log.w(TAG, "LocalfixtureSeed: unknown action ${intent.action}")
     }
   }
@@ -445,5 +465,187 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
       PluginSystem.notifyOnWake(context, pluginId, reason)
       Log.i(TAG, "TriggerWake: invoked notifyOnWake(plugin=$pluginId, reason=$reason)")
     }
+  }
+
+  // MP-007 call-offer/ringing sibling closure (closure
+  // rinq-mp-007-call-offer-ringing-classification v2, plan §3 Slice B.5).
+  // Localfixture-only. Produces an encrypted CallMessage.Offer envelope into
+  // <accountDir(B)>/inbound_transport_queue/<seq>_<digest>.bin AND a companion
+  // metadata file <accountDir(B)>/pending_metadata/<envelope_event_id>.json
+  // with priority=voip + channel=signal_call_channel + call_offer_id (per the
+  // companion-metadata-file substrate binding from the call-offer plan §1.4).
+  // Donor's handleDrainProfileTransport sees both and emits a `call_offer`
+  // typed event in the drain response.
+  //
+  // CallMessage.Offer content is constructed inline (no benchmarkShared edit
+  // per plan §3 Slice B.6 preferred path); existing OtherClient.encrypt is
+  // reused to produce a real Signal-protocol-decryptable envelope.
+  //
+  // Active-mount guard mirrors handleSeedTransportMessage (B MUST be the
+  // active mounted profile so OtherClient's encrypt path can write to B's
+  // session state).
+  private fun handleSeedCallOfferWithTransportPriority(context: Context, intent: Intent) {
+    val aciHash = intent.getStringExtra("aci_hash")
+    if (aciHash.isNullOrEmpty()) {
+      Log.w(TAG, "SeedCallOfferWithTransportPriority: missing aci_hash extra")
+      return
+    }
+    val callOfferId = intent.getStringExtra("call_offer_id")
+    if (callOfferId.isNullOrEmpty()) {
+      Log.w(TAG, "SeedCallOfferWithTransportPriority: missing call_offer_id extra")
+      return
+    }
+    val payload = intent.getStringExtra("payload") ?: "mp007-call-offer-test"
+    val payloadDigest = sha256Hex16Bytes("call_offer:$callOfferId:$payload".toByteArray())
+
+    val active = AccountContextManager.getActiveAccountId(context)
+    if (active != aciHash) {
+      Log.w(TAG, "SeedCallOfferWithTransportPriority: profile_id=$aciHash active_account=$active status=fail error=not_mounted")
+      return
+    }
+
+    val accountDir = AccountContextManager.accountDir(context, aciHash)
+    val queueDir = File(accountDir, "inbound_transport_queue")
+    val metadataDir = File(accountDir, "pending_metadata")
+    queueDir.mkdirs()
+    metadataDir.mkdirs()
+    val marker = File(queueDir, ".seed_call_offer_$payloadDigest.marker")
+    if (marker.exists() && marker.length() > 0) {
+      val existingEventId = marker.readText().trim()
+      Log.i(TAG, "SeedCallOfferWithTransportPriority: profile_id=$aciHash envelope_event_id=$existingEventId bytes=0 call_offer_id=$callOfferId queue_path=${marker.parent} metadata_path=${File(metadataDir, "$existingEventId.json").absolutePath} status=skipped_existing")
+      return
+    }
+
+    try {
+      if (SignalStore.account.aci == null) {
+        Log.i(TAG, "SeedCallOfferWithTransportPriority: profile_id=$aciHash SignalStore not yet registered; running TestUsers.setupSelf()")
+        org.signal.benchmark.setup.TestUsers.setupSelf()
+      }
+      val aciProtocolStore = AppDependencies.protocolStore.aci()
+      val aciPreKeysMeta = SignalStore.account.aciPreKeys
+      val selfAci = SignalStore.account.requireAci()
+      if (SignalDatabase.signedPreKeys.getAll(selfAci).isEmpty()) {
+        PreKeyUtil.generateAndStoreSignedPreKey(aciProtocolStore, aciPreKeysMeta)
+      }
+      if (SignalDatabase.kyberPreKeys.getAllLastResort(selfAci).isEmpty()) {
+        PreKeyUtil.generateAndStoreLastResortKyberPreKey(aciProtocolStore, aciPreKeysMeta)
+      }
+
+      val syntheticAci = ServiceId.parseOrThrow("00000000-0000-4000-8000-000000c0de08")
+      val syntheticE164 = "+15555550996"
+      val syntheticIdKeyPair = IdentityKeyPair.generate()
+      val syntheticProfileKey = ProfileKey(ByteArray(32) { 0x38 })
+      val otherClient = OtherClient(syntheticAci, syntheticE164, syntheticIdKeyPair, syntheticProfileKey)
+
+      val now = System.currentTimeMillis()
+      // Construct call-offer EnvelopeContent inline. CallMessage.Offer wire-
+      // proto fields: id (UInt64), type (Offer.Type enum), opaque (bytes) —
+      // all optional. Set id (derived from callOfferId.hashCode()) + type
+      // (OFFER_AUDIO_CALL = 0) for a minimally-valid offer.
+      val callOfferContent = Content.Builder()
+        .callMessage(
+          CallMessage.Builder()
+            .offer(
+              CallMessage.Offer.Builder()
+                .id(callOfferId.hashCode().toLong())
+                .type(CallMessage.Offer.Type.OFFER_AUDIO_CALL)
+                .build()
+            )
+            .build()
+        )
+        .build()
+      val envelopeContent = EnvelopeContent.encrypted(callOfferContent, ContentHint.IMPLICIT, Optional.empty())
+      val rawEnvelope = otherClient.encrypt(envelopeContent, now, useSealedSender = false)
+      // urgent=true so the v3 message-fallback predicate would also match this
+      // envelope IF the companion metadata file is absent (Branch 5 failure-
+      // recovery sub-case). With the metadata present, the call_offer-
+      // classifier wins per decision order (i) before the v3 message
+      // predicate (iii).
+      val envelope = rawEnvelope.newBuilder()
+        .sourceServiceId(syntheticAci.toString())
+        .sourceServiceIdBinary(syntheticAci.toByteString())
+        .sourceDevice(1)
+        .urgent(true)
+        .build()
+      val envelopeBytes = envelope.encode()
+      val envelopeEventId = sha256Hex16Bytes(envelopeBytes)
+
+      // Write envelope first, then companion metadata (so a partial-crash
+      // before the metadata commits leaves the envelope to fall through to
+      // the v3 message predicate — degraded silent miss per Branch 5 —
+      // rather than a metadata-only orphan that classifies a non-existent
+      // envelope).
+      val seq = System.currentTimeMillis()
+      val queueFile = File(queueDir, "${seq}_${payloadDigest}.bin")
+      queueFile.writeBytes(envelopeBytes)
+
+      val metadataFile = File(metadataDir, "$envelopeEventId.json")
+      val metaJson = JSONObject().apply {
+        put("event_id", envelopeEventId)
+        put("priority", "voip")
+        put("channel", "signal_call_channel")
+        put("call_offer_id", callOfferId)
+        put("source_uuid", syntheticAci.toString())
+        put("server_timestamp", envelope.serverTimestamp ?: now)
+      }
+      metadataFile.writeText(metaJson.toString())
+      marker.writeText(envelopeEventId)
+
+      Log.i(TAG, "SeedCallOfferWithTransportPriority: profile_id=$aciHash envelope_event_id=$envelopeEventId bytes=${envelopeBytes.size} call_offer_id=$callOfferId queue_path=${queueFile.absolutePath} metadata_path=${metadataFile.absolutePath} status=ok")
+    } catch (e: Exception) {
+      Log.w(TAG, "SeedCallOfferWithTransportPriority: profile_id=$aciHash call_offer_id=$callOfferId status=fail sub_step=encrypt_or_store error=${e.javaClass.simpleName}", e)
+    }
+  }
+
+  // MP-007 call-offer/ringing sibling closure: writes a standalone metadata-
+  // only file <accountDir(B)>/pending_metadata/<derived_event_id>.call_state.json
+  // — no companion envelope (per plan §1.4 binding: call_state is a transient
+  // lifecycle signal, not envelope-content-derived). Donor's drain handler
+  // synthesizes a `call_state` typed event from this metadata with content-
+  // addressed event_id = SHA-256(canonical_json)[0:16].
+  private fun handleSeedCallStateFollowup(context: Context, intent: Intent) {
+    val aciHash = intent.getStringExtra("aci_hash")
+    if (aciHash.isNullOrEmpty()) {
+      Log.w(TAG, "SeedCallStateFollowup: missing aci_hash extra")
+      return
+    }
+    val callOfferId = intent.getStringExtra("call_offer_id")
+    if (callOfferId.isNullOrEmpty()) {
+      Log.w(TAG, "SeedCallStateFollowup: missing call_offer_id extra")
+      return
+    }
+    val newState = intent.getStringExtra("new_state")
+    if (newState.isNullOrEmpty()) {
+      Log.w(TAG, "SeedCallStateFollowup: missing new_state extra")
+      return
+    }
+    val accountDir = AccountContextManager.accountDir(context, aciHash)
+    val metadataDir = File(accountDir, "pending_metadata")
+    metadataDir.mkdirs()
+
+    val sourceUuid = intent.getStringExtra("source_uuid") ?: ""
+    val serverTs = intent.getLongExtra("server_timestamp", System.currentTimeMillis())
+
+    // Content-addressed event_id from canonical-JSON of the immutable fields
+    // (must match the donor's exact canonicalization in
+    // handleDrainProfileTransport so a re-seed produces the same event_id and
+    // the donor dedup ledger suppresses duplicate emission).
+    val canonical = "{\"call_offer_id\":\"$callOfferId\",\"new_state\":\"$newState\",\"source_uuid\":\"$sourceUuid\",\"server_timestamp\":$serverTs}"
+    val eventId = sha256Hex16Bytes(canonical.toByteArray(Charsets.UTF_8))
+
+    val metadataFile = File(metadataDir, "$eventId.call_state.json")
+    val metaJson = JSONObject().apply {
+      put("event_id", eventId)
+      put("priority", JSONObject.NULL)
+      put("channel", JSONObject.NULL)
+      put("source_uuid", sourceUuid)
+      put("server_timestamp", serverTs)
+      put("call_state_followup", JSONObject().apply {
+        put("call_offer_id", callOfferId)
+        put("new_state", newState)
+      })
+    }
+    metadataFile.writeText(metaJson.toString())
+    Log.i(TAG, "SeedCallStateFollowup: profile_id=$aciHash call_offer_id=$callOfferId new_state=$newState event_id=$eventId metadata_path=${metadataFile.absolutePath} status=ok")
   }
 }

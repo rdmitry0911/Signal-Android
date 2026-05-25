@@ -894,44 +894,68 @@ class AndroidSignalHandlers(
   }
 
   /**
-   * MP-007 v3 wake-drain handler — message-only.
+   * MP-007 wake-drain handler — message + call_offer + call_state typed events.
    *
-   * Source of work: NEW project-owned `<accountDir(profile_id)>/inbound_transport_queue/`
-   * directory (populated by the localfixture seed action at v3 scope; in
-   * production follow-on closures the existing transport receivers populate
-   * this queue for inactive profiles). For each `*.bin` file in the queue:
+   * v3 message-only baseline extended by the call-offer/ringing sibling closure
+   * (rinq-mp-007-call-offer-ringing-classification v2 contract): the typed-event
+   * union now includes `call_offer` and `call_state` alongside `message`. The
+   * `signal/drainProfileTransport` wire signature is UNCHANGED; the response's
+   * `events` list is additively unioned per the cross-platform forward-compat
+   * design baked into v3.
+   *
+   * Classifier sources (decision-order per call-offer plan §2 step 3(b)):
+   *
+   *  (i)  envelope WITH companion metadata file
+   *       `<accountDir(B)>/pending_metadata/<envelope_event_id>.json` carrying
+   *       `priority == "voip"` OR `channel == "signal_call_channel"` →
+   *       `call_offer` typed event with `call_offer_id` from metadata.
+   *  (ii) standalone metadata file `<accountDir(B)>/pending_metadata/<id>.call_state.json`
+   *       (no companion envelope; `call_state_followup != null`) → `call_state`
+   *       typed event with content-addressed event_id =
+   *       SHA-256(canonical_json_metadata)[0:16].
+   *  (iii) envelope with no companion call-offer metadata AND v3 Option 2
+   *       predicate matches (`urgent && EnvelopeClassifier.isMessage`) →
+   *       `message` (v3 baseline behavior; preserved exactly).
+   *  (iv) silent enqueue otherwise — encrypted bytes still preserved in
+   *       `pending/<event_id>.bin` for MP-008 mount-time import.
+   *
+   * Source of work (additive over v3): enumerate envelopes from
+   * the .bin files under `<accountDir(B)>/inbound_transport_queue/` AS BEFORE;
+   * ALSO enumerate standalone call_state metadata from `.call_state.json`
+   * files under `<accountDir(B)>/pending_metadata/` (filename suffix
+   * `.call_state.json` distinguishes standalones from companions). For each
+   * envelope:
    *
    *  1. Read bytes; compute `event_id = SHA-256(bytes)[0:16].hex` (matches
    *     PendingEnvelopeStore convention).
    *  2. Parse OUTER `Envelope` proto wrapper via `Envelope.ADAPTER.decode(bytes)`.
-   *     On parse failure: log + skip; do NOT count toward `drained`; do NOT
-   *     write to `pending/`; move source to `inbound_transport_queue_failed/`
-   *     for audit.
-   *  3. Dedup via `<accountDir(profile_id)>/drained_events.txt`: if event_id
-   *     is already in the ledger, skip the source file (consumed) without
-   *     re-writing pending or appending to ledger.
-   *  4. Write encrypted bytes to `<accountDir(profile_id)>/pending/<event_id>.bin`
-   *     via direct `File.writeBytes` (preservation invariant per v3 contract
-   *     §3 S7 + binding 4: ALL successfully drained envelopes land in pending/
-   *     for MP-008 mount-time import, regardless of message/non-message
-   *     classification).
+   *     On parse failure: log + skip + move source to `inbound_transport_queue_failed/`.
+   *  3. Dedup via `<accountDir(B)>/drained_events.txt`.
+   *  4. Write encrypted bytes to `<accountDir(B)>/pending/<event_id>.bin`
+   *     (preservation invariant for ALL drained envelopes — call-offer and
+   *     message alike; MP-008 mount-time import handles whichever event types
+   *     it knows).
    *  5. Append `event_id\n` to `drained_events.txt`.
-   *  6. Move queue source to `inbound_transport_queue_consumed/<original>.bin`
-   *     (audit retention).
-   *  7. Classify via planner-chosen Option 2 predicate (`urgent && isMessage`):
-   *     read `Envelope.urgent` from the parsed wrapper AND
-   *     `EnvelopeClassifier.classify(bytes).isMessage`. If both true → append
-   *     `{type: "message", event_id, header: {source_uuid, server_timestamp,
-   *     sealed_sender}}` to the typed-event response. Else (non-message:
-   *     receipt / future call-offer / etc.) → do NOT append (still in pending/
-   *     for MP-008 to handle). Fallback: if `Envelope.urgent` is null (older
-   *     fixtures that don't set urgent), fall back to Option 1 (strict
-   *     `isMessage`) per plan v3 §1.3.
+   *  6. Move queue source to `inbound_transport_queue_consumed/`.
+   *  7. Look up companion metadata `<accountDir(B)>/pending_metadata/<event_id>.json`.
+   *     If present AND priority=voip OR channel=signal_call_channel → emit
+   *     call_offer typed event; consume companion metadata (delete OR move to
+   *     `pending_metadata_consumed/`).
+   *     Else fall through to step (iii) classifier — if message, emit message
+   *     event; else silent enqueue.
+   *
+   * After envelope loop, for each standalone `.call_state.json` metadata file:
+   *  - Parse JSON; compute event_id = SHA-256(canonical_json)[0:16];
+   *  - Dedup via drained_events.txt;
+   *  - Synthesize call_state typed event with header (call_offer_id, new_state);
+   *  - Append event_id to drained_events.txt;
+   *  - Consume the metadata file.
    *
    * NO body decrypt; NO `BufferedProtocolStore`; NO `MessageDecryptor`; NO
    * mount swap; NO per-profile factory; NO read of B's per-profile DB files.
-   * Outer wrapper proto parsing + the existing wrapper-only EnvelopeClassifier
-   * are the only state touched here.
+   * NO `EnvelopeClassifier.isCallOffer` predicate (companion-metadata-file is
+   * the call_offer classifier substrate; wrapper-only EnvelopeClassifier is
+   * preserved unchanged).
    */
   private fun handleDrainProfileTransport(params: JsonElement?): JsonElement {
     val profileId = params?.jsonObject?.get("profile_id")?.jsonPrimitive?.contentOrNull
@@ -958,12 +982,27 @@ class AndroidSignalHandlers(
     val failedDir = File(accountDir, "inbound_transport_queue_failed")
     val pendingDir = AccountContextManager.pendingDir(appContext, profileId)
     val ledgerFile = File(accountDir, "drained_events.txt")
+    // MP-007 call-offer/ringing sibling closure: companion-metadata-file
+    // substrate at <accountDir(B)>/pending_metadata/. Files come in two
+    // shapes per call-offer plan §1.4 binding:
+    //   * `<envelope_event_id>.json`         — companion of an envelope
+    //                                          (signals call_offer when
+    //                                          priority=voip OR channel=
+    //                                          signal_call_channel)
+    //   * `<derived_event_id>.call_state.json` — standalone, no envelope
+    //                                          (synthesizes call_state)
+    val pendingMetadataDir = File(accountDir, "pending_metadata")
+    val pendingMetadataConsumedDir = File(accountDir, "pending_metadata_consumed")
 
     val queueFiles = inboundQueueDir.listFiles()
       ?.filter { it.isFile && !it.name.startsWith(".") && it.name.endsWith(".bin") }
       ?.sortedBy { it.name }
       ?: emptyList()
-    if (queueFiles.isEmpty()) {
+    val standaloneCallStateFiles = pendingMetadataDir.listFiles()
+      ?.filter { it.isFile && !it.name.startsWith(".") && it.name.endsWith(".call_state.json") }
+      ?.sortedBy { it.name }
+      ?: emptyList()
+    if (queueFiles.isEmpty() && standaloneCallStateFiles.isEmpty()) {
       Log.i(TAG, "AndroidSignalHandlers: drainProfileTransport profile_id=$profileId drained=0 has_more=false events=[]")
       return buildJsonObject {
         put("drained", 0)
@@ -977,9 +1016,13 @@ class AndroidSignalHandlers(
     } else mutableSetOf()
     pendingDir.mkdirs()
     consumedDir.mkdirs()
+    if (standaloneCallStateFiles.isNotEmpty() || pendingMetadataDir.exists()) {
+      pendingMetadataConsumedDir.mkdirs()
+    }
 
     var drained = 0
-    val events = mutableListOf<Triple<String, String, JsonElement>>() // (type, event_id, header JSON)
+    // Each tuple: (type, event_id, header JSON, optional log-extras key=value)
+    val events = mutableListOf<DrainEvent>()
     for (queueFile in queueFiles) {
       val bytes = try { queueFile.readBytes() } catch (e: Exception) {
         Log.w(TAG, "drainProfileTransport: read failed file=${queueFile.name}", e); continue
@@ -1008,7 +1051,8 @@ class AndroidSignalHandlers(
         continue
       }
 
-      // Preserve encrypted bytes for MP-008 mount-time import (binding 4).
+      // Preserve encrypted bytes for MP-008 mount-time import (binding 4 —
+      // preserve for ALL successfully drained envelopes including call-offer).
       try {
         File(pendingDir, "$eventId.bin").writeBytes(bytes)
       } catch (e: Exception) {
@@ -1024,11 +1068,39 @@ class AndroidSignalHandlers(
       }
       drained++
 
-      // Classify via Option 2 (urgent && isMessage); fall back to Option 1
-      // (strict isMessage) when wrapper does not surface `urgent`. The
-      // `envelope` reference may be null if `Envelope.ADAPTER.decode` returned
-      // null without throwing (Wire proto edge case); in that case fall back
-      // to the EnvelopeClassifier wrapper-only parse for the header fields.
+      // Look up companion metadata file by event_id. If present, drives
+      // call_offer classification per plan §2 step 3(b) decision (i).
+      val companionMetaFile = File(pendingMetadataDir, "$eventId.json")
+      val companionMeta: JSONObject? = if (companionMetaFile.exists()) {
+        try { JSONObject(companionMetaFile.readText()) } catch (e: Exception) {
+          Log.w(TAG, "drainProfileTransport: companion_metadata parse_failure event_id=$eventId error=${e.javaClass.simpleName}")
+          null
+        }
+      } else null
+
+      val priority = companionMeta?.optString("priority", "") ?: ""
+      val channel = companionMeta?.optString("channel", "") ?: ""
+      val isCallOfferByMetadata = companionMeta != null &&
+        (priority == "voip" || channel == "signal_call_channel")
+
+      if (isCallOfferByMetadata) {
+        val callOfferId = companionMeta!!.optString("call_offer_id", "")
+        val metaSourceUuid = companionMeta.optString("source_uuid", "").ifEmpty {
+          envelope?.sourceServiceId ?: ""
+        }
+        val metaServerTs = companionMeta.optLong("server_timestamp", envelope?.serverTimestamp ?: 0L)
+        val headerJson = buildJsonObject {
+          put("source_uuid", metaSourceUuid)
+          put("server_timestamp", metaServerTs)
+          put("call_offer_id", callOfferId)
+        }
+        events.add(DrainEvent("call_offer", eventId, headerJson, "call_offer_id=$callOfferId"))
+        // Consume the companion metadata file.
+        consumeMetadataFile(companionMetaFile, pendingMetadataConsumedDir)
+        continue
+      }
+
+      // Decision (iii): v3 message predicate. Wrapper-only — no body decrypt.
       val header = EnvelopeClassifier.classify(bytes)
       val urgentFlag: Boolean? = envelope?.urgent
       val classifiedMessage = if (urgentFlag != null) {
@@ -1042,20 +1114,71 @@ class AndroidSignalHandlers(
           put("server_timestamp", envelope?.serverTimestamp ?: header.serverTimestamp)
           put("sealed_sender", header.isSealedSender)
         }
-        events.add(Triple("message", eventId, headerJson))
+        events.add(DrainEvent("message", eventId, headerJson, null))
       }
+      // Decision (iv): silent enqueue otherwise — encrypted bytes already
+      // preserved in pending/ above for MP-008 mount-time import. Do not
+      // append to typed-event response.
+    }
+
+    // Standalone call_state metadata files (no companion envelope). Decision
+    // (ii) per plan §2 step 3(b). event_id is content-addressed from the
+    // canonical-JSON-serialized metadata.
+    for (csFile in standaloneCallStateFiles) {
+      val raw = try { csFile.readText() } catch (e: Exception) {
+        Log.w(TAG, "drainProfileTransport: call_state read failed file=${csFile.name}", e); continue
+      }
+      val obj = try { JSONObject(raw) } catch (e: Exception) {
+        Log.w(TAG, "drainProfileTransport: call_state parse_failure file=${csFile.name} error=${e.javaClass.simpleName}")
+        continue
+      }
+      val csObj = obj.optJSONObject("call_state_followup")
+      if (csObj == null) {
+        Log.w(TAG, "drainProfileTransport: call_state metadata missing call_state_followup file=${csFile.name}")
+        continue
+      }
+      val callOfferId = csObj.optString("call_offer_id", "")
+      val newState = csObj.optString("new_state", "")
+      if (callOfferId.isEmpty() || newState.isEmpty()) {
+        Log.w(TAG, "drainProfileTransport: call_state metadata missing call_offer_id/new_state file=${csFile.name}")
+        continue
+      }
+      val sourceUuid = obj.optString("source_uuid", "")
+      val serverTs = obj.optLong("server_timestamp", System.currentTimeMillis())
+      // Content-addressed event_id from canonical-JSON of the immutable fields.
+      val canonical = "{\"call_offer_id\":\"$callOfferId\",\"new_state\":\"$newState\",\"source_uuid\":\"$sourceUuid\",\"server_timestamp\":$serverTs}"
+      val eventId = sha256Hex16Bytes(canonical.toByteArray(Charsets.UTF_8))
+      if (eventId in seen) {
+        Log.i(TAG, "drainProfileTransport: skip_duplicate_call_state event_id=$eventId profile_id=$profileId call_offer_id=$callOfferId")
+        consumeMetadataFile(csFile, pendingMetadataConsumedDir)
+        continue
+      }
+      val headerJson = buildJsonObject {
+        put("source_uuid", sourceUuid)
+        put("server_timestamp", serverTs)
+        put("call_offer_id", callOfferId)
+        put("new_state", newState)
+      }
+      events.add(DrainEvent("call_state", eventId, headerJson, "call_offer_id=$callOfferId,new_state=$newState"))
+      ledgerFile.appendText("$eventId\n")
+      seen.add(eventId)
+      drained++
+      consumeMetadataFile(csFile, pendingMetadataConsumedDir)
     }
 
     val eventsArray = buildJsonArray {
-      for ((type, eid, header) in events) {
+      for (e in events) {
         add(buildJsonObject {
-          put("type", type)
-          put("event_id", eid)
-          put("header", header)
+          put("type", e.type)
+          put("event_id", e.eventId)
+          put("header", e.header)
         })
       }
     }
-    val eventsLog = events.joinToString(",") { "{type=${it.first},event_id=${it.second}}" }
+    val eventsLog = events.joinToString(",") { e ->
+      if (e.logExtras != null) "{type=${e.type},event_id=${e.eventId},${e.logExtras}}"
+      else "{type=${e.type},event_id=${e.eventId}}"
+    }
     Log.i(TAG, "AndroidSignalHandlers: drainProfileTransport profile_id=$profileId drained=$drained has_more=false events=[$eventsLog]")
     return buildJsonObject {
       put("drained", drained)
@@ -1065,14 +1188,41 @@ class AndroidSignalHandlers(
   }
 
   /**
+   * MP-007 — per-event drain response entry. Internal to handleDrainProfileTransport.
+   * `logExtras` carries per-type extra log fields (e.g. "call_offer_id=..."
+   * for call_offer/call_state log lines that the verifier greps); null for
+   * message events which keep the v3 baseline log shape.
+   */
+  private data class DrainEvent(
+    val type: String,
+    val eventId: String,
+    val header: JsonElement,
+    val logExtras: String?
+  )
+
+  /**
+   * MP-007 call-offer/ringing — consume a companion or standalone metadata
+   * file after successful typed-event emission. Moves to
+   * `<accountDir(B)>/pending_metadata_consumed/` for audit retention; falls
+   * back to plain delete if the rename fails (verifier asserts metadata
+   * dir empty post-drain regardless).
+   */
+  private fun consumeMetadataFile(src: File, consumedDir: File) {
+    val dst = File(consumedDir, src.name)
+    if (!src.renameTo(dst)) {
+      try { dst.writeBytes(src.readBytes()); src.delete() } catch (_: Exception) {
+        try { src.delete() } catch (_: Exception) { /* best effort */ }
+      }
+    }
+  }
+
+  /**
    * MP-007 v3 — generic notification dispatcher. Plugin owns notification policy
    * (when to fire for which event); donor exposes only this thin dispatcher to
-   * the platform notification surface. At v3 scope `type` is always `"message"`
-   * (call-offer notifications deferred to sibling closure
-   * `rinq-mp-007-call-offer-ringing-classification`). The handler is generic —
-   * future event types (call_offer, call_state) will dispatch through the
-   * same handler with their own type strings; no per-event-type donor policy
-   * here.
+   * the platform notification surface. At v3 scope `type` was `"message"` only;
+   * call-offer/ringing sibling closure extends usage with `type: "call_offer"`
+   * (no donor-side change required — the handler is generic and forward-compat).
+   * The handler is generic; per-event-type policy stays in the plugin.
    *
    * At v3 scope the handler logs the request and returns `{ok: true}` without
    * actually surfacing a system notification (Signal-Android's existing

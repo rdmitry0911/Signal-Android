@@ -56,6 +56,20 @@
                      the production app_start hook uses. -->
                 <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_DECRYPTABLE_TRANSPORT_MESSAGE" />
                 <action android:name="org.thoughtcrime.securesms.rinq.localfixture.TRIGGER_WAKE" />
+                <!-- MP-007 call-offer/ringing classification sibling closure
+                     (closure rinq-mp-007-call-offer-ringing-classification v2):
+                     SEED_CALL_OFFER_WITH_TRANSPORT_PRIORITY writes an
+                     encrypted CallMessage.Offer envelope to
+                     inbound_transport_queue/ + companion metadata to
+                     pending_metadata/<envelope_event_id>.json (priority=voip);
+                     SEED_CALL_STATE_FOLLOWUP writes a standalone metadata-
+                     only file to
+                     pending_metadata/<derived_event_id>.call_state.json
+                     (no companion envelope). Donor's drain handler reads
+                     these alongside envelopes to classify call_offer /
+                     call_state typed events. -->
+                <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_CALL_OFFER_WITH_TRANSPORT_PRIORITY" />
+                <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_CALL_STATE_FOLLOWUP" />
             </intent-filter>
         </receiver>
 
