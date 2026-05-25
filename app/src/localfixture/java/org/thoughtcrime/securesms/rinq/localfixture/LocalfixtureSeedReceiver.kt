@@ -16,6 +16,11 @@ import org.thoughtcrime.securesms.dependencies.AppDependencies
 import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.messages.MessageDecryptor
 import org.thoughtcrime.securesms.messages.protocol.BufferedProtocolStore
+import org.signal.spp.host.DeniedCapability
+import org.signal.spp.host.GrantPolicy
+import org.signal.spp.host.GrantPolicyResult
+import org.signal.spp.host.ManifestMutationCacheForTest
+import org.signal.spp.protocol.PluginManifest
 import org.thoughtcrime.securesms.spp.AccountContextManager
 import org.thoughtcrime.securesms.spp.InactiveAccountDrainer
 import org.thoughtcrime.securesms.spp.PendingEnvelopeStore
@@ -118,6 +123,28 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
     // so the next cold-start runs with an empty default_profile, triggering
     // the plugin's preMountProfile repair path. No-op if file already absent.
     const val ACTION_CLEAR_ACTIVE_ACCOUNT = "$ACTION_PREFIX.CLEAR_ACTIVE_ACCOUNT"
+    // SPP grant-model extension (closure
+    // rinq-spp-grant-model-extension-required-vs-optional-and-handshake-rejection
+    // v4 §1.5.7): three localfixture-only seed actions drive the L3 verifier's
+    // four cases:
+    //   - MUTATE_PARSED_MANIFEST_FOR_TEST  writes per-plugin per-capability
+    //     `required: Boolean` overrides into the spp-host
+    //     ManifestMutationCacheForTest singleton. Apply takes effect on the
+    //     NEXT handshake (next connectPlugin); caller MUST follow with
+    //     RESTART_PLUGIN_FOR_TEST.
+    //   - SET_GRANT_POLICY_FOR_TEST       installs a manifest-classification-
+    //     respecting deny-list TestGrantPolicy on PluginSystem.grantPolicyForTest.
+    //     Pre-empties the field on empty CSV (restores DefaultGrantPolicy).
+    //     Apply takes effect on the next connectionManager rebuild; caller
+    //     MUST follow with RESTART_PLUGIN_FOR_TEST (which rebuilds the
+    //     connection manager via reinstallConnectionManagerForTest then
+    //     restarts the plugin so the snapshot picks up the new policy).
+    //   - RESTART_PLUGIN_FOR_TEST         disconnect + re-register + re-connect
+    //     a single plugin so the next handshake observes the configured
+    //     fixture state.
+    const val ACTION_MUTATE_PARSED_MANIFEST_FOR_TEST = "$ACTION_PREFIX.MUTATE_PARSED_MANIFEST_FOR_TEST"
+    const val ACTION_SET_GRANT_POLICY_FOR_TEST = "$ACTION_PREFIX.SET_GRANT_POLICY_FOR_TEST"
+    const val ACTION_RESTART_PLUGIN_FOR_TEST = "$ACTION_PREFIX.RESTART_PLUGIN_FOR_TEST"
   }
 
   override fun onReceive(context: Context, intent: Intent) {
@@ -140,7 +167,109 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
       ACTION_TRIGGER_FCM_RECEIVE_PRODUCTION_SHAPED -> handleTriggerFcmReceiveProductionShaped(appContext, intent)
       ACTION_TRIGGER_UI_ACTION -> handleTriggerUIAction(appContext, intent)
       ACTION_CLEAR_ACTIVE_ACCOUNT -> handleClearActiveAccount(appContext, intent)
+      ACTION_MUTATE_PARSED_MANIFEST_FOR_TEST -> handleMutateParsedManifestForTest(appContext, intent)
+      ACTION_SET_GRANT_POLICY_FOR_TEST -> handleSetGrantPolicyForTest(appContext, intent)
+      ACTION_RESTART_PLUGIN_FOR_TEST -> handleRestartPluginForTest(appContext, intent)
       else -> Log.w(TAG, "LocalfixtureSeed: unknown action ${intent.action}")
+    }
+  }
+
+  // SPP grant-model extension (closure
+  // rinq-spp-grant-model-extension-required-vs-optional-and-handshake-rejection
+  // v4 §1.5.7 Action A): write per-plugin per-capability `required: Boolean`
+  // overrides into the spp-host ManifestMutationCacheForTest singleton.
+  // Extras:
+  //   plugin_id            (required) — plugin id (e.g. org.rinq.multi-profile).
+  //   set_optional_csv     comma-separated capability names to mark required=false.
+  //   set_required_csv     comma-separated capability names to mark required=true.
+  // Both CSVs empty / absent → clear any prior overrides for this plugin_id.
+  private fun handleMutateParsedManifestForTest(context: Context, intent: Intent) {
+    val pluginId = intent.getStringExtra("plugin_id")?.takeIf { it.isNotEmpty() } ?: run {
+      Log.w(TAG, "LocalfixtureSeed: MUTATE_PARSED_MANIFEST_FOR_TEST missing plugin_id"); return
+    }
+    val setOptional = parseCsv(intent.getStringExtra("set_optional_csv"))
+    val setRequired = parseCsv(intent.getStringExtra("set_required_csv"))
+    val overrides = mutableMapOf<String, Boolean>()
+    setOptional.forEach { overrides[it] = false }
+    setRequired.forEach { overrides[it] = true }
+    ManifestMutationCacheForTest.setOverrides(pluginId, overrides)
+    Log.i(TAG, "LocalfixtureSeed: MUTATE_PARSED_MANIFEST_FOR_TEST pluginId=$pluginId set_optional=${setOptional.size} set_required=${setRequired.size} cleared=${overrides.isEmpty()}")
+  }
+
+  // SPP grant-model extension v4 §1.5.7 Action B: install / clear a deny-list-
+  // driven manifest-classification-respecting TestGrantPolicy on
+  // PluginSystem.grantPolicyForTest. The policy is reinstalled on the
+  // connectionManager (which holds a snapshot of grantPolicyForTest at
+  // construction) via reinstallConnectionManagerForTest so the next
+  // connectPlugin sees the new policy.
+  // Extras:
+  //   deny_capabilities_csv  comma-separated "cap:reason" entries.
+  //                          Empty → clear override (restore DefaultGrantPolicy).
+  private fun handleSetGrantPolicyForTest(context: Context, intent: Intent) {
+    val deny = parseCapReasonCsv(intent.getStringExtra("deny_capabilities_csv"))
+    if (deny.isEmpty()) {
+      PluginSystem.grantPolicyForTest = null
+      PluginSystem.reinstallConnectionManagerForTest(context)
+      Log.i(TAG, "LocalfixtureSeed: SET_GRANT_POLICY_FOR_TEST cleared override (restored DefaultGrantPolicy)")
+      return
+    }
+    val denyReasons = deny.associate { it.capability to it.denialReason }
+    PluginSystem.grantPolicyForTest = TestGrantPolicy(denyReasons)
+    PluginSystem.reinstallConnectionManagerForTest(context)
+    Log.i(TAG, "LocalfixtureSeed: SET_GRANT_POLICY_FOR_TEST applied deny.size=${deny.size}")
+  }
+
+  // SPP grant-model extension v4 §1.5.7 Action C: disconnect + re-register +
+  // re-connect a single plugin so the next handshake observes the configured
+  // ManifestMutationCacheForTest + grantPolicyForTest fixture state.
+  // Extras:
+  //   plugin_id  (required)
+  private fun handleRestartPluginForTest(context: Context, intent: Intent) {
+    val pluginId = intent.getStringExtra("plugin_id")?.takeIf { it.isNotEmpty() } ?: run {
+      Log.w(TAG, "LocalfixtureSeed: RESTART_PLUGIN_FOR_TEST missing plugin_id"); return
+    }
+    val ok = PluginSystem.restartPluginForTest(context, pluginId)
+    Log.i(TAG, "LocalfixtureSeed: RESTART_PLUGIN_FOR_TEST pluginId=$pluginId ok=$ok")
+  }
+
+  // Parse "cap1,cap2" → set of strings (whitespace trimmed; blanks dropped).
+  private fun parseCsv(csv: String?): Set<String> =
+    csv?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet() ?: emptySet()
+
+  // Parse "cap1:reason1,cap2:reason2" → list of DeniedCapability.
+  // Entries missing the ':' separator or with empty capability are dropped.
+  private fun parseCapReasonCsv(csv: String?): List<DeniedCapability> =
+    csv?.split(",")?.mapNotNull { entry ->
+      val parts = entry.trim().split(":", limit = 2)
+      if (parts.size != 2 || parts[0].isEmpty()) null
+      else DeniedCapability(parts[0], parts[1])
+    } ?: emptyList()
+
+  // SPP grant-model extension v4 §1.5.7 — manifest-classification-respecting
+  // TestGrantPolicy. Reads each capability's bucket from
+  // manifest.requests[cap].required (NOT from constructor input); applies the
+  // deny-list to decide grant vs deny. NEVER reclassifies a manifest-required
+  // capability as optional (and vice versa) — that is the v4 BINDING that
+  // separates this from v3's rejected constructor-pre-classified pattern.
+  internal class TestGrantPolicy(
+    private val denyReasons: Map<String, String>
+  ) : GrantPolicy {
+    override fun evaluate(pluginId: String, manifest: PluginManifest): GrantPolicyResult {
+      val grantedRequired = mutableSetOf<String>()
+      val grantedOptional = mutableSetOf<String>()
+      val deniedRequired = mutableListOf<DeniedCapability>()
+      val deniedOptional = mutableListOf<DeniedCapability>()
+      for ((cap, rc) in manifest.requests) {
+        val isRequired = rc.required  // manifest-driven classification ONLY
+        val denyReason = denyReasons[cap]
+        when {
+          denyReason != null && isRequired -> deniedRequired.add(DeniedCapability(cap, denyReason))
+          denyReason != null && !isRequired -> deniedOptional.add(DeniedCapability(cap, denyReason))
+          denyReason == null && isRequired -> grantedRequired.add(cap)
+          else -> grantedOptional.add(cap)
+        }
+      }
+      return GrantPolicyResult(grantedRequired, grantedOptional, deniedRequired, deniedOptional)
     }
   }
 

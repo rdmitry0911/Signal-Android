@@ -105,6 +105,16 @@
                      default_profile, triggering the plugin's preMountProfile
                      repair logic. -->
                 <action android:name="org.thoughtcrime.securesms.rinq.localfixture.CLEAR_ACTIVE_ACCOUNT" />
+                <!-- SPP grant-model extension (closure
+                     rinq-spp-grant-model-extension-required-vs-optional-and-handshake-rejection
+                     v4 §1.5.7): three localfixture-only seed actions for the
+                     L3 verifier's four cases (all_grants / missing_required /
+                     missing_optional / ungranted_runtime_call). Production
+                     builds inherit ONLY main/AndroidManifest.xml and never
+                     see these actions. -->
+                <action android:name="org.thoughtcrime.securesms.rinq.localfixture.MUTATE_PARSED_MANIFEST_FOR_TEST" />
+                <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SET_GRANT_POLICY_FOR_TEST" />
+                <action android:name="org.thoughtcrime.securesms.rinq.localfixture.RESTART_PLUGIN_FOR_TEST" />
             </intent-filter>
         </receiver>
 

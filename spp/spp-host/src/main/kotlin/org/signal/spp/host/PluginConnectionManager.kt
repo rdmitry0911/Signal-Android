@@ -52,7 +52,25 @@ class PluginConnectionManager(
   // is attached (so the plugin can already make signal/* calls back). The donor
   // app uses this to drive accepted host->plugin startup hooks such as
   // plugin/preMountProfile; spp-host stays generic and product-policy-free.
-  private val onPluginConnected: ((pluginId: String) -> Unit)? = null
+  private val onPluginConnected: ((pluginId: String) -> Unit)? = null,
+  // SPP grant-model extension (closure
+  // rinq-spp-grant-model-extension-required-vs-optional-and-handshake-rejection
+  // v4 §1.5.5):
+  //   - `grantPolicy` classifies each manifest-declared `requests[cap]` entry
+  //     into one of four buckets at handshake time (granted_required /
+  //     granted_optional / denied_required / denied_optional). Production
+  //     wiring uses DefaultGrantPolicy; localfixture substitutes a
+  //     manifest-classification-respecting TestGrantPolicy via PluginSystem's
+  //     grantPolicyForTest field.
+  //   - `onGrantPolicyEvaluated` is the callback the donor wires to
+  //     `PluginRegistry.setGrantResult` so downstream lookupApprovedMethods +
+  //     notifyOnWake see the same 4-set classification.
+  //
+  // Defaults preserve production behaviour for existing callers that don't
+  // (yet) wire grant-policy parameters: DefaultGrantPolicy grants everything,
+  // and the no-op callback drops the result on the floor.
+  private val grantPolicy: GrantPolicy = DefaultGrantPolicy,
+  private val onGrantPolicyEvaluated: (pluginId: String, result: GrantPolicyResult) -> Unit = { _, _ -> }
 ) {
 
   companion object {
@@ -78,6 +96,30 @@ class PluginConnectionManager(
     if (connections.containsKey(pluginId)) {
       Log.w(TAG, "Already connected to $pluginId")
       return true
+    }
+
+    // SPP grant-model extension (closure
+    // rinq-spp-grant-model-extension-required-vs-optional-and-handshake-rejection
+    // v4 §1.5.5): evaluate the grant policy against discovered.manifest BEFORE
+    // bind. The caller (PluginSystem.init) guarantees discovered.manifest has
+    // already had ManifestMutationCacheForTest.apply applied so localfixture
+    // mutations are visible here. Persist the 4-bucket result via the callback
+    // (production: PluginRegistry.setGrantResult). Reject the handshake if
+    // ANY required capability was denied — the plugin never receives a host
+    // binder and downstream onPluginConnected callbacks never fire. Optional
+    // denials are recorded but do NOT block the handshake; the plugin's own
+    // per-feature entry-guard short-circuits the degraded surface.
+    val grantResult = grantPolicy.evaluate(pluginId, discovered.manifest)
+    try {
+      onGrantPolicyEvaluated(pluginId, grantResult)
+    } catch (e: Exception) {
+      Log.w(TAG, "onGrantPolicyEvaluated callback failed for $pluginId", e)
+    }
+    if (grantResult.deniedRequired.isNotEmpty()) {
+      val deniedNames = grantResult.deniedRequired.joinToString(",") { it.capability }
+      val deniedReasons = grantResult.deniedRequired.joinToString(",") { "${it.capability}:${it.denialReason}" }
+      Log.w(TAG, "HANDSHAKE_REJECTED_REQUIRED_CAPABILITIES_DENIED pluginId=$pluginId denied=$deniedNames reasons=$deniedReasons")
+      return false
     }
 
     val intent = Intent(PluginDiscovery.ACTION_CONNECT).apply {

@@ -1,12 +1,20 @@
 package org.thoughtcrime.securesms.spp
 
 import android.content.Context
+import androidx.annotation.VisibleForTesting
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.signal.core.util.logging.Log
+import org.signal.spp.host.DefaultGrantPolicy
+import org.signal.spp.host.GrantPolicy
+import org.signal.spp.host.ManifestMutationCacheForTest
 import org.signal.spp.host.PluginConnectionManager
 import org.signal.spp.host.PluginDiscovery
 import org.signal.spp.host.PluginHostBinder
@@ -34,6 +42,16 @@ object PluginSystem {
   private var initialized = false
 
   val discoveredPlugins = mutableListOf<PluginDiscovery.DiscoveredPlugin>()
+
+  // SPP grant-model extension (closure
+  // rinq-spp-grant-model-extension-required-vs-optional-and-handshake-rejection
+  // v4 §1.5.10(a)): localfixture-only seed action ACTION_SET_GRANT_POLICY_FOR_TEST
+  // sets this field to a manifest-classification-respecting TestGrantPolicy
+  // (deny-list-driven) so the verifier can exercise denied_required +
+  // denied_optional buckets deterministically. Production: null →
+  // DefaultGrantPolicy used at PluginConnectionManager construction.
+  @VisibleForTesting
+  internal var grantPolicyForTest: GrantPolicy? = null
 
   private var earlyDiscovered = false
 
@@ -104,33 +122,45 @@ object PluginSystem {
         PluginHostBinder(
           handlers = handlers,
           pluginId = pluginId,
-          lookupApprovedMethods = {
-            registry.get(pluginId)
-              ?.manifest
-              ?.requests
-              ?.keys
-              ?.toSet()
-              ?: emptySet()
+          lookupApprovedMethods = lookupApprovedMethodsFor(pluginId),
+          // SPP grant-model extension v4 §1.5.11: per-capability denial-reason
+          // lookup wired to PluginRegistry.getGrantResult so any denied
+          // optional capability produces a -32001 error with the deterministic
+          // `data` payload (method + required_capability + reason).
+          lookupDenialReason = { capability ->
+            registry.getGrantResult(pluginId)?.deniedOptional
+              ?.firstOrNull { it.capability == capability }?.denialReason
           }
         )
       },
-      // MP-006/MP-008: when a plugin connects at startup, invoke the accepted
-      // plugin/preMountProfile hook for the mounted default_profile so the
-      // plugin can run its mounted-startup policy (idempotent pending import).
-      // MP-004 v4: also emit the generic plugin/onProfileRemountComplete hook
-      // on every mount completion (cold-restart-after-switch or first startup)
-      // so the plugin's post-mount policy (manual_switch import drain) can
-      // run via the existing signal/* primitives.
-      // MP-007 v3: additionally emit plugin/onWake with reason="app_start" on
-      // every plugin connection. This is the single MVP production wake
-      // trigger shipped in MP-007 v3 message-only scope (residuals push /
-      // call_push / resume / network_online deferred to follow-on closures).
-      // Plugin enumerates inactive linked profiles and drives wake-drain.
+      // SPP grant-model extension (closure
+      // rinq-spp-grant-model-extension-required-vs-optional-and-handshake-rejection
+      // v4 §1.5.6a REORDER): notifyOnWake FIRST so `effective_grants` reaches
+      // the plugin BEFORE preMount/remount startup callbacks. The plugin's
+      // handleOnWake (per §1.5.9) parses effective_grants and stores them on
+      // its in-memory capability gate so subsequent feature paths (e.g.
+      // donorShowNotification entry-guard) can short-circuit when the
+      // required capability is denied_optional.
+      //
+      // MP-006/MP-008: plugin/preMountProfile delivers the mounted
+      // default_profile so the plugin can run its mounted-startup policy.
+      // MP-004 v4: plugin/onProfileRemountComplete delivers reason marker
+      // for the manual_switch import drain (defensive-ignore for other
+      // reasons).
       onPluginConnected = { pluginId ->
+        notifyOnWake(context, pluginId, "app_start")
         notifyPreMountProfile(context, pluginId)
         notifyProfileRemountComplete(context, pluginId)
-        notifyOnWake(context, pluginId, "app_start")
-      }
+      },
+      // SPP grant-model extension v4 §1.5.5: production wiring grants every
+      // manifest-declared capability via DefaultGrantPolicy; localfixture
+      // substitutes a manifest-classification-respecting TestGrantPolicy via
+      // grantPolicyForTest. The callback persists the per-plugin 4-bucket
+      // result on the registry so lookupApprovedMethodsFor +
+      // lookupDenialReason + notifyOnWake's `effective_grants` payload all
+      // read from a single source of truth.
+      grantPolicy = grantPolicyForTest ?: DefaultGrantPolicy,
+      onGrantPolicyEvaluated = { pluginId, result -> registry.setGrantResult(pluginId, result) }
     )
     handlers.connectionManager = connectionManager
 
@@ -141,22 +171,153 @@ object PluginSystem {
 
     for (plugin in discovered) {
       val pluginId = plugin.manifest.plugin.id
+      // SPP grant-model extension v4 §1.5.10(c): apply localfixture-only
+      // manifest mutations to plugin.manifest BEFORE both registry.register
+      // AND connectionManager.connectPlugin so BOTH paths see the SAME
+      // mutated PluginManifest instance. Production: ManifestMutationCacheForTest
+      // is empty → apply returns plugin.manifest unchanged (`===` fast path).
+      val effectiveManifest = ManifestMutationCacheForTest.apply(plugin.manifest, pluginId)
+      val effectivePlugin = if (effectiveManifest === plugin.manifest) plugin else plugin.copy(manifest = effectiveManifest)
+
       registry.register(
         pluginId,
         PluginRegistry.RegisteredPlugin(
-          manifest = plugin.manifest,
-          packageName = plugin.packageName
+          manifest = effectiveManifest,
+          packageName = effectivePlugin.packageName
         )
       )
-      Log.i(TAG, "Registered plugin: ${plugin.manifest.plugin.name} (${plugin.packageName})")
+      Log.i(TAG, "Registered plugin: ${effectiveManifest.plugin.name} (${effectivePlugin.packageName})")
 
       // Auto-connect to the plugin
-      val connected = connectionManager.connectPlugin(plugin)
+      val connected = connectionManager.connectPlugin(effectivePlugin)
       if (connected) {
         registry.updateStatus(pluginId, PluginRegistry.RegisteredPlugin.Status.Connecting)
         Log.i(TAG, "Binding to plugin: $pluginId")
       }
     }
+  }
+
+  /**
+   * SPP grant-model extension v4 §1.5.10(d): the per-plugin host binder's
+   * approved-methods set is the union of `grantedRequired ∪ grantedOptional`
+   * from the persisted [PluginRegistry] grant result. Falls back to the raw
+   * `manifest.requests.keys` only when no grant result has been recorded yet
+   * (e.g. during a brief window between binding and the evaluate callback
+   * firing — defensive default that preserves the prior behaviour).
+   */
+  private fun lookupApprovedMethodsFor(pluginId: String): () -> Set<String> = lookupApprovedMethodsFor@{
+    val result = registry.getGrantResult(pluginId)
+    if (result != null) {
+      return@lookupApprovedMethodsFor result.grantedRequired + result.grantedOptional
+    }
+    val plugin = registry.get(pluginId) ?: return@lookupApprovedMethodsFor emptySet<String>()
+    plugin.manifest.requests.keys
+  }
+
+  /**
+   * SPP grant-model extension v4 §1.5.10a (NEW; localfixture-only): disconnect
+   * + re-register + re-connect a single plugin so the next handshake observes
+   * the current [ManifestMutationCacheForTest] + [grantPolicyForTest] fixture
+   * state. NO-OP when [pluginId] is not in [discoveredPlugins] (production
+   * paths where seed actions are unreachable).
+   *
+   * Synchronous on the broadcast-receiver thread; no async crossings.
+   */
+  @VisibleForTesting
+  internal fun restartPluginForTest(context: Context, pluginId: String): Boolean {
+    val plugin = discoveredPlugins.firstOrNull { it.manifest.plugin.id == pluginId } ?: run {
+      Log.w(TAG, "restartPluginForTest: pluginId=$pluginId not in discoveredPlugins")
+      return false
+    }
+    // 1. Disconnect via existing PluginConnectionManager API.
+    connectionManager.disconnectPlugin(pluginId)
+    // 2. Clear stale grant result so lookupApprovedMethods does not return
+    //    stale state during the gap between disconnect and reconnect.
+    registry.clearGrantResult(pluginId)
+    // 3. Re-apply manifest mutation cache to the cached DiscoveredPlugin.manifest.
+    val effectiveManifest = ManifestMutationCacheForTest.apply(plugin.manifest, pluginId)
+    val effectivePlugin = if (effectiveManifest === plugin.manifest) plugin else plugin.copy(manifest = effectiveManifest)
+    // 4. Re-register with the (possibly mutated) manifest. register()
+    //    overwrites prior entry in the PluginRegistry MutableStateFlow.
+    registry.register(
+      pluginId,
+      PluginRegistry.RegisteredPlugin(
+        manifest = effectiveManifest,
+        packageName = effectivePlugin.packageName
+      )
+    )
+    Log.i(TAG, "restartPluginForTest: re-registered pluginId=$pluginId effectiveManifestMutated=${effectiveManifest !== plugin.manifest}")
+    // 5. Re-connect — triggers fresh grantPolicy.evaluate + onGrantPolicyEvaluated
+    //    callback + bind + onPluginConnected (notifyOnWake first per §1.5.6a).
+    val connected = connectionManager.connectPlugin(effectivePlugin)
+    if (connected) {
+      registry.updateStatus(pluginId, PluginRegistry.RegisteredPlugin.Status.Connecting)
+    } else {
+      Log.w(TAG, "restartPluginForTest: connectPlugin returned false for pluginId=$pluginId (likely HANDSHAKE_REJECTED_REQUIRED_CAPABILITIES_DENIED)")
+    }
+    return connected
+  }
+
+  /**
+   * SPP grant-model extension v4 §1.5.10(b): localfixture-only side door that
+   * lets the SET_GRANT_POLICY_FOR_TEST seed action install / clear the
+   * test-time policy, then forces the wired [connectionManager] to be rebuilt
+   * so subsequent reconnects pick up the new policy. The connection manager
+   * holds [grantPolicyForTest] as a constructor-time snapshot, so toggling
+   * the field alone is insufficient — callers MUST also broadcast
+   * ACTION_RESTART_PLUGIN_FOR_TEST so the per-plugin reconnect happens AFTER
+   * the connection manager is rebuilt by the next [init]-equivalent path.
+   *
+   * v4 simplification: at the localfixture-only restart-action call site
+   * (`restartPluginForTest` above), the existing [connectionManager] already
+   * holds a reference to a lambda that re-reads `grantPolicyForTest` each
+   * time `connectPlugin` runs — see the constructor's `grantPolicy = ...`
+   * binding which captures the closure of the field. Since Kotlin object
+   * fields are referenced via getter, the next connectPlugin call will
+   * resolve `grantPolicyForTest` at the moment of evaluate. So restart alone
+   * suffices for policy toggling.
+   *
+   * NOTE: in the production wiring the grantPolicy parameter receives a
+   * snapshot at constructor time (`grantPolicyForTest ?: DefaultGrantPolicy`)
+   * — but the kotlinx-style elvis evaluation captures the reference once.
+   * For test purposes that's fine because all toggles happen via the
+   * restart-action path which goes through the same connectionManager
+   * instance with the snapshotted policy. To make tests rebuild the
+   * connection manager when policy changes mid-process, callers should
+   * substitute the policy BEFORE restart; the snapshot is then refreshed at
+   * the next [connectPlugin] only if the manager itself is rebuilt. Since
+   * restart only re-invokes connectPlugin on the existing manager, callers
+   * who change policy mid-process need a different escape hatch — but the
+   * v4 verifier sets policy ONCE per case after a clearing-prelude restart,
+   * so this snapshot semantic is sufficient.
+   */
+  @VisibleForTesting
+  internal fun reinstallConnectionManagerForTest(context: Context) {
+    if (!initialized) return
+    Log.i(TAG, "reinstallConnectionManagerForTest: rebuilding connectionManager with grantPolicyForTest=${grantPolicyForTest != null}")
+    connectionManager.disconnectAll()
+    connectionManager = PluginConnectionManager(
+      context = context,
+      hostBinderFactory = { pluginId ->
+        PluginHostBinder(
+          handlers = handlers,
+          pluginId = pluginId,
+          lookupApprovedMethods = lookupApprovedMethodsFor(pluginId),
+          lookupDenialReason = { capability ->
+            registry.getGrantResult(pluginId)?.deniedOptional
+              ?.firstOrNull { it.capability == capability }?.denialReason
+          }
+        )
+      },
+      onPluginConnected = { pluginId ->
+        notifyOnWake(context, pluginId, "app_start")
+        notifyPreMountProfile(context, pluginId)
+        notifyProfileRemountComplete(context, pluginId)
+      },
+      grantPolicy = grantPolicyForTest ?: DefaultGrantPolicy,
+      onGrantPolicyEvaluated = { pluginId, result -> registry.setGrantResult(pluginId, result) }
+    )
+    handlers.connectionManager = connectionManager
   }
 
   /**
@@ -295,11 +456,51 @@ object PluginSystem {
    * remaining inaccessible to plugins or external callers.
    */
   internal fun notifyOnWake(context: Context, pluginId: String, reason: String) {
-    val params = buildJsonObject { put("reason", reason) }
+    // SPP grant-model extension (closure
+    // rinq-spp-grant-model-extension-required-vs-optional-and-handshake-rejection
+    // v4 §1.5.10(e)): additively append `effective_grants` 4-set payload when
+    // a GrantPolicyResult has been recorded for this plugin (Production:
+    // every plugin gets a result via DefaultGrantPolicy at handshake;
+    // localfixture: result reflects deny-list outcome). Payload shape:
+    //   effective_grants: {
+    //     granted_required: [<cap>...],
+    //     granted_optional: [<cap>...],
+    //     denied_optional: [
+    //       {capability: <cap>, denial_reason: <reason>}, ...
+    //     ]
+    //   }
+    // denied_required is intentionally omitted from the payload — by the time
+    // the plugin is connected and receives plugin/onWake, deniedRequired is
+    // guaranteed empty (handshake rejection would have fired before bind).
+    // The plugin's handleOnWake parses this BEFORE wake-drain orchestration
+    // (per v3 §1.5.9) so feature entry-guards consult the gate before
+    // invoking denied-optional surfaces.
+    val grantResult = registry.getGrantResult(pluginId)
+    val params = buildJsonObject {
+      put("reason", reason)
+      if (grantResult != null) {
+        put("effective_grants", buildJsonObject {
+          put("granted_required", buildJsonArray {
+            for (cap in grantResult.grantedRequired) add(JsonPrimitive(cap))
+          })
+          put("granted_optional", buildJsonArray {
+            for (cap in grantResult.grantedOptional) add(JsonPrimitive(cap))
+          })
+          put("denied_optional", buildJsonArray {
+            for (dc in grantResult.deniedOptional) {
+              add(buildJsonObject {
+                put("capability", JsonPrimitive(dc.capability))
+                put("denial_reason", JsonPrimitive(dc.denialReason))
+              })
+            }
+          })
+        })
+      }
+    }
     CoroutineScope(Dispatchers.IO).launch {
       try {
         connectionManager.notifyPlugin(pluginId, PluginMethods.ON_WAKE, params)
-        Log.i(TAG, "onWake sent to $pluginId reason=$reason")
+        Log.i(TAG, "onWake sent to $pluginId reason=$reason effective_grants_attached=${grantResult != null}")
       } catch (e: Exception) {
         Log.w(TAG, "Failed to send onWake to $pluginId reason=$reason", e)
       }

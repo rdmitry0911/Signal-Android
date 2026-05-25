@@ -72,7 +72,16 @@ object PluginRequestDispatcher {
     jsonRpcMessage: String,
     pluginId: String,
     approvedMethods: Set<String>,
-    handler: Handler
+    handler: Handler,
+    // SPP grant-model extension (closure
+    // rinq-spp-grant-model-extension-required-vs-optional-and-handshake-rejection
+    // v4 §1.5.11): optional lookup that returns the denial reason for a
+    // denied capability so the response can carry the deterministic
+    // additive `data` payload (`method` + `required_capability` + `reason`)
+    // the L3 verifier's Case 4 JSON-RPC-error schema asserts. Defaults to
+    // a null-returning lookup which preserves the legacy error shape (no
+    // `data` field) for callers that don't supply it.
+    denialReasonLookup: (capability: String) -> String? = { null }
   ): String {
     return try {
       val request = json.decodeFromString<JsonRpcRequest>(jsonRpcMessage)
@@ -82,8 +91,20 @@ object PluginRequestDispatcher {
         approvedMethods = approvedMethods
       )
       when (decision) {
-        is SignalCapabilityGate.Decision.Deny ->
-          json.encodeToString(SignalCapabilityGate.denialResponse(request.id, decision))
+        is SignalCapabilityGate.Decision.Deny -> {
+          val reason = denialReasonLookup(request.method)
+          val response = if (reason != null) {
+            SignalCapabilityGate.denialResponseWithData(
+              id = request.id,
+              deny = decision,
+              requiredCapability = request.method,
+              reason = reason
+            )
+          } else {
+            SignalCapabilityGate.denialResponse(request.id, decision)
+          }
+          json.encodeToString(response)
+        }
         is SignalCapabilityGate.Decision.Allow -> {
           try {
             val result = runBlocking { handler.handle(request.method, request.params) }

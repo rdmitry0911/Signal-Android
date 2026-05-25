@@ -36,6 +36,16 @@ class PluginHostBinder(
   private val handlers: SignalHandlers,
   private val pluginId: String,
   private val lookupApprovedMethods: () -> Set<String>,
+  // SPP grant-model extension (closure
+  // rinq-spp-grant-model-extension-required-vs-optional-and-handshake-rejection
+  // v4 §1.5.11): per-capability denial-reason lookup. PluginSystem wires this
+  // to `PluginRegistry.getGrantResult(pluginId).deniedOptional` so any
+  // optional capability denied at handshake produces a structured
+  // -32001 error response with the deterministic `data` payload (`method` +
+  // `required_capability` + `reason`) the L3 verifier's Case 4 JSON-RPC-
+  // error schema asserts. Defaults to a null-returning lookup which
+  // preserves the legacy error shape for existing call sites.
+  private val lookupDenialReason: (capability: String) -> String? = { null },
   private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO)
 ) : ISignalPluginHost.Stub() {
 
@@ -57,7 +67,8 @@ class PluginHostBinder(
       jsonRpcMessage = jsonRpcMessage,
       pluginId = pluginId,
       approvedMethods = lookupApprovedMethods(),
-      handler = { method, params -> handlers.handle(method, params) }
+      handler = { method, params -> handlers.handle(method, params) },
+      denialReasonLookup = lookupDenialReason
     )
   }
 
