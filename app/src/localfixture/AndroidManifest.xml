@@ -70,6 +70,21 @@
                      call_state typed events. -->
                 <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_CALL_OFFER_WITH_TRANSPORT_PRIORITY" />
                 <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_CALL_STATE_FOLLOWUP" />
+                <!-- MP-007 production-call-push-metadata-threading v2 (closure
+                     rinq-mp-007-production-call-push-metadata-threading):
+                     TRIGGER_FCM_RECEIVE_PRODUCTION_SHAPED has two sub-action
+                     modes selected via the "mode" extra. S1 invokes the
+                     extracted-for-test FcmReceiveService.writeCallPushProvisionalForTest
+                     entry which executes the SAME private writeCallPushProvisional
+                     helper production onMessageReceived invokes. S2 constructs
+                     a synthetic encrypted envelope via OtherClient+Generator
+                     (same primitives the accepted decryptable-envelope-fixture-seed
+                     uses) and invokes the @VisibleForTesting
+                     InactiveAccountDrainer.processEnvelopeForTest entry that
+                     calls the SAME private processEnvelopeAdditive helper
+                     production drainAccount invokes — not a parallel test-only
+                     code path. -->
+                <action android:name="org.thoughtcrime.securesms.rinq.localfixture.TRIGGER_FCM_RECEIVE_PRODUCTION_SHAPED" />
             </intent-filter>
         </receiver>
 

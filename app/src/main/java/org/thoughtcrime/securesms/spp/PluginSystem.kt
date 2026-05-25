@@ -172,6 +172,27 @@ object PluginSystem {
   }
 
   /**
+   * MP-007 production-call-push-metadata-threading v2 — predicate the donor's
+   * `InactiveAccountDrainer` consults to gate the legacy `BackgroundNotifier`
+   * fallback. Returns true when an account-manager-class plugin is discovered
+   * AND registered (the multi-profile plugin owns `signal/showNotification`
+   * dispatch via `drainProfileTransport`'s `call_offer` / message typed
+   * events when present, so the legacy `BackgroundNotifier.showNewMessages`
+   * + the v1-removed `BackgroundNotifier.showIncomingCall` must not double-
+   * dispatch). NO-OP when the plugin is absent — the donor falls back to its
+   * own legacy notifier. Reuses the `hasAccountManagerPlugin()` discovery
+   * predicate (same source of truth used by Application.onCreate's
+   * navigation-tab gate).
+   *
+   * @JvmStatic so the donor's Kotlin call site can resolve without a
+   * companion-object indirection.
+   */
+  @JvmStatic
+  fun hasMultiProfilePluginConnected(@Suppress("UNUSED_PARAMETER") context: Context): Boolean {
+    return hasAccountManagerPlugin()
+  }
+
+  /**
    * MP-006/MP-008: invoke the accepted plugin/preMountProfile hook on a freshly
    * connected plugin for the currently-mounted default_profile (active_account).
    * Generic host wiring only — the plugin owns the mounted-startup policy

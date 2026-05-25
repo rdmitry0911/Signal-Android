@@ -17,6 +17,7 @@ import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.messages.MessageDecryptor
 import org.thoughtcrime.securesms.messages.protocol.BufferedProtocolStore
 import org.thoughtcrime.securesms.spp.AccountContextManager
+import org.thoughtcrime.securesms.spp.InactiveAccountDrainer
 import org.thoughtcrime.securesms.spp.PendingEnvelopeStore
 import org.thoughtcrime.securesms.spp.PluginSystem
 import org.json.JSONObject
@@ -85,6 +86,18 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
     // events per the call-offer plan §1.4 binding.
     const val ACTION_SEED_CALL_OFFER_WITH_TRANSPORT_PRIORITY = "$ACTION_PREFIX.SEED_CALL_OFFER_WITH_TRANSPORT_PRIORITY"
     const val ACTION_SEED_CALL_STATE_FOLLOWUP = "$ACTION_PREFIX.SEED_CALL_STATE_FOLLOWUP"
+
+    // MP-007 production-call-push-metadata-threading v2 — combined test
+    // harness for the production FCM call-push correlation flow. Mode "S1"
+    // invokes the extracted-for-test FcmReceiveService.writeCallPushProvisionalForTest
+    // (no FCM round-trip); mode "S2" constructs a synthetic encrypted
+    // envelope via OtherClient/Generator AND invokes the extracted-for-test
+    // InactiveAccountDrainer.processEnvelopeForTest entry which reads the
+    // SAME getInactiveAccounts(context) snapshot the production drainAll
+    // reads. Sub-case 7 (Case E) threads `envelopes_correlated_this_drain`
+    // via intent extra to simulate the per-coroutine sequential gate
+    // across two sequential broadcasts.
+    const val ACTION_TRIGGER_FCM_RECEIVE_PRODUCTION_SHAPED = "$ACTION_PREFIX.TRIGGER_FCM_RECEIVE_PRODUCTION_SHAPED"
   }
 
   override fun onReceive(context: Context, intent: Intent) {
@@ -104,6 +117,7 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
       ACTION_TRIGGER_WAKE -> handleTriggerWake(appContext, intent)
       ACTION_SEED_CALL_OFFER_WITH_TRANSPORT_PRIORITY -> handleSeedCallOfferWithTransportPriority(appContext, intent)
       ACTION_SEED_CALL_STATE_FOLLOWUP -> handleSeedCallStateFollowup(appContext, intent)
+      ACTION_TRIGGER_FCM_RECEIVE_PRODUCTION_SHAPED -> handleTriggerFcmReceiveProductionShaped(appContext, intent)
       else -> Log.w(TAG, "LocalfixtureSeed: unknown action ${intent.action}")
     }
   }
@@ -647,5 +661,128 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
     }
     metadataFile.writeText(metaJson.toString())
     Log.i(TAG, "SeedCallStateFollowup: profile_id=$aciHash call_offer_id=$callOfferId new_state=$newState event_id=$eventId metadata_path=${metadataFile.absolutePath} status=ok")
+  }
+
+  // MP-007 production-call-push-metadata-threading v2 (plan §3 Slice B.6).
+  // Localfixture-only test harness exercising the SAME extracted-for-test
+  // entries the production path uses:
+  //   - mode "S1": writes a per-FCM call-push provisional via the public
+  //     FcmReceiveService.writeCallPushProvisionalForTest entry (no real
+  //     FCM round-trip; the SAME private writeCallPushProvisional helper
+  //     onMessageReceived calls);
+  //   - mode "S2": constructs a synthetic encrypted envelope via
+  //     OtherClient.encrypt + Generator (same primitives the accepted
+  //     decryptable-envelope-fixture-seed uses) AND invokes the
+  //     extracted-for-test InactiveAccountDrainer.processEnvelopeForTest
+  //     entry which reads the SAME getInactiveAccounts(context) snapshot
+  //     the production drainAll reads.
+  //
+  // Sub-case 7 (Case E sequential gate) threads the per-call counter via
+  // the `envelopes_correlated_this_drain` intent extra; the handler logs
+  // `counter_in` and `counter_out` so the verifier can extract counter_out
+  // and pass it as counter_in for the next broadcast.
+  //
+  // Active-mount guard mirrors handleSeedTransportMessage: B MUST be the
+  // active mounted profile so OtherClient's encrypt path can write to B's
+  // session state.
+  private fun handleTriggerFcmReceiveProductionShaped(context: Context, intent: Intent) {
+    val mode = intent.getStringExtra("mode") ?: ""
+    when (mode) {
+      "S1" -> {
+        val fcmMessageId = intent.getStringExtra("fcm_message_id") ?: ""
+        if (fcmMessageId.isEmpty()) {
+          Log.w(TAG, "TriggerFcmReceiveProductionShaped[S1]: missing fcm_message_id")
+          return
+        }
+        val priority = intent.getStringExtra("priority") ?: "voip"
+        val channel = intent.getStringExtra("channel") ?: "signal_call_channel"
+        val dataType = intent.getStringExtra("data_type") ?: "call"
+        val sentTime = intent.getLongExtra("sent_time", System.currentTimeMillis())
+        // Allow callers (sub-case 4 — provisional expired / Case D) to
+        // override the created_ts to a past timestamp so the provisional
+        // is observed as expired without waiting 5 minutes of wall-clock.
+        val createdTs = intent.getLongExtra("created_ts", System.currentTimeMillis())
+        org.thoughtcrime.securesms.gcm.FcmReceiveService.writeCallPushProvisionalForTest(
+          context, fcmMessageId, priority, channel, dataType, sentTime, createdTs
+        )
+        Log.i(TAG, "TriggerFcmReceiveProductionShaped[S1]: fcm_message_id=$fcmMessageId priority=$priority channel=$channel data_type=$dataType created_ts=$createdTs status=ok")
+      }
+      "S2" -> {
+        val aciHash = intent.getStringExtra("aci_hash") ?: ""
+        if (aciHash.isEmpty()) {
+          Log.w(TAG, "TriggerFcmReceiveProductionShaped[S2]: missing aci_hash")
+          return
+        }
+        val payload = intent.getStringExtra("payload") ?: "mp007-prodfcm-payload"
+        val previousCounter = intent.getIntExtra("envelopes_correlated_this_drain", 0)
+
+        // Construct synthetic encrypted envelope via the SAME pipeline the
+        // accepted decryptable-envelope-fixture-seed + transport-message seed
+        // use. The verifier flow for sub-case 1 + 7 is:
+        //   (1) SET_ACTIVE=B → cold_start → B mounted (in-memory SignalStore
+        //       holds B's session state)
+        //   (2) SET_ACTIVE=A on disk (file-write only; no cold-restart →
+        //       SignalStore.account.aci STILL B in-process)
+        //   (3) TRIGGER_FCM_RECEIVE_PRODUCTION_SHAPED mode=S2 aci_hash=B
+        //       → getActiveAccountId(context) reads disk (returns A), but
+        //         SignalStore.account.aci is B → OtherClient.encrypt works
+        //         for B's session; the call-push correlation snapshot reads
+        //         getInactiveAccounts(context) which returns [B] (B is
+        //         disk-inactive). Eligible.
+        //
+        // Therefore the disk-based active-mount guard from
+        // handleSeedTransportMessage/handleSeedDecryptableEnvelope is
+        // INTENTIONALLY relaxed here — the only invariant we need is that
+        // SignalStore.account.aci is initialized (the OtherClient.encrypt
+        // will throw and the catch logs fail otherwise).
+        val active = AccountContextManager.getActiveAccountId(context)
+        val mountedAci = try { SignalStore.account.aci?.toString() } catch (_: Exception) { null }
+        Log.i(TAG, "TriggerFcmReceiveProductionShaped[S2]: profile_id=$aciHash disk_active=$active in_memory_aci=$mountedAci")
+        try {
+          if (SignalStore.account.aci == null) {
+            org.signal.benchmark.setup.TestUsers.setupSelf()
+          }
+          val aciProtocolStore = AppDependencies.protocolStore.aci()
+          val aciPreKeysMeta = SignalStore.account.aciPreKeys
+          val selfAci = SignalStore.account.requireAci()
+          if (SignalDatabase.signedPreKeys.getAll(selfAci).isEmpty()) {
+            PreKeyUtil.generateAndStoreSignedPreKey(aciProtocolStore, aciPreKeysMeta)
+          }
+          if (SignalDatabase.kyberPreKeys.getAllLastResort(selfAci).isEmpty()) {
+            PreKeyUtil.generateAndStoreLastResortKyberPreKey(aciProtocolStore, aciPreKeysMeta)
+          }
+
+          val syntheticAci = ServiceId.parseOrThrow("00000000-0000-4000-8000-000000c0de08")
+          val syntheticE164 = "+15555550998"
+          val syntheticIdKeyPair = IdentityKeyPair.generate()
+          val syntheticProfileKey = ProfileKey(ByteArray(32) { 0x39 })
+          val otherClient = org.signal.benchmark.setup.OtherClient(
+            syntheticAci, syntheticE164, syntheticIdKeyPair, syntheticProfileKey
+          )
+
+          val now = System.currentTimeMillis()
+          val envelopeContent = org.signal.benchmark.setup.Generator.encryptedTextMessage(now = now, message = payload)
+          val rawEnvelope = otherClient.encrypt(envelopeContent, now, useSealedSender = false)
+          val envelope = rawEnvelope.newBuilder()
+            .sourceServiceId(syntheticAci.toString())
+            .sourceServiceIdBinary(syntheticAci.toByteString())
+            .sourceDevice(1)
+            .urgent(true)
+            .build()
+          val envelopeBytes = envelope.encode()
+          val serverTimestamp = System.currentTimeMillis()
+
+          // Invoke the extracted-for-test entry that calls the SAME private
+          // processEnvelopeAdditive production drainAccount invokes.
+          val newCounter = InactiveAccountDrainer.processEnvelopeForTest(
+            context, aciHash, envelopeBytes, serverTimestamp, previousCounter
+          )
+          Log.i(TAG, "TriggerFcmReceiveProductionShaped[S2]: aciHash=$aciHash counter_in=$previousCounter counter_out=$newCounter status=ok")
+        } catch (e: Exception) {
+          Log.w(TAG, "TriggerFcmReceiveProductionShaped[S2]: aciHash=$aciHash status=fail error=${e.javaClass.simpleName}", e)
+        }
+      }
+      else -> Log.w(TAG, "TriggerFcmReceiveProductionShaped: unknown mode='$mode' (expected S1 or S2)")
+    }
   }
 }

@@ -54,11 +54,151 @@ public class FcmReceiveService extends FirebaseMessagingService {
     // processing above runs UNCHANGED; this is fire-and-forget on the
     // existing dispatcher coroutine — the per-plugin notifyOnWake hops to
     // Dispatchers.IO inside PluginSystem. No new SPP method.
+    String wakeReason = "push";
     try {
-      String wakeReason = classifyPushReason(remoteMessage);
+      wakeReason = classifyPushReason(remoteMessage);
       PluginSystem.notifyAllPluginsOnWake(getApplicationContext(), wakeReason);
     } catch (Throwable t) {
       Log.w(TAG, "MP-007 wake-trigger-routing: notifyAllPluginsOnWake failed", t);
+    }
+
+    // MP-007 production-call-push-metadata-threading v2 — write a per-FCM
+    // call-push provisional file under <filesDir>/spp_call_push_provisional/
+    // when this push classifies as call_push. InactiveAccountDrainer's
+    // processEnvelopeAdditive correlates the in-flight provisional with the
+    // soon-to-arrive envelope to write the 6-field companion metadata at
+    // <accountDir(B)>/pending_metadata/<eventId>.json. Per-receipt GC is
+    // applied to clean expired (5-minute TTL) provisionals on every receipt.
+    // NO new SPP method; NO Signal-Server interaction.
+    try {
+      if ("call_push".equals(wakeReason)) {
+        writeCallPushProvisional(getApplicationContext(), remoteMessage);
+      }
+      gcExpiredCallPushProvisionals(getApplicationContext());
+    } catch (Throwable t) {
+      Log.w(TAG, "MP-007 production-call-push-metadata-threading: provisional write/gc failed", t);
+    }
+  }
+
+  /**
+   * MP-007 production-call-push-metadata-threading v2 — writes a per-FCM
+   * call-push provisional. Schema: 6 fields per plan §1.4.1.
+   * `fcm_message_id` is the FCM-assigned message id (unique per receipt).
+   * `provisional_created_ts` is the local UTC ms at write time. The file
+   * lives at `<filesDir>/spp_call_push_provisional/<fcm_message_id>.json`
+   * until `InactiveAccountDrainer.processEnvelopeAdditive` atomic-renames
+   * it to `spp_call_push_provisional_consumed/` on correlation success,
+   * OR until TTL expiry (5 min) when `gcExpiredCallPushProvisionals`
+   * deletes it on a subsequent FCM receipt.
+   */
+  private static void writeCallPushProvisional(@NonNull Context context, @Nullable RemoteMessage remoteMessage) {
+    if (remoteMessage == null) return;
+    String fcmMessageId = remoteMessage.getMessageId();
+    if (fcmMessageId == null || fcmMessageId.isEmpty()) return;
+    int priorityCode = remoteMessage.getPriority();
+    String priority = (priorityCode == RemoteMessage.PRIORITY_HIGH) ? "voip" : "normal";
+    RemoteMessage.Notification notif = remoteMessage.getNotification();
+    String channel = (notif != null && notif.getChannelId() != null) ? notif.getChannelId() : "";
+    String dataType = remoteMessage.getData() != null ? remoteMessage.getData().get("type") : null;
+    long sentTime = remoteMessage.getSentTime();
+    long createdTs = System.currentTimeMillis();
+    java.io.File dir = new java.io.File(context.getFilesDir(), "spp_call_push_provisional");
+    if (!dir.exists()) dir.mkdirs();
+    java.io.File f = new java.io.File(dir, fcmMessageId + ".json");
+    // Plain JSON write — keep schema minimal + readable for both donor +
+    // verifier code paths. No optional fields beyond the 6 declared.
+    String body = "{"
+      + "\"fcm_message_id\":\"" + jsonEscape(fcmMessageId) + "\","
+      + "\"priority\":\"" + jsonEscape(priority) + "\","
+      + "\"channel\":\"" + jsonEscape(channel) + "\","
+      + "\"data_type\":\"" + jsonEscape(dataType == null ? "" : dataType) + "\","
+      + "\"sent_time\":" + sentTime + ","
+      + "\"provisional_created_ts\":" + createdTs
+      + "}";
+    try (java.io.FileOutputStream fos = new java.io.FileOutputStream(f)) {
+      fos.write(body.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      Log.i(TAG, "MP-007 provisional written: " + f.getAbsolutePath() + " priority=" + priority + " channel=" + channel + " data_type=" + dataType);
+    } catch (Exception e) {
+      Log.w(TAG, "MP-007 provisional write failed for " + fcmMessageId, e);
+    }
+  }
+
+  /**
+   * MP-007 production-call-push-metadata-threading v2 — per-receipt GC of
+   * expired (5-min TTL) call-push provisionals. Cheap O(N) directory scan;
+   * N is bounded by inbound FCM rate × TTL window. Files that pass the TTL
+   * gate are silently deleted; correlated provisionals are NOT in this dir
+   * because they were moved to `spp_call_push_provisional_consumed/`.
+   */
+  private static void gcExpiredCallPushProvisionals(@NonNull Context context) {
+    java.io.File dir = new java.io.File(context.getFilesDir(), "spp_call_push_provisional");
+    if (!dir.isDirectory()) return;
+    long now = System.currentTimeMillis();
+    long ttlMs = 5L * 60L * 1000L;
+    java.io.File[] files = dir.listFiles();
+    if (files == null) return;
+    for (java.io.File f : files) {
+      if (!f.isFile() || !f.getName().endsWith(".json")) continue;
+      if (f.lastModified() > 0 && (now - f.lastModified()) > ttlMs) {
+        if (!f.delete()) {
+          Log.w(TAG, "MP-007 GC: failed to delete expired provisional " + f.getName());
+        }
+      }
+    }
+  }
+
+  private static String jsonEscape(String s) {
+    if (s == null) return "";
+    StringBuilder sb = new StringBuilder(s.length() + 8);
+    for (int i = 0; i < s.length(); i++) {
+      char c = s.charAt(i);
+      switch (c) {
+        case '"':  sb.append("\\\""); break;
+        case '\\': sb.append("\\\\"); break;
+        case '\n': sb.append("\\n"); break;
+        case '\r': sb.append("\\r"); break;
+        case '\t': sb.append("\\t"); break;
+        default:
+          if (c < 0x20) {
+            sb.append(String.format(Locale.US, "\\u%04x", (int) c));
+          } else {
+            sb.append(c);
+          }
+      }
+    }
+    return sb.toString();
+  }
+
+  /**
+   * MP-007 production-call-push-metadata-threading v2 — extracted-for-test
+   * entry exposing the SAME private `writeCallPushProvisional` helper the
+   * production `onMessageReceived` calls. Used by the localfixture
+   * `LocalfixtureSeedReceiver.ACTION_TRIGGER_FCM_RECEIVE_PRODUCTION_SHAPED`
+   * S1 mode to seed a provisional without an actual FCM round-trip.
+   */
+  public static void writeCallPushProvisionalForTest(@NonNull Context context,
+                                                      @NonNull String fcmMessageId,
+                                                      @NonNull String priority,
+                                                      @NonNull String channel,
+                                                      @NonNull String dataType,
+                                                      long sentTime,
+                                                      long createdTs) {
+    java.io.File dir = new java.io.File(context.getFilesDir(), "spp_call_push_provisional");
+    if (!dir.exists()) dir.mkdirs();
+    java.io.File f = new java.io.File(dir, fcmMessageId + ".json");
+    String body = "{"
+      + "\"fcm_message_id\":\"" + jsonEscape(fcmMessageId) + "\","
+      + "\"priority\":\"" + jsonEscape(priority) + "\","
+      + "\"channel\":\"" + jsonEscape(channel) + "\","
+      + "\"data_type\":\"" + jsonEscape(dataType) + "\","
+      + "\"sent_time\":" + sentTime + ","
+      + "\"provisional_created_ts\":" + createdTs
+      + "}";
+    try (java.io.FileOutputStream fos = new java.io.FileOutputStream(f)) {
+      fos.write(body.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      Log.i(TAG, "MP-007 writeCallPushProvisionalForTest: " + f.getAbsolutePath() + " priority=" + priority);
+    } catch (Exception e) {
+      Log.w(TAG, "MP-007 writeCallPushProvisionalForTest failed for " + fcmMessageId, e);
     }
   }
 
