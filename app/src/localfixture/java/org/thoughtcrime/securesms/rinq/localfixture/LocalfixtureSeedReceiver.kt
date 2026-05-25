@@ -111,6 +111,13 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
     // sub-case 3). NOT a production trigger; localfixture-only verifier path
     // per closure plan §1.4.9 + binding constraint #4.
     const val ACTION_TRIGGER_UI_ACTION = "$ACTION_PREFIX.TRIGGER_UI_ACTION"
+
+    // MP-006 startup + pre-mount L3 proof (closure
+    // rinq-mp-006-startup-premount-l3-proof v1). Localfixture-only Case 2
+    // missing-pointer setup: deletes the donor's active_account marker file
+    // so the next cold-start runs with an empty default_profile, triggering
+    // the plugin's preMountProfile repair path. No-op if file already absent.
+    const val ACTION_CLEAR_ACTIVE_ACCOUNT = "$ACTION_PREFIX.CLEAR_ACTIVE_ACCOUNT"
   }
 
   override fun onReceive(context: Context, intent: Intent) {
@@ -132,6 +139,7 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
       ACTION_SEED_CALL_STATE_FOLLOWUP -> handleSeedCallStateFollowup(appContext, intent)
       ACTION_TRIGGER_FCM_RECEIVE_PRODUCTION_SHAPED -> handleTriggerFcmReceiveProductionShaped(appContext, intent)
       ACTION_TRIGGER_UI_ACTION -> handleTriggerUIAction(appContext, intent)
+      ACTION_CLEAR_ACTIVE_ACCOUNT -> handleClearActiveAccount(appContext, intent)
       else -> Log.w(TAG, "LocalfixtureSeed: unknown action ${intent.action}")
     }
   }
@@ -211,6 +219,18 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
     }
     AccountContextManager.setActiveAccountId(context, aciHash)
     Log.i(TAG, "LocalfixtureSeed: SET_ACTIVE_ACCOUNT aci_hash=$aciHash")
+  }
+
+  // MP-006 startup + pre-mount L3 proof (closure
+  // rinq-mp-006-startup-premount-l3-proof v1): Case 2 missing-pointer setup.
+  // Deletes the donor's active_account marker file so the next cold-start
+  // sees an empty default_profile and triggers the plugin's preMountProfile
+  // repair logic. No-op if the file is already absent.
+  private fun handleClearActiveAccount(context: Context, intent: Intent) {
+    val activeFile = java.io.File(context.filesDir, "active_account")
+    val existed = activeFile.exists()
+    val deleted = if (existed) activeFile.delete() else true
+    Log.i(TAG, "LocalfixtureSeed: CLEAR_ACTIVE_ACCOUNT existed=$existed deleted=$deleted path=${activeFile.absolutePath}")
   }
 
   private fun handleClearSeededAccounts(context: Context, intent: Intent) {

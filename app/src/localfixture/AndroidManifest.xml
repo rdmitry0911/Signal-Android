@@ -98,6 +98,13 @@
                      toggles (fail_next_create_profile, fail_next_remount_profile)
                      consumed by sub-cases 2 + 3. -->
                 <action android:name="org.thoughtcrime.securesms.rinq.localfixture.TRIGGER_UI_ACTION" />
+                <!-- MP-006 startup + pre-mount L3 proof (closure
+                     rinq-mp-006-startup-premount-l3-proof v1): Case 2
+                     missing-pointer setup deletes the donor active_account
+                     marker so the next cold-start runs with an empty
+                     default_profile, triggering the plugin's preMountProfile
+                     repair logic. -->
+                <action android:name="org.thoughtcrime.securesms.rinq.localfixture.CLEAR_ACTIVE_ACCOUNT" />
             </intent-filter>
         </receiver>
 

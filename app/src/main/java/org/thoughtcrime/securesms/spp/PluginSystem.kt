@@ -197,12 +197,29 @@ object PluginSystem {
    * connected plugin for the currently-mounted default_profile (active_account).
    * Generic host wiring only — the plugin owns the mounted-startup policy
    * (idempotent pending-event import + conditional shell-state clear) and runs
-   * it via the existing signal-namespace primitives. No-op when no
-   * default_profile is set (single-profile / no multi-account state). Safe on
-   * reconnect because the import primitive is idempotent.
+   * it via the existing signal-namespace primitives. Safe on reconnect because
+   * the import primitive is idempotent.
+   *
+   * MP-006 startup + pre-mount L3 proof (closure
+   * rinq-mp-006-startup-premount-l3-proof v1): the host MUST also fire this
+   * hook when no active_account marker exists (donor's
+   * `AccountContextManager.getActiveAccountId` returns null), passing
+   * `profile_id=""`. The plugin's preMountProfile handler distinguishes:
+   *   * non-empty + matches a plugin Account.donorProfileId → Case A valid
+   *     pointer (no repair);
+   *   * empty (this missing-pointer branch) → Case B repair via plugin's
+   *     first-linked-account selection + signal/setDefaultProfile flip;
+   *   * non-empty but no matching plugin Account.donorProfileId → Case C
+   *     deleted-profile pointer repair.
+   * The previous early-return-on-null elided Case B entirely; that produced
+   * a no-mount steady state with no chance for the plugin to recover. The
+   * recovery itself is still owned by the plugin (this site is host wiring
+   * only — no policy added on the donor side); the missing-pointer
+   * notification simply ensures the SPP hook fires in ALL three cases the
+   * plugin policy handles, instead of suppressing Case B at the host.
    */
   private fun notifyPreMountProfile(context: Context, pluginId: String) {
-    val activeId = AccountContextManager.getActiveAccountId(context) ?: return
+    val activeId = AccountContextManager.getActiveAccountId(context).orEmpty()
     val params = buildJsonObject { put("profile_id", activeId) }
     CoroutineScope(Dispatchers.IO).launch {
       try {
