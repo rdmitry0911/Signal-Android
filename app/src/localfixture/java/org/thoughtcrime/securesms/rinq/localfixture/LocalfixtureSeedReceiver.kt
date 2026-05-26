@@ -145,6 +145,18 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
     const val ACTION_MUTATE_PARSED_MANIFEST_FOR_TEST = "$ACTION_PREFIX.MUTATE_PARSED_MANIFEST_FOR_TEST"
     const val ACTION_SET_GRANT_POLICY_FOR_TEST = "$ACTION_PREFIX.SET_GRANT_POLICY_FOR_TEST"
     const val ACTION_RESTART_PLUGIN_FOR_TEST = "$ACTION_PREFIX.RESTART_PLUGIN_FOR_TEST"
+    const val ACTION_SEED_CONSENT_REQUEST_PENDING = "$ACTION_PREFIX.SEED_CONSENT_REQUEST_PENDING"
+    const val ACTION_SEED_CONSENT_GRANT = "$ACTION_PREFIX.SEED_CONSENT_GRANT"
+    const val ACTION_SEED_CONSENT_REVOKE_POST_LOAD = "$ACTION_PREFIX.SEED_CONSENT_REVOKE_POST_LOAD"
+    const val ACTION_SEED_ATTESTATION_PENDING = "$ACTION_PREFIX.SEED_ATTESTATION_PENDING"
+    const val ACTION_SEED_ATTESTATION_FAILED = "$ACTION_PREFIX.SEED_ATTESTATION_FAILED"
+    const val ACTION_SEED_MANIFEST_TAMPERED = "$ACTION_PREFIX.SEED_MANIFEST_TAMPERED"
+    const val ACTION_SEED_ENTRYPOINT_SHA_MISMATCH = "$ACTION_PREFIX.SEED_ENTRYPOINT_SHA_MISMATCH"
+    const val ACTION_SEED_RUNTIME_PANIC_RENDER = "$ACTION_PREFIX.SEED_RUNTIME_PANIC_RENDER"
+
+    private const val PLUGIN_APP_PACKAGE = "org.signal.spp.multiprofile"
+    private const val PLUGIN_DEBUG_RECEIVER = "org.signal.spp.multiprofile.debug.DebugSeedReceiver"
+    private const val PLUGIN_ID = "org.rinq.multi-profile"
   }
 
   override fun onReceive(context: Context, intent: Intent) {
@@ -170,8 +182,40 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
       ACTION_MUTATE_PARSED_MANIFEST_FOR_TEST -> handleMutateParsedManifestForTest(appContext, intent)
       ACTION_SET_GRANT_POLICY_FOR_TEST -> handleSetGrantPolicyForTest(appContext, intent)
       ACTION_RESTART_PLUGIN_FOR_TEST -> handleRestartPluginForTest(appContext, intent)
+      ACTION_SEED_CONSENT_REQUEST_PENDING -> forwardPluginConsentTrustSeed(appContext, intent, ACTION_SEED_CONSENT_REQUEST_PENDING)
+      ACTION_SEED_CONSENT_GRANT -> forwardPluginConsentTrustSeed(appContext, intent, ACTION_SEED_CONSENT_GRANT)
+      ACTION_SEED_CONSENT_REVOKE_POST_LOAD -> handleSeedConsentRevokePostLoad(appContext, intent)
+      ACTION_SEED_ATTESTATION_PENDING -> forwardPluginConsentTrustSeed(appContext, intent, ACTION_SEED_ATTESTATION_PENDING)
+      ACTION_SEED_ATTESTATION_FAILED -> forwardPluginConsentTrustSeed(appContext, intent, ACTION_SEED_ATTESTATION_FAILED)
+      ACTION_SEED_MANIFEST_TAMPERED -> forwardPluginConsentTrustSeed(appContext, intent, ACTION_SEED_MANIFEST_TAMPERED)
+      ACTION_SEED_ENTRYPOINT_SHA_MISMATCH -> forwardPluginConsentTrustSeed(appContext, intent, ACTION_SEED_ENTRYPOINT_SHA_MISMATCH)
+      ACTION_SEED_RUNTIME_PANIC_RENDER -> forwardPluginConsentTrustSeed(appContext, intent, ACTION_SEED_RUNTIME_PANIC_RENDER)
       else -> Log.w(TAG, "LocalfixtureSeed: unknown action ${intent.action}")
     }
+  }
+
+  internal fun buildPluginDebugIntent(action: String, source: Intent? = null): Intent {
+    val suffix = action.removePrefix(ACTION_PREFIX)
+    val debugAction = "org.signal.spp.multiprofile.debug$suffix"
+    return Intent(debugAction).apply {
+      setClassName(PLUGIN_APP_PACKAGE, PLUGIN_DEBUG_RECEIVER)
+      setPackage(PLUGIN_APP_PACKAGE)
+      addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
+      source?.extras?.let { putExtras(it) }
+    }
+  }
+
+  private fun forwardPluginConsentTrustSeed(context: Context, source: Intent, action: String) {
+    val explicit = buildPluginDebugIntent(action, source)
+    context.sendBroadcast(explicit)
+    Log.i(TAG, "LocalfixtureSeed: forwarded $action to $PLUGIN_DEBUG_RECEIVER")
+  }
+
+  private fun handleSeedConsentRevokePostLoad(context: Context, source: Intent) {
+    forwardPluginConsentTrustSeed(context, source, ACTION_SEED_CONSENT_REVOKE_POST_LOAD)
+    runCatching { PluginSystem.registry.revokeGrantResult(PLUGIN_ID) }
+      .onSuccess { Log.i(TAG, "LocalfixtureSeed: revoked grant result for $PLUGIN_ID after revoke seed") }
+      .onFailure { Log.w(TAG, "LocalfixtureSeed: grant result revoke skipped for $PLUGIN_ID after revoke seed", it) }
   }
 
   // SPP grant-model extension (closure

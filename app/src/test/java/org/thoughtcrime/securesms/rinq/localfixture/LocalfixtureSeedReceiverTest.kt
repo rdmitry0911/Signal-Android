@@ -171,4 +171,21 @@ class LocalfixtureSeedReceiverTest {
     assertThat(AccountContextManager.accountDir(context, keepHash).exists()).isTrue()
     assertThat(AccountContextManager.accountDir(context, dropHash).exists()).isFalse()
   }
+
+  @Test
+  fun `consent trust seed actions build explicit plugin debug broadcasts`() {
+    val consentIntent = receiver.buildPluginDebugIntent(
+      LocalfixtureSeedReceiver.ACTION_SEED_CONSENT_REQUEST_PENDING
+    )
+    assertThat(consentIntent.`package`).isEqualTo("org.signal.spp.multiprofile")
+    assertThat(consentIntent.component?.className).isEqualTo("org.signal.spp.multiprofile.debug.DebugSeedReceiver")
+    assertThat(consentIntent.action).isEqualTo("org.signal.spp.multiprofile.debug.SEED_CONSENT_REQUEST_PENDING")
+
+    val revokeIntent = receiver.buildPluginDebugIntent(
+      LocalfixtureSeedReceiver.ACTION_SEED_CONSENT_REVOKE_POST_LOAD
+    )
+    assertThat(revokeIntent.`package`).isEqualTo("org.signal.spp.multiprofile")
+    assertThat(revokeIntent.component?.className).isEqualTo("org.signal.spp.multiprofile.debug.DebugSeedReceiver")
+    assertThat(revokeIntent.action).isEqualTo("org.signal.spp.multiprofile.debug.SEED_CONSENT_REVOKE_POST_LOAD")
+  }
 }

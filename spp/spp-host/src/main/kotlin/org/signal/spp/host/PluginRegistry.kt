@@ -51,6 +51,15 @@ class PluginRegistry {
     grantResults.remove(pluginId)
   }
 
+  fun revokeGrantResult(pluginId: String) {
+    grantResults[pluginId] = GrantPolicyResult(
+      grantedRequired = emptySet(),
+      grantedOptional = emptySet(),
+      deniedRequired = emptyList(),
+      deniedOptional = emptyList()
+    )
+  }
+
   fun register(pluginId: String, plugin: RegisteredPlugin) {
     _plugins.value = _plugins.value + (pluginId to plugin)
   }
