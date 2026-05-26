@@ -115,6 +115,8 @@
                 <action android:name="org.thoughtcrime.securesms.rinq.localfixture.MUTATE_PARSED_MANIFEST_FOR_TEST" />
                 <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SET_GRANT_POLICY_FOR_TEST" />
                 <action android:name="org.thoughtcrime.securesms.rinq.localfixture.RESTART_PLUGIN_FOR_TEST" />
+                <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_SYSTEM_SURFACES_RESET" />
+                <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_REQUEST_POST_NOTIFICATIONS" />
                 <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_CONSENT_REQUEST_PENDING" />
                 <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_CONSENT_GRANT" />
                 <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_CONSENT_REVOKE_POST_LOAD" />

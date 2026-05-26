@@ -12,6 +12,7 @@ import assertk.assertThat
 import assertk.assertions.isEqualTo
 import assertk.assertions.isFalse
 import assertk.assertions.isNotNull
+import assertk.assertions.isNull
 import assertk.assertions.isTrue
 import org.junit.Before
 import org.junit.Test
@@ -187,5 +188,17 @@ class LocalfixtureSeedReceiverTest {
     assertThat(revokeIntent.`package`).isEqualTo("org.signal.spp.multiprofile")
     assertThat(revokeIntent.component?.className).isEqualTo("org.signal.spp.multiprofile.debug.DebugSeedReceiver")
     assertThat(revokeIntent.action).isEqualTo("org.signal.spp.multiprofile.debug.SEED_CONSENT_REVOKE_POST_LOAD")
+  }
+
+  @Test
+  fun `request post notifications seed builds explicit plugin activity launch`() {
+    val launchIntent = receiver.buildNotificationPermissionLaunchIntent(
+      Intent().apply { putExtra("source", "localfixture") }
+    )
+    assertThat(launchIntent.`package`).isNull()
+    assertThat(launchIntent.component?.className).isEqualTo("org.signal.spp.multiprofile.NotificationPermissionEntryActivity")
+    assertThat(launchIntent.flags and Intent.FLAG_ACTIVITY_NEW_TASK).isEqualTo(Intent.FLAG_ACTIVITY_NEW_TASK)
+    assertThat(launchIntent.flags and Intent.FLAG_ACTIVITY_CLEAR_TOP).isEqualTo(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+    assertThat(launchIntent.getStringExtra("source")).isEqualTo("localfixture")
   }
 }

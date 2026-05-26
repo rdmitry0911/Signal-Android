@@ -145,6 +145,8 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
     const val ACTION_MUTATE_PARSED_MANIFEST_FOR_TEST = "$ACTION_PREFIX.MUTATE_PARSED_MANIFEST_FOR_TEST"
     const val ACTION_SET_GRANT_POLICY_FOR_TEST = "$ACTION_PREFIX.SET_GRANT_POLICY_FOR_TEST"
     const val ACTION_RESTART_PLUGIN_FOR_TEST = "$ACTION_PREFIX.RESTART_PLUGIN_FOR_TEST"
+    const val ACTION_SEED_SYSTEM_SURFACES_RESET = "$ACTION_PREFIX.SEED_SYSTEM_SURFACES_RESET"
+    const val ACTION_SEED_REQUEST_POST_NOTIFICATIONS = "$ACTION_PREFIX.SEED_REQUEST_POST_NOTIFICATIONS"
     const val ACTION_SEED_CONSENT_REQUEST_PENDING = "$ACTION_PREFIX.SEED_CONSENT_REQUEST_PENDING"
     const val ACTION_SEED_CONSENT_GRANT = "$ACTION_PREFIX.SEED_CONSENT_GRANT"
     const val ACTION_SEED_CONSENT_REVOKE_POST_LOAD = "$ACTION_PREFIX.SEED_CONSENT_REVOKE_POST_LOAD"
@@ -182,6 +184,8 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
       ACTION_MUTATE_PARSED_MANIFEST_FOR_TEST -> handleMutateParsedManifestForTest(appContext, intent)
       ACTION_SET_GRANT_POLICY_FOR_TEST -> handleSetGrantPolicyForTest(appContext, intent)
       ACTION_RESTART_PLUGIN_FOR_TEST -> handleRestartPluginForTest(appContext, intent)
+      ACTION_SEED_SYSTEM_SURFACES_RESET -> handleSeedSystemSurfacesReset(appContext, intent)
+      ACTION_SEED_REQUEST_POST_NOTIFICATIONS -> handleSeedRequestPostNotifications(appContext, intent)
       ACTION_SEED_CONSENT_REQUEST_PENDING -> forwardPluginConsentTrustSeed(appContext, intent, ACTION_SEED_CONSENT_REQUEST_PENDING)
       ACTION_SEED_CONSENT_GRANT -> forwardPluginConsentTrustSeed(appContext, intent, ACTION_SEED_CONSENT_GRANT)
       ACTION_SEED_CONSENT_REVOKE_POST_LOAD -> handleSeedConsentRevokePostLoad(appContext, intent)
@@ -205,6 +209,15 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
     }
   }
 
+  internal fun buildNotificationPermissionLaunchIntent(source: Intent? = null): Intent {
+    return Intent().apply {
+      setClassName(PLUGIN_APP_PACKAGE, "org.signal.spp.multiprofile.NotificationPermissionEntryActivity")
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+      source?.extras?.let { putExtras(it) }
+    }
+  }
+
   private fun forwardPluginConsentTrustSeed(context: Context, source: Intent, action: String) {
     val explicit = buildPluginDebugIntent(action, source)
     context.sendBroadcast(explicit)
@@ -216,6 +229,27 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
     runCatching { PluginSystem.registry.revokeGrantResult(PLUGIN_ID) }
       .onSuccess { Log.i(TAG, "LocalfixtureSeed: revoked grant result for $PLUGIN_ID after revoke seed") }
       .onFailure { Log.w(TAG, "LocalfixtureSeed: grant result revoke skipped for $PLUGIN_ID after revoke seed", it) }
+  }
+
+  private fun handleSeedSystemSurfacesReset(context: Context, source: Intent) {
+    val clearPluginState = Intent("org.signal.spp.multiprofile.debug.CLEAR_PLUGIN_STATE").apply {
+      setClassName(PLUGIN_APP_PACKAGE, PLUGIN_DEBUG_RECEIVER)
+      setPackage(PLUGIN_APP_PACKAGE)
+      addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
+    }
+    context.sendBroadcast(clearPluginState)
+    Log.i(TAG, "LocalfixtureSeed: requested plugin debug state clear for $PLUGIN_ID; verifier should clear package data with pm clear before requesting POST_NOTIFICATIONS")
+  }
+
+  private fun handleSeedRequestPostNotifications(context: Context, source: Intent) {
+    forwardPluginConsentTrustSeed(context, source, ACTION_SEED_REQUEST_POST_NOTIFICATIONS)
+    val launch = buildNotificationPermissionLaunchIntent(source)
+    try {
+      context.startActivity(launch)
+      Log.i(TAG, "LocalfixtureSeed: started notification permission entry activity for $PLUGIN_APP_PACKAGE")
+    } catch (t: Throwable) {
+      Log.w(TAG, "LocalfixtureSeed: failed to start notification permission entry activity for $PLUGIN_APP_PACKAGE", t)
+    }
   }
 
   // SPP grant-model extension (closure
