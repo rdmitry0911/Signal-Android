@@ -164,6 +164,8 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
     const val ACTION_SEED_MP002_CREATE_PROFILE_ERROR = "$ACTION_PREFIX.SEED_MP002_CREATE_PROFILE_ERROR"
     const val ACTION_SEED_MP002_FOCUS_ADD_CONTROL = "$ACTION_PREFIX.SEED_MP002_FOCUS_ADD_CONTROL"
     const val ACTION_SEED_MP002_RESET = "$ACTION_PREFIX.SEED_MP002_RESET"
+    const val ACTION_SEED_MP004_FOCUS_SWITCH_CONTROL = "$ACTION_PREFIX.SEED_MP004_FOCUS_SWITCH_CONTROL"
+    const val ACTION_SEED_MP004_RESET = "$ACTION_PREFIX.SEED_MP004_RESET"
 
     private const val PLUGIN_APP_PACKAGE = "org.signal.spp.multiprofile"
     private const val PLUGIN_DEBUG_RECEIVER = "org.signal.spp.multiprofile.debug.DebugSeedReceiver"
@@ -212,6 +214,8 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
       ACTION_SEED_MP002_CREATE_PROFILE_ERROR -> handleSeedMp002CreateProfileError(appContext, intent)
       ACTION_SEED_MP002_FOCUS_ADD_CONTROL -> handleSeedMp002FocusAddControl(appContext, intent)
       ACTION_SEED_MP002_RESET -> handleSeedMp002Reset(appContext, intent)
+      ACTION_SEED_MP004_FOCUS_SWITCH_CONTROL -> handleSeedMp004FocusSwitchControl(appContext, intent)
+      ACTION_SEED_MP004_RESET -> handleSeedMp004Reset(appContext, intent)
       else -> Log.w(TAG, "LocalfixtureSeed: unknown action ${intent.action}")
     }
   }
@@ -299,6 +303,16 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
     PluginSystem.handlers.failNextCreateProfileForTest = false
     forwardPluginDebugSeed(context, source, ACTION_SEED_MP002_RESET)
     Log.i(TAG, "LocalfixtureSeed: MP002 state reset")
+  }
+
+  private fun handleSeedMp004FocusSwitchControl(context: Context, source: Intent) {
+    forwardPluginDebugSeed(context, source, ACTION_SEED_MP004_FOCUS_SWITCH_CONTROL)
+    Log.i(TAG, "LocalfixtureSeed: MP004 focus target reset to switch control")
+  }
+
+  private fun handleSeedMp004Reset(context: Context, source: Intent) {
+    forwardPluginDebugSeed(context, source, ACTION_SEED_MP004_RESET)
+    Log.i(TAG, "LocalfixtureSeed: MP004 state reset")
   }
 
   private fun forwardPluginDebugSeed(context: Context, source: Intent, action: String) {
