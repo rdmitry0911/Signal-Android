@@ -155,6 +155,15 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
     const val ACTION_SEED_MANIFEST_TAMPERED = "$ACTION_PREFIX.SEED_MANIFEST_TAMPERED"
     const val ACTION_SEED_ENTRYPOINT_SHA_MISMATCH = "$ACTION_PREFIX.SEED_ENTRYPOINT_SHA_MISMATCH"
     const val ACTION_SEED_RUNTIME_PANIC_RENDER = "$ACTION_PREFIX.SEED_RUNTIME_PANIC_RENDER"
+    const val ACTION_SEED_MP001_LOADING = "$ACTION_PREFIX.SEED_MP001_LOADING"
+    const val ACTION_SEED_MP001_ERROR_STATE = "$ACTION_PREFIX.SEED_MP001_ERROR_STATE"
+    const val ACTION_SEED_MP001_EMPTY_LIST = "$ACTION_PREFIX.SEED_MP001_EMPTY_LIST"
+    const val ACTION_SEED_MP001_DENIED_CAPABILITY = "$ACTION_PREFIX.SEED_MP001_DENIED_CAPABILITY"
+    const val ACTION_SEED_MP001_RESET = "$ACTION_PREFIX.SEED_MP001_RESET"
+    const val ACTION_SEED_MP002_LOADING_DELAY = "$ACTION_PREFIX.SEED_MP002_LOADING_DELAY"
+    const val ACTION_SEED_MP002_CREATE_PROFILE_ERROR = "$ACTION_PREFIX.SEED_MP002_CREATE_PROFILE_ERROR"
+    const val ACTION_SEED_MP002_FOCUS_ADD_CONTROL = "$ACTION_PREFIX.SEED_MP002_FOCUS_ADD_CONTROL"
+    const val ACTION_SEED_MP002_RESET = "$ACTION_PREFIX.SEED_MP002_RESET"
 
     private const val PLUGIN_APP_PACKAGE = "org.signal.spp.multiprofile"
     private const val PLUGIN_DEBUG_RECEIVER = "org.signal.spp.multiprofile.debug.DebugSeedReceiver"
@@ -194,6 +203,15 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
       ACTION_SEED_MANIFEST_TAMPERED -> forwardPluginConsentTrustSeed(appContext, intent, ACTION_SEED_MANIFEST_TAMPERED)
       ACTION_SEED_ENTRYPOINT_SHA_MISMATCH -> forwardPluginConsentTrustSeed(appContext, intent, ACTION_SEED_ENTRYPOINT_SHA_MISMATCH)
       ACTION_SEED_RUNTIME_PANIC_RENDER -> forwardPluginConsentTrustSeed(appContext, intent, ACTION_SEED_RUNTIME_PANIC_RENDER)
+      ACTION_SEED_MP001_LOADING -> handleSeedMp001UiState(appContext, "loading", null)
+      ACTION_SEED_MP001_ERROR_STATE -> handleSeedMp001UiState(appContext, "error", intent.getStringExtra("message"))
+      ACTION_SEED_MP001_EMPTY_LIST -> handleSeedMp001UiState(appContext, "empty", null)
+      ACTION_SEED_MP001_DENIED_CAPABILITY -> handleSeedMp001UiState(appContext, "denied", intent.getStringExtra("message"))
+      ACTION_SEED_MP001_RESET -> handleSeedMp001UiState(appContext, null, null)
+      ACTION_SEED_MP002_LOADING_DELAY -> handleSeedMp002LoadingDelay(appContext, intent)
+      ACTION_SEED_MP002_CREATE_PROFILE_ERROR -> handleSeedMp002CreateProfileError(appContext, intent)
+      ACTION_SEED_MP002_FOCUS_ADD_CONTROL -> handleSeedMp002FocusAddControl(appContext, intent)
+      ACTION_SEED_MP002_RESET -> handleSeedMp002Reset(appContext, intent)
       else -> Log.w(TAG, "LocalfixtureSeed: unknown action ${intent.action}")
     }
   }
@@ -239,6 +257,53 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
     }
     context.sendBroadcast(clearPluginState)
     Log.i(TAG, "LocalfixtureSeed: requested plugin debug state clear for $PLUGIN_ID; verifier should clear package data with pm clear before requesting POST_NOTIFICATIONS")
+  }
+
+  private fun handleSeedMp001UiState(context: Context, mode: String?, message: String?) {
+    when (mode) {
+      null -> {
+        org.thoughtcrime.securesms.spp.AndroidSignalHandlers.clearDebugSystemProperty("debug.rinq.mp001UiState")
+        org.thoughtcrime.securesms.spp.AndroidSignalHandlers.clearDebugSystemProperty("debug.rinq.mp001UiError")
+      }
+      else -> {
+        org.thoughtcrime.securesms.spp.AndroidSignalHandlers.setDebugSystemProperty("debug.rinq.mp001UiState", mode)
+        if (message.isNullOrEmpty()) {
+          org.thoughtcrime.securesms.spp.AndroidSignalHandlers.clearDebugSystemProperty("debug.rinq.mp001UiError")
+        } else {
+          org.thoughtcrime.securesms.spp.AndroidSignalHandlers.setDebugSystemProperty("debug.rinq.mp001UiError", message)
+        }
+      }
+    }
+    Log.i(TAG, "LocalfixtureSeed: MP001 ui_state mode=${mode ?: "<cleared>"} message=${message ?: "<null>"}")
+  }
+
+  private fun handleSeedMp002LoadingDelay(context: Context, source: Intent) {
+    val delayMs = source.getLongExtra("delay_ms", 4000L).coerceAtLeast(300L)
+    forwardPluginDebugSeed(context, source, ACTION_SEED_MP002_LOADING_DELAY)
+    Log.i(TAG, "LocalfixtureSeed: MP002 loading delay set delay_ms=$delayMs")
+  }
+
+  private fun handleSeedMp002CreateProfileError(context: Context, source: Intent) {
+    val message = source.getStringExtra("message")?.takeIf { it.isNotEmpty() } ?: "Unable to create profile."
+    PluginSystem.handlers.failNextCreateProfileForTest = true
+    forwardPluginDebugSeed(context, source, ACTION_SEED_MP002_CREATE_PROFILE_ERROR)
+    Log.i(TAG, "LocalfixtureSeed: MP002 createProfile error armed message=$message")
+  }
+
+  private fun handleSeedMp002FocusAddControl(context: Context, source: Intent) {
+    forwardPluginDebugSeed(context, source, ACTION_SEED_MP002_FOCUS_ADD_CONTROL)
+    Log.i(TAG, "LocalfixtureSeed: MP002 focus target reset to Add Account control")
+  }
+
+  private fun handleSeedMp002Reset(context: Context, source: Intent) {
+    PluginSystem.handlers.failNextCreateProfileForTest = false
+    forwardPluginDebugSeed(context, source, ACTION_SEED_MP002_RESET)
+    Log.i(TAG, "LocalfixtureSeed: MP002 state reset")
+  }
+
+  private fun forwardPluginDebugSeed(context: Context, source: Intent, action: String) {
+    context.sendBroadcast(buildPluginDebugIntent(action, source))
+    Log.i(TAG, "LocalfixtureSeed: forwarded $action to $PLUGIN_DEBUG_RECEIVER")
   }
 
   private fun handleSeedRequestPostNotifications(context: Context, source: Intent) {

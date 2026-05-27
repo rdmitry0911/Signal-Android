@@ -73,6 +73,17 @@ class AndroidSignalHandlers(
         /* best effort; verifier's cleanup phase clears toggles defensively */
       }
     }
+
+    @JvmStatic
+    internal fun setDebugSystemProperty(key: String, value: String) {
+      try {
+        val cls = Class.forName("android.os.SystemProperties")
+        val m = cls.getMethod("set", String::class.java, String::class.java)
+        m.invoke(null, key, value)
+      } catch (_: Throwable) {
+        /* best effort */
+      }
+    }
   }
 
   /** Set after PluginSystem.init() creates the connection manager. */
@@ -635,6 +646,23 @@ class AndroidSignalHandlers(
   }
 
   private fun handleListProfiles(): JsonElement {
+    val mp001UiState = if (org.thoughtcrime.securesms.BuildConfig.DEBUG) {
+      debugSystemProperty("debug.rinq.mp001UiState")
+    } else {
+      ""
+    }
+    if (mp001UiState == "error" || mp001UiState == "denied") {
+      Log.i(TAG, "AndroidSignalHandlers: listProfiles DEBUG-FORCED error for MP-001")
+      throw IllegalStateException("forced-test-failure: mp001 listProfiles")
+    }
+    if (mp001UiState == "loading") {
+      try {
+        Thread.sleep(350)
+      } catch (_: InterruptedException) {
+        /* best effort */
+      }
+    }
+
     val accounts = AccountContextManager.listAccounts(appContext)
     val activeId = AccountContextManager.getActiveAccountId(appContext)
     Log.i(TAG, "AndroidSignalHandlers: listProfiles count=${accounts.size}")

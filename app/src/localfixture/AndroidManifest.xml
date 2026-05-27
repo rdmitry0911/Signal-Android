@@ -98,6 +98,14 @@
                      toggles (fail_next_create_profile, fail_next_remount_profile)
                      consumed by sub-cases 2 + 3. -->
                 <action android:name="org.thoughtcrime.securesms.rinq.localfixture.TRIGGER_UI_ACTION" />
+                <!-- MP-002 add-profile UI acceptance seeds (closure
+                     rinq-ui-acceptance-impl-mp-002 v2): deterministic
+                     localfixture-only branches for loading, createProfile
+                     failure, accessibility focus reset, and clean reset. -->
+                <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_MP002_LOADING_DELAY" />
+                <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_MP002_CREATE_PROFILE_ERROR" />
+                <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_MP002_FOCUS_ADD_CONTROL" />
+                <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_MP002_RESET" />
                 <!-- MP-006 startup + pre-mount L3 proof (closure
                      rinq-mp-006-startup-premount-l3-proof v1): Case 2
                      missing-pointer setup deletes the donor active_account
