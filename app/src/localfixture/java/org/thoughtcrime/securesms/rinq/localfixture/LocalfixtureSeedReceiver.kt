@@ -164,6 +164,11 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
     const val ACTION_SEED_MP002_CREATE_PROFILE_ERROR = "$ACTION_PREFIX.SEED_MP002_CREATE_PROFILE_ERROR"
     const val ACTION_SEED_MP002_FOCUS_ADD_CONTROL = "$ACTION_PREFIX.SEED_MP002_FOCUS_ADD_CONTROL"
     const val ACTION_SEED_MP002_RESET = "$ACTION_PREFIX.SEED_MP002_RESET"
+    const val ACTION_SEED_MP003_LINK_DEVICE_DELAY = "$ACTION_PREFIX.SEED_MP003_LINK_DEVICE_DELAY"
+    const val ACTION_SEED_MP003_LINK_DEVICE_ERROR = "$ACTION_PREFIX.SEED_MP003_LINK_DEVICE_ERROR"
+    const val ACTION_SEED_MP003_GRANT_DENIED = "$ACTION_PREFIX.SEED_MP003_GRANT_DENIED"
+    const val ACTION_SEED_MP003_FOCUS_ACTIVATE_CONTROL = "$ACTION_PREFIX.SEED_MP003_FOCUS_ACTIVATE_CONTROL"
+    const val ACTION_SEED_MP003_RESET = "$ACTION_PREFIX.SEED_MP003_RESET"
     const val ACTION_SEED_MP004_FOCUS_SWITCH_CONTROL = "$ACTION_PREFIX.SEED_MP004_FOCUS_SWITCH_CONTROL"
     const val ACTION_SEED_MP004_RESET = "$ACTION_PREFIX.SEED_MP004_RESET"
     const val ACTION_SEED_MP009_LOADING_DELAY = "$ACTION_PREFIX.SEED_MP009_LOADING_DELAY"
@@ -219,6 +224,11 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
       ACTION_SEED_MP002_CREATE_PROFILE_ERROR -> handleSeedMp002CreateProfileError(appContext, intent)
       ACTION_SEED_MP002_FOCUS_ADD_CONTROL -> handleSeedMp002FocusAddControl(appContext, intent)
       ACTION_SEED_MP002_RESET -> handleSeedMp002Reset(appContext, intent)
+      ACTION_SEED_MP003_LINK_DEVICE_DELAY -> handleSeedMp003LinkDeviceDelay(appContext, intent)
+      ACTION_SEED_MP003_LINK_DEVICE_ERROR -> handleSeedMp003LinkDeviceError(appContext, intent)
+      ACTION_SEED_MP003_GRANT_DENIED -> handleSeedMp003GrantDenied(appContext, intent)
+      ACTION_SEED_MP003_FOCUS_ACTIVATE_CONTROL -> handleSeedMp003FocusActivateControl(appContext, intent)
+      ACTION_SEED_MP003_RESET -> handleSeedMp003Reset(appContext, intent)
       ACTION_SEED_MP004_FOCUS_SWITCH_CONTROL -> handleSeedMp004FocusSwitchControl(appContext, intent)
       ACTION_SEED_MP004_RESET -> handleSeedMp004Reset(appContext, intent)
       else -> Log.w(TAG, "LocalfixtureSeed: unknown action ${intent.action}")
@@ -308,6 +318,55 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
     PluginSystem.handlers.failNextCreateProfileForTest = false
     forwardPluginDebugSeed(context, source, ACTION_SEED_MP002_RESET)
     Log.i(TAG, "LocalfixtureSeed: MP002 state reset")
+  }
+
+  private fun handleSeedMp003LinkDeviceDelay(context: Context, source: Intent) {
+    val delayMs = source.getLongExtra("delay_ms", 400L).coerceAtLeast(300L)
+    org.thoughtcrime.securesms.spp.AndroidSignalHandlers.setDebugSystemProperty(
+      "debug.rinq.forceLinkDeviceDelayMs",
+      delayMs.toString()
+    )
+    forwardPluginDebugSeed(context, source, ACTION_SEED_MP003_LINK_DEVICE_DELAY)
+    Log.i(TAG, "LocalfixtureSeed: MP003 linkDevice delay armed delay_ms=$delayMs")
+  }
+
+  private fun handleSeedMp003LinkDeviceError(context: Context, source: Intent) {
+    val message = source.getStringExtra("message")?.takeIf { it.isNotEmpty() } ?: "forced-test-failure"
+    org.thoughtcrime.securesms.spp.AndroidSignalHandlers.setDebugSystemProperty(
+      "debug.rinq.forceLinkDeviceErrorOnce",
+      "true"
+    )
+    forwardPluginDebugSeed(context, source, ACTION_SEED_MP003_LINK_DEVICE_ERROR)
+    Log.i(TAG, "LocalfixtureSeed: MP003 linkDevice error armed message=$message")
+  }
+
+  private fun handleSeedMp003GrantDenied(context: Context, source: Intent) {
+    val message = source.getStringExtra("message")?.takeIf { it.isNotEmpty() } ?: "Grant required to link this account."
+    ManifestMutationCacheForTest.setOverrides(
+      PLUGIN_ID,
+      mapOf("signal/linkDevice" to false)
+    )
+    PluginSystem.grantPolicyForTest = TestGrantPolicy(
+      mapOf("signal/linkDevice" to "forced-test-denial")
+    )
+    PluginSystem.reinstallConnectionManagerForTest(context)
+    forwardPluginDebugSeed(context, source, ACTION_SEED_MP003_GRANT_DENIED)
+    Log.i(TAG, "LocalfixtureSeed: MP003 grant denied armed message=$message")
+  }
+
+  private fun handleSeedMp003FocusActivateControl(context: Context, source: Intent) {
+    forwardPluginDebugSeed(context, source, ACTION_SEED_MP003_FOCUS_ACTIVATE_CONTROL)
+    Log.i(TAG, "LocalfixtureSeed: MP003 focus target reset to activate/link control")
+  }
+
+  private fun handleSeedMp003Reset(context: Context, source: Intent) {
+    org.thoughtcrime.securesms.spp.AndroidSignalHandlers.clearDebugSystemProperty("debug.rinq.forceLinkDeviceDelayMs")
+    org.thoughtcrime.securesms.spp.AndroidSignalHandlers.clearDebugSystemProperty("debug.rinq.forceLinkDeviceErrorOnce")
+    ManifestMutationCacheForTest.setOverrides(PLUGIN_ID, emptyMap())
+    PluginSystem.grantPolicyForTest = null
+    PluginSystem.reinstallConnectionManagerForTest(context)
+    forwardPluginDebugSeed(context, source, ACTION_SEED_MP003_RESET)
+    Log.i(TAG, "LocalfixtureSeed: MP003 state reset")
   }
 
   private fun handleSeedMp004FocusSwitchControl(context: Context, source: Intent) {

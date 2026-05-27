@@ -825,6 +825,22 @@ class AndroidSignalHandlers(
     val cm = connectionManager
       ?: return buildJsonObject { put("error", "Plugin system not initialized") }
 
+    if (org.thoughtcrime.securesms.BuildConfig.DEBUG) {
+      val delayMs = debugSystemProperty("debug.rinq.forceLinkDeviceDelayMs").toLongOrNull() ?: 0L
+      if (delayMs > 0L) {
+        clearDebugSystemProperty("debug.rinq.forceLinkDeviceDelayMs")
+        Log.i(TAG, "AndroidSignalHandlers: linkDevice DEBUG-DELAY delay_ms=$delayMs")
+        delay(delayMs)
+      }
+      if (debugSystemProperty("debug.rinq.forceLinkDeviceErrorOnce") == "true") {
+        clearDebugSystemProperty("debug.rinq.forceLinkDeviceErrorOnce")
+        Log.i(TAG, "AndroidSignalHandlers: linkDevice DEBUG-FORCED error-envelope")
+        return buildJsonObject {
+          put("error", "forced-test-failure")
+        }
+      }
+    }
+
     return try {
       LinkDeviceHandler.startLinking(appContext, params, cm)
     } catch (e: Exception) {

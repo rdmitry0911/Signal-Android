@@ -106,6 +106,16 @@
                 <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_MP002_CREATE_PROFILE_ERROR" />
                 <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_MP002_FOCUS_ADD_CONTROL" />
                 <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_MP002_RESET" />
+                <!-- MP-003 activate/link UI acceptance seeds (closure
+                     rinq-ui-acceptance-impl-mp-003 v1): deterministic
+                     localfixture-only branches for link-device delay, link
+                     error, grant-denied, accessibility focus reset, and
+                     clean reset. -->
+                <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_MP003_LINK_DEVICE_DELAY" />
+                <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_MP003_LINK_DEVICE_ERROR" />
+                <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_MP003_GRANT_DENIED" />
+                <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_MP003_FOCUS_ACTIVATE_CONTROL" />
+                <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_MP003_RESET" />
                 <!-- MP-006 startup + pre-mount L3 proof (closure
                      rinq-mp-006-startup-premount-l3-proof v1): Case 2
                      missing-pointer setup deletes the donor active_account
