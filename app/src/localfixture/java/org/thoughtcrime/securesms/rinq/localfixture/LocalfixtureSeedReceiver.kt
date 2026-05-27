@@ -16,6 +16,7 @@ import org.thoughtcrime.securesms.dependencies.AppDependencies
 import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.messages.MessageDecryptor
 import org.thoughtcrime.securesms.messages.protocol.BufferedProtocolStore
+import org.thoughtcrime.securesms.spp.AndroidSignalHandlers
 import org.signal.spp.host.DeniedCapability
 import org.signal.spp.host.GrantPolicy
 import org.signal.spp.host.GrantPolicyResult
@@ -171,6 +172,11 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
     const val ACTION_SEED_MP003_RESET = "$ACTION_PREFIX.SEED_MP003_RESET"
     const val ACTION_SEED_MP004_FOCUS_SWITCH_CONTROL = "$ACTION_PREFIX.SEED_MP004_FOCUS_SWITCH_CONTROL"
     const val ACTION_SEED_MP004_RESET = "$ACTION_PREFIX.SEED_MP004_RESET"
+    const val ACTION_SEED_MP004_DEVICE_SET_DEFAULT_FAIL = "$ACTION_PREFIX.SEED_MP004_DEVICE_SET_DEFAULT_FAIL"
+    const val ACTION_SEED_MP004_DEVICE_REMOUNT_FAIL = "$ACTION_PREFIX.SEED_MP004_DEVICE_REMOUNT_FAIL"
+    const val ACTION_SEED_MP004_DEVICE_FOCUS_SWITCH_CONTROL = "$ACTION_PREFIX.SEED_MP004_DEVICE_FOCUS_SWITCH_CONTROL"
+    const val ACTION_SEED_MP004_DEVICE_SEED_PENDING_FOR_B = "$ACTION_PREFIX.SEED_MP004_DEVICE_SEED_PENDING_FOR_B"
+    const val ACTION_SEED_MP004_DEVICE_RESET = "$ACTION_PREFIX.SEED_MP004_DEVICE_RESET"
     const val ACTION_SEED_MP009_LOADING_DELAY = "$ACTION_PREFIX.SEED_MP009_LOADING_DELAY"
     const val ACTION_SEED_MP009_RENDER_ERROR = "$ACTION_PREFIX.SEED_MP009_RENDER_ERROR"
     const val ACTION_SEED_MP009_EMPTY_STATE = "$ACTION_PREFIX.SEED_MP009_EMPTY_STATE"
@@ -231,6 +237,11 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
       ACTION_SEED_MP003_RESET -> handleSeedMp003Reset(appContext, intent)
       ACTION_SEED_MP004_FOCUS_SWITCH_CONTROL -> handleSeedMp004FocusSwitchControl(appContext, intent)
       ACTION_SEED_MP004_RESET -> handleSeedMp004Reset(appContext, intent)
+      ACTION_SEED_MP004_DEVICE_SET_DEFAULT_FAIL -> handleSeedMp004DeviceSetDefaultFail(appContext, intent)
+      ACTION_SEED_MP004_DEVICE_REMOUNT_FAIL -> handleSeedMp004DeviceRemountFail(appContext, intent)
+      ACTION_SEED_MP004_DEVICE_FOCUS_SWITCH_CONTROL -> handleSeedMp004DeviceFocusSwitchControl(appContext, intent)
+      ACTION_SEED_MP004_DEVICE_SEED_PENDING_FOR_B -> handleSeedMp004DeviceSeedPendingForB(appContext, intent)
+      ACTION_SEED_MP004_DEVICE_RESET -> handleSeedMp004DeviceReset(appContext, intent)
       else -> Log.w(TAG, "LocalfixtureSeed: unknown action ${intent.action}")
     }
   }
@@ -377,6 +388,44 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
   private fun handleSeedMp004Reset(context: Context, source: Intent) {
     forwardPluginDebugSeed(context, source, ACTION_SEED_MP004_RESET)
     Log.i(TAG, "LocalfixtureSeed: MP004 state reset")
+  }
+
+  private fun handleSeedMp004DeviceSetDefaultFail(context: Context, source: Intent) {
+    AndroidSignalHandlers.setDebugSystemProperty("debug.rinq.forceSetDefaultFailOnce", "true")
+    Log.i(TAG, "LocalfixtureSeed: MP004 device setDefault failure armed")
+  }
+
+  private fun handleSeedMp004DeviceRemountFail(context: Context, source: Intent) {
+    AndroidSignalHandlers.setDebugSystemProperty("debug.rinq.forceRemountInitiationFailOnce", "true")
+    Log.i(TAG, "LocalfixtureSeed: MP004 device remount failure armed")
+  }
+
+  private fun handleSeedMp004DeviceFocusSwitchControl(context: Context, source: Intent) {
+    forwardPluginDebugSeed(context, source, ACTION_SEED_MP004_FOCUS_SWITCH_CONTROL)
+    Log.i(TAG, "LocalfixtureSeed: MP004 device focus target reset to switch control")
+  }
+
+  private fun handleSeedMp004DeviceSeedPendingForB(context: Context, source: Intent) {
+    val bHash = AccountContextManager.aciHash("00000000-0000-4000-8000-000000000B02")
+    val active = AccountContextManager.getActiveAccountId(context)
+    if (active != bHash) {
+      Log.w(TAG, "LocalfixtureSeed: MP004 device pending seed skipped active_account=$active expected=$bHash")
+      return
+    }
+    val payload = source.getStringExtra("payload") ?: "mp004-device-pending-for-b"
+    val seedIntent = Intent(ACTION_SEED_DECRYPTABLE_PENDING_ENVELOPE).apply {
+      putExtra("aci_hash", bHash)
+      putExtra("payload", payload)
+    }
+    handleSeedDecryptableEnvelope(context, seedIntent)
+    Log.i(TAG, "LocalfixtureSeed: MP004 device pending seeded for B hash=$bHash payload=$payload")
+  }
+
+  private fun handleSeedMp004DeviceReset(context: Context, source: Intent) {
+    AndroidSignalHandlers.clearDebugSystemProperty("debug.rinq.forceSetDefaultFailOnce")
+    AndroidSignalHandlers.clearDebugSystemProperty("debug.rinq.forceRemountInitiationFailOnce")
+    forwardPluginDebugSeed(context, source, ACTION_SEED_MP004_RESET)
+    Log.i(TAG, "LocalfixtureSeed: MP004 device state reset")
   }
 
   private fun forwardPluginDebugSeed(context: Context, source: Intent, action: String) {
