@@ -136,6 +136,12 @@
             </intent-filter>
         </receiver>
 
+        <activity
+            android:name="org.thoughtcrime.securesms.rinq.localfixture.SettingsPageEntryActivity"
+            android:exported="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.NoDisplay" />
+
     </application>
 
 </manifest>

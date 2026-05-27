@@ -111,8 +111,10 @@ sealed class MainNavigationDetailLocation : Parcelable {
   /**
    * ANDROID_UI_E2E_001 substrate slice A4a-bis — content displayed
    * while the user is navigating the Plugins tab. The
-   * `PluginUi(pluginId, pluginName)` route opens the host-rendered
-   * plugin descriptor screen for the tapped tile. Donor-side
+   * `PluginUi(pluginId, pluginName, slot)` route opens the
+   * host-rendered plugin descriptor screen for the tapped tile.
+   * `slot` defaults to `navigation.tab`; callers can supply
+   * `settings.page` for the MP-009 settings surface. Donor-side
    * generic substrate; plugin policy stays in the plugin.
    */
   @Parcelize
@@ -121,7 +123,8 @@ sealed class MainNavigationDetailLocation : Parcelable {
     @Serializable
     data class PluginUi(
       val pluginId: String,
-      val pluginName: String
+      val pluginName: String,
+      val slot: String = "navigation.tab"
     ) : Plugins() {
       @Transient
       @IgnoredOnParcel

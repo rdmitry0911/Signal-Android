@@ -22,7 +22,8 @@ fun NavGraphBuilder.pluginsNavGraphBuilder() {
     org.signal.spp.ui.PluginDetailScreen(
       pluginId = args.pluginId,
       pluginName = args.pluginName,
-      connectionManager = PluginSystem.connectionManager
+      connectionManager = PluginSystem.connectionManager,
+      slot = args.slot
     )
   }
 }

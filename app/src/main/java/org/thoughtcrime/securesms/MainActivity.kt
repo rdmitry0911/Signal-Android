@@ -78,6 +78,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import io.reactivex.rxjava3.subjects.PublishSubject
 import io.reactivex.rxjava3.subjects.Subject
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.filter
@@ -141,6 +142,7 @@ import org.thoughtcrime.securesms.main.MainNavigationBar
 import org.thoughtcrime.securesms.main.MainNavigationDetailLocation
 import org.thoughtcrime.securesms.main.MainNavigationDetailLocationEffect
 import org.thoughtcrime.securesms.main.MainNavigationListLocation
+import org.thoughtcrime.securesms.main.SettingsPageNavigationGlue
 import org.thoughtcrime.securesms.main.MainNavigationRail
 import org.thoughtcrime.securesms.main.MainNavigationViewModel
 import org.thoughtcrime.securesms.main.MainSnackbar
@@ -251,6 +253,7 @@ class MainActivity : PassphraseRequiredActivity(), VoiceNoteMediaControllerOwner
 
   private var onFirstRender = false
   private var previousTopToastPopup: TopToastPopup? = null
+  private var consumedPendingSettingsPageLaunch = false
 
   private val mainBottomChromeCallback = BottomChromeCallback()
   private val megaphoneActionController = MainMegaphoneActionController()
@@ -895,6 +898,7 @@ class MainActivity : PassphraseRequiredActivity(), VoiceNoteMediaControllerOwner
   override fun onResume() {
     super.onResume()
     dynamicTheme.onResume(this)
+    maybeConsumePendingSettingsPageLaunch()
 
     toolbarViewModel.refresh()
 
@@ -1028,6 +1032,10 @@ class MainActivity : PassphraseRequiredActivity(), VoiceNoteMediaControllerOwner
   }
 
   private fun handleDeepLinkIntent(intent: Intent) {
+    SettingsPageNavigationGlue.extractPluginUiDestination(intent)?.let { destination ->
+      mainNavigationViewModel.goTo(MainNavigationListLocation.PLUGINS)
+      mainNavigationViewModel.goTo(destination)
+    }
     handleConversationIntent(intent)
     handleGroupLinkInIntent(intent)
     handleProxyInIntent(intent)
@@ -1035,6 +1043,26 @@ class MainActivity : PassphraseRequiredActivity(), VoiceNoteMediaControllerOwner
     handleCallLinkInIntent(intent)
     handleDonateReturnIntent(intent)
     handleQuickRestoreIntent(intent)
+  }
+
+  private fun maybeConsumePendingSettingsPageLaunch() {
+    if (consumedPendingSettingsPageLaunch || org.thoughtcrime.securesms.BuildConfig.FLAVOR_environment != "localfixture") {
+      return
+    }
+
+    lifecycleScope.launch {
+      repeat(30) {
+        val destination = SettingsPageNavigationGlue.consumePendingPluginUiDestination(this@MainActivity)
+        if (destination != null) {
+          consumedPendingSettingsPageLaunch = true
+          mainNavigationViewModel.goTo(MainNavigationListLocation.PLUGINS)
+          mainNavigationViewModel.goTo(destination)
+          return@launch
+        }
+
+        delay(200)
+      }
+    }
   }
 
   @SuppressLint("NewApi")

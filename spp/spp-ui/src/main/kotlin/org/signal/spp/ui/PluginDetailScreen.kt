@@ -22,10 +22,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.put
 import org.signal.spp.host.PluginConnectionManager
 import org.signal.spp.protocol.PluginMethods
 import org.signal.spp.protocol.UiDescriptor
@@ -113,8 +115,8 @@ fun PluginDetailScreen(
   slot: String = "navigation.tab",
   json: Json = DefaultJson
 ) {
-  var descriptor by remember(pluginId) { mutableStateOf<UiDescriptor?>(null) }
-  var loadError by remember(pluginId) { mutableStateOf<String?>(null) }
+  var descriptor by remember(pluginId, slot) { mutableStateOf<UiDescriptor?>(null) }
+  var loadError by remember(pluginId, slot) { mutableStateOf<String?>(null) }
   val coroutineScope = rememberCoroutineScope()
 
   /**
@@ -145,17 +147,31 @@ fun PluginDetailScreen(
     }
   }
 
-  LaunchedEffect(pluginId) {
-    val response = withContext(Dispatchers.IO) {
-      try {
-        connectionManager.sendToPlugin(pluginId, PluginMethods.REQUEST_INITIAL_UI, null)
-      } catch (e: Exception) {
-        loadError = e.message ?: "request failed"
-        null
+  LaunchedEffect(pluginId, slot) {
+    var response: org.signal.spp.protocol.JsonRpcResponse? = null
+    var lastError: String? = null
+    for (attempt in 0 until 20) {
+      response = withContext(Dispatchers.IO) {
+        try {
+          connectionManager.sendToPlugin(
+            pluginId,
+            PluginMethods.REQUEST_INITIAL_UI,
+            kotlinx.serialization.json.buildJsonObject { put("slot", slot) }
+          )
+        } catch (e: Exception) {
+          lastError = e.message ?: "request failed"
+          null
+        }
+      }
+      if (response != null || lastError != null) {
+        break
+      }
+      if (attempt < 19) {
+        delay(1000)
       }
     }
     if (response == null && loadError == null) {
-      loadError = "no response from plugin"
+      loadError = lastError ?: "no response from plugin"
     }
     val result = response?.result
     if (result != null) {
