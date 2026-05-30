@@ -144,6 +144,18 @@
                 <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_ENTRYPOINT_SHA_MISMATCH" />
                 <action android:name="org.thoughtcrime.securesms.rinq.localfixture.SEED_RUNTIME_PANIC_RENDER" />
             </intent-filter>
+            </receiver>
+
+        <receiver
+            android:name="org.thoughtcrime.securesms.rinq.localfixture.Mp004IpcFallbackTriggerReceiver"
+            android:exported="true"
+            android:enabled="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="org.thoughtcrime.securesms.rinq.localfixture.MP004_IPC_FALLBACK_UNKNOWN_ROUTE_KEY" />
+                <action android:name="org.thoughtcrime.securesms.rinq.localfixture.MP004_IPC_FALLBACK_EMPTY_DESCRIPTOR" />
+                <action android:name="org.thoughtcrime.securesms.rinq.localfixture.MP004_IPC_FALLBACK_UNSUPPORTED_DESCRIPTOR_TYPE" />
+            </intent-filter>
         </receiver>
 
         <activity
