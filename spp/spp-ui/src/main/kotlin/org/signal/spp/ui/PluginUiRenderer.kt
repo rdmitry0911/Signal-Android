@@ -1,6 +1,9 @@
 package org.signal.spp.ui
 
+import android.graphics.BitmapFactory
+import android.util.Base64
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
@@ -22,6 +26,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
 import org.signal.spp.protocol.ButtonStyle
 import org.signal.spp.protocol.TextStyle
@@ -140,13 +145,38 @@ private fun RenderComponent(component: UiComponent, onAction: (UiAction) -> Unit
     }
 
     is UiComponent.Image -> {
-      // Placeholder — full image loading would use Glide/Coil
-      Text("[Image: ${component.src}]", style = MaterialTheme.typography.bodySmall)
+      val bitmap = decodeDataUriBitmap(component.src)
+      if (bitmap != null) {
+        Image(
+          bitmap = bitmap.asImageBitmap(),
+          contentDescription = "Plugin image",
+          modifier = Modifier.size((component.width ?: 240).dp, (component.height ?: 240).dp)
+        )
+      } else {
+        Text("[Image: ${component.src}]", style = MaterialTheme.typography.bodySmall)
+      }
     }
 
     is UiComponent.Indicator -> {
       Text("● ${component.label ?: ""}", color = parseColor(component.color))
     }
+  }
+}
+
+private fun decodeDataUriBitmap(src: String): android.graphics.Bitmap? {
+  if (!src.startsWith("data:image/")) {
+    return null
+  }
+  val payload = src.substringAfter("base64,", missingDelimiterValue = "")
+  if (payload.isEmpty()) {
+    return null
+  }
+
+  return try {
+    val bytes = Base64.decode(payload, Base64.DEFAULT)
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+  } catch (_: Exception) {
+    null
   }
 }
 

@@ -23,6 +23,7 @@ fun NavGraphBuilder.pluginsNavGraphBuilder() {
       pluginId = args.pluginId,
       pluginName = args.pluginName,
       connectionManager = PluginSystem.connectionManager,
+      registry = PluginSystem.registry,
       slot = args.slot
     )
   }

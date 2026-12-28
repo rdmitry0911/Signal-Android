@@ -279,6 +279,7 @@ android {
     buildConfigField("String", "SIGNAL_CDSI_URL", "\"https://cdsi.signal.org\"")
     buildConfigField("String", "SIGNAL_SERVICE_STATUS_URL", "\"uptime.signal.org\"")
     buildConfigField("String", "SIGNAL_SVR2_URL", "\"https://svr2.signal.org\"")
+    buildConfigField("String", "LOCAL_SIGNAL_SERVER_BASE_URL", "\"\"")
     buildConfigField("String", "SIGNAL_SFU_URL", "\"https://sfu.voip.signal.org\"")
     buildConfigField("String", "SIGNAL_STAGING_SFU_URL", "\"https://sfu.staging.voip.signal.org\"")
     buildConfigField("String[]", "SIGNAL_SFU_INTERNAL_NAMES", "new String[]{\"Test\", \"Staging\", \"Development\"}")
@@ -568,6 +569,7 @@ android {
       buildConfigField("String", "SIGNAL_CDN3_URL", "\"http://10.0.2.2:8080\"")
       buildConfigField("String", "SIGNAL_CDSI_URL", "\"http://10.0.2.2:8080\"")
       buildConfigField("String", "SIGNAL_SVR2_URL", "\"http://10.0.2.2:8080\"")
+      buildConfigField("String", "LOCAL_SIGNAL_SERVER_BASE_URL", "\"http://10.0.2.2:8080\"")
 
       // SVR2 MRENCLAVE — mock placeholders for the test-server
       // profile. The fixture's SVR2 implementation accepts any
@@ -646,18 +648,14 @@ android {
 
       applicationIdSuffix = ".rinqrelease"
 
-      // rinq-release-packaging-multi-profile-live-binaries plan v6 / operator
-      // op_20260523T150607 §(1): for the first iteration the donor `rinqRelease`
-      // APK is signed by the standard Android debug keystore
-      // (`~/.android/debug.keystore`, alias `androiddebugkey`, or AGP's
-      // auto-generated default). The release-keystore wiring lower in this file
-      // (`signingConfigs { create("release") { ... } }` reading
-      // RINQ_DONOR_KEYSTORE) stays declared-but-unused so the future
-      // release-key follow-up closure can flip this line back to
-      // `signingConfigs.getByName("release")` with minimum diff. ProductFlavor#
-      // signingConfig still applies only to this flavor's variants — other
-      // flavors' release variants are unaffected.
-      signingConfig = signingConfigs.getByName("debug")
+      // rinq-release-packaging-multi-profile-live-binaries release-key
+      // follow-up: the donor `rinqRelease` APK uses the release signing config
+      // again, and the taskGraph guard at the bottom of this file fails fast
+      // when the operator-owned release key has not been provisioned.
+      //
+      // ProductFlavor#signingConfig still applies only to this flavor's
+      // variants — other flavors' release variants are unaffected.
+      signingConfig = signingConfigs.getByName("release")
 
       buildConfigField("String", "BUILD_ENVIRONMENT_TYPE", "\"RinqRelease\"")
       buildConfigField("String", "MOBILE_COIN_ENVIRONMENT", "\"mainnet\"")
@@ -1178,15 +1176,13 @@ abstract class CopyBenchmarkBackupTask : DefaultTask() {
   }
 }
 
-// rinq-release-packaging-multi-profile-live-binaries Slice A — fail-fast guard.
-// The donor release APK for the rinqRelease environment flavor MUST be signed
-// with a real release key; silent debug fallback for this variant is forbidden
-// by plan §6 ("Do not silently fall back to debug signing for the release
-// variant"). When the rinqRinqReleaseRelease build tasks are on the task graph,
-// we require RINQ_DONOR_KEYSTORE (env or rinq.donor.keystore gradle property)
-// to be set; otherwise the build fails before any APK is produced.
+// rinq-release-packaging-multi-profile-live-binaries release-key follow-up:
+// the donor release APK for the rinqRelease environment flavor MUST be signed
+// with a real release key. Silent debug fallback for this variant is forbidden
+// and missing operator-owned release-key material must fail the build before
+// any APK is produced.
 //
-// Two corrections vs. the initial guard (plan v4 §3 Slice A):
+// Two corrections vs. the original guard remain binding:
 //   (a) settings.gradle.kts:121 renames project(":app").name = "Signal-Android"
 //       — the donor's Gradle path is :Signal-Android, not :app. A guard pinned
 //       at :app:... never matches any task on the graph and is silently inert.
@@ -1195,43 +1191,50 @@ abstract class CopyBenchmarkBackupTask : DefaultTask() {
 //       See selectableVariants entry above for the full convention note.
 // Both corrections must remain in lockstep; reverting either re-disables the
 // guard.
-//
-// rinq-release-packaging-multi-profile-live-binaries plan v6 / operator
-// op_20260523T150607 §(1): GUARD BODY RETIRED for the first iteration.
-// Donor `rinqRelease` is debug-signed (see flavor.signingConfig flip above);
-// the release-key follow-up closure restores this guard (un-comments the
-// body below) and re-wires the `rinqRelease` flavor's signingConfig back to
-// `signingConfigs.getByName("release")` when a real release key is
-// provisioned. The block + task-name set are intentionally LEFT IN SOURCE so
-// the re-enable point + correct :Signal-Android:...RinqRinqReleaseRelease
-// task triplet are obvious to the future plan; do not delete.
 gradle.taskGraph.whenReady {
-  // op_20260523T150607 §(1) — intentional no-op for the first iteration.
-  // Re-enable verbatim when a real release key lands:
-  //
-  // val rinqReleaseTaskNames = setOf(
-  //   ":Signal-Android:assembleRinqRinqReleaseRelease",
-  //   ":Signal-Android:bundleRinqRinqReleaseRelease",
-  //   ":Signal-Android:packageRinqRinqReleaseRelease"
-  // )
-  // val onGraph = allTasks.any { task -> task.path in rinqReleaseTaskNames }
-  // if (onGraph) {
-  //   val keystore = providers.environmentVariable("RINQ_DONOR_KEYSTORE")
-  //     .orElse(providers.gradleProperty("rinq.donor.keystore"))
-  //     .orNull
-  //   if (keystore.isNullOrBlank()) {
-  //     throw GradleException(
-  //       """
-  //       |rinqRelease build requires a release signing key (plan §6 of
-  //       |rinq-release-packaging-multi-profile-live-binaries forbids silent
-  //       |debug-sign fallback for the donor release APK).
-  //       |
-  //       |Provide ONE of:
-  //       |  RINQ_DONOR_KEYSTORE=/path/to/keystore.jks  (env)
-  //       |  -Prinq.donor.keystore=/path/to/keystore.jks (gradle)
-  //       |plus the matching KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD pair.
-  //       """.trimMargin()
-  //     )
-  //   }
-  // }
+  val rinqReleaseTaskNames = setOf(
+    ":Signal-Android:assembleRinqRinqReleaseRelease",
+    ":Signal-Android:bundleRinqRinqReleaseRelease",
+    ":Signal-Android:packageRinqRinqReleaseRelease"
+  )
+  val onGraph = allTasks.any { task -> task.path in rinqReleaseTaskNames }
+  if (onGraph) {
+    val keystore = providers.environmentVariable("RINQ_DONOR_KEYSTORE")
+      .orElse(providers.gradleProperty("rinq.donor.keystore"))
+      .orNull
+    val keystorePassword = providers.environmentVariable("RINQ_DONOR_KEYSTORE_PASSWORD")
+      .orElse(providers.gradleProperty("rinq.donor.keystorePassword"))
+      .orNull
+    val keyAlias = providers.environmentVariable("RINQ_DONOR_KEY_ALIAS")
+      .orElse(providers.gradleProperty("rinq.donor.keyAlias"))
+      .orNull
+    val keyPassword = providers.environmentVariable("RINQ_DONOR_KEY_PASSWORD")
+      .orElse(providers.gradleProperty("rinq.donor.keyPassword"))
+      .orNull
+    val keystorePath = keystore?.takeIf { it.isNotBlank() }
+    val keystoreExists = keystorePath?.let { file(it).exists() } ?: false
+    if (keystorePath == null || !keystoreExists ||
+      keystorePassword.isNullOrBlank() ||
+      keyAlias.isNullOrBlank() ||
+      keyPassword.isNullOrBlank()
+    ) {
+      throw GradleException(
+        """
+        |rinqRelease build requires a release signing key.
+        |
+        |Provide ONE of:
+        |  RINQ_DONOR_KEYSTORE=/path/to/keystore.jks  (env)
+        |  -Prinq.donor.keystore=/path/to/keystore.jks (gradle)
+        |
+        |and the matching:
+        |  RINQ_DONOR_KEYSTORE_PASSWORD / -Prinq.donor.keystorePassword
+        |  RINQ_DONOR_KEY_ALIAS / -Prinq.donor.keyAlias
+        |  RINQ_DONOR_KEY_PASSWORD / -Prinq.donor.keyPassword
+        |
+        |Missing operator-owned release-key material must not fall back to a
+        |debug-signed donor release APK.
+        """.trimMargin()
+      )
+    }
+  }
 }

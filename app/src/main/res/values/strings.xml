@@ -2791,6 +2791,12 @@
     <string name="RegistrationActivity_a_verification_code_will_be_sent_to_this_number">A verification code will be sent to this number. Carrier rates may apply.</string>
     <!-- Text explaining to users that they will be receiving a verification for their phone number and that carrier rates could apply -->
     <string name="RegistrationActivity_you_will_receive_a_verification_code">You will receive a verification code. Carrier rates may apply.</string>
+    <string name="RegistrationActivity_use_mobile_number_signal_service">Use mobile number</string>
+    <string name="RegistrationActivity_use_domain_local_signal_server">Use domain</string>
+    <string name="RegistrationActivity_domain_name">Domain name</string>
+    <string name="RegistrationActivity_local_signal_server_base_url">Local Signal Server base URL</string>
+    <string name="RegistrationActivity_registration_selector_mobile_result">Mobile-number registration selected</string>
+    <string name="RegistrationActivity_registration_selector_domain_result">Local Signal Server registration selected%s</string>
     <!-- Hint text to select a country -->
     <string name="RegistrationActivity_select_a_country">Select a country</string>
     <!-- Hint text explaining that this is where the country code should go -->

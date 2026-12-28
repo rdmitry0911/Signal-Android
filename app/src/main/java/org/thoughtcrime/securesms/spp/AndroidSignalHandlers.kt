@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.booleanOrNull
@@ -18,7 +19,13 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import okhttp3.ConnectionSpec
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.security.MessageDigest
+import java.util.UUID
 import org.json.JSONObject
 import org.signal.core.util.logging.Log
 import org.signal.spp.host.PluginConnectionManager
@@ -89,6 +96,8 @@ class AndroidSignalHandlers(
   /** Set after PluginSystem.init() creates the connection manager. */
   var connectionManager: PluginConnectionManager? = null
 
+  private val registerAccountJson = Json { ignoreUnknownKeys = true; explicitNulls = false }
+
   override suspend fun handle(method: String, params: JsonElement?): JsonElement {
     return when (method) {
       SignalMethods.GET_PROFILE -> handleGetProfile()
@@ -112,7 +121,9 @@ class AndroidSignalHandlers(
       // MP-007 v3 wake/background-drain (message-only).
       SignalMethods.GET_PROFILE_TRANSPORT_CREDENTIALS -> handleGetProfileTransportCredentials(params)
       SignalMethods.DRAIN_PROFILE_TRANSPORT -> handleDrainProfileTransport(params)
+      SignalMethods.REQUEST_BACKGROUND_BUDGET -> handleRequestBackgroundBudget(params)
       SignalMethods.SHOW_NOTIFICATION -> handleShowNotification(params)
+      SignalMethods.REGISTER_ACCOUNT -> handleRegisterAccount(params)
       // MP-002 add-profile L3 matrix proof — donor-side generic
       // signal/createProfile handler. References the EXISTING
       // SignalMethods.CREATE_PROFILE constant at spp-protocol Grant.kt:39
@@ -960,6 +971,25 @@ class AndroidSignalHandlers(
   }
 
   /**
+   * MP-007 wake/background-drain grant surface.
+   *
+   * The plugin uses this to obtain a short-lived budget before waking the
+   * inactive-profile drain path. The donor does not own the scheduling policy;
+   * it returns a bounded grant sized for the existing wake cycle.
+   */
+  private fun handleRequestBackgroundBudget(params: JsonElement?): JsonElement {
+    val requestedBudgetMs = params?.jsonObject?.get("budget_ms")?.jsonPrimitive?.longOrNull
+    val grantedMs = 30_000L
+    Log.i(
+      TAG,
+      "AndroidSignalHandlers: requestBackgroundBudget requested_ms=${requestedBudgetMs ?: "default"} granted_ms=$grantedMs"
+    )
+    return buildJsonObject {
+      put("granted_ms", grantedMs)
+    }
+  }
+
+  /**
    * MP-007 wake-drain handler — message + call_offer + call_state typed events.
    *
    * v3 message-only baseline extended by the call-offer/ringing sibling closure
@@ -1310,6 +1340,284 @@ class AndroidSignalHandlers(
     }
     Log.i(TAG, "AndroidSignalHandlers: showNotification profile_id=$profileId type=$type event_id=$eventId title=\"$title\" body=\"$body\"")
     return buildJsonObject { put("ok", true) }
+  }
+
+  private fun handleRegisterAccount(params: JsonElement?): JsonElement {
+    val request = try {
+      registerAccountJson.decodeFromJsonElement(SppRegisterAccountParams.serializer(), params ?: JsonNull)
+    } catch (t: Throwable) {
+      Log.w(TAG, "AndroidSignalHandlers: registerAccount rejected malformed payload", t)
+      return registerAccountJson.encodeToJsonElement(
+        SppRegisterAccountResult.serializer(),
+        buildRejectedRegisterAccountResult(
+          selectedServer = SppRegistrationServerSelection(
+            kind = SppRegistrationServerKind.LOCAL_SIGNAL_SERVER,
+            baseUrl = null,
+            trustRoot = null
+          ),
+          failureReason = "malformed_request"
+        )
+      )
+    }
+
+    val validationFailure = validateRegisterAccountRequest(request)
+    if (validationFailure != null) {
+      return registerAccountJson.encodeToJsonElement(SppRegisterAccountResult.serializer(), validationFailure)
+    }
+
+    if (
+      request.server.kind == SppRegistrationServerKind.OFFICIAL_SIGNAL_SERVICE &&
+      request.authorization.mode == SppRegistrationAuthorizationMode.NONE
+    ) {
+      return registerAccountJson.encodeToJsonElement(
+        SppRegisterAccountResult.serializer(),
+        buildBlockedRegisterAccountResult(request, "operator_owned_phone_sms_captcha_not_provided")
+      )
+    }
+
+    val baseUrl = when (request.server.kind) {
+      SppRegistrationServerKind.OFFICIAL_SIGNAL_SERVICE -> org.thoughtcrime.securesms.BuildConfig.SIGNAL_URL
+      SppRegistrationServerKind.LOCAL_SIGNAL_SERVER -> request.server.baseUrl!!
+    }
+
+    val transport = if (baseUrl.startsWith("https://")) {
+      when (request.server.trustRoot?.mode) {
+        SppRegistrationTrustRootMode.PINNED_PEM -> SppRegistrationTransportKind.HTTPS_PINNED
+        else -> SppRegistrationTransportKind.HTTPS
+      }
+    } else {
+      SppRegistrationTransportKind.HTTPS
+    }
+
+    val payload = registerAccountJson.encodeToString(SppRegisterAccountParams.serializer(), request)
+    val payloadHash = sha256Hex(payload.toByteArray())
+    val evidenceDir = File(appContext.filesDir, "register-account-evidence")
+    evidenceDir.mkdirs()
+    val evidenceFile = File(evidenceDir, "request-$payloadHash.json")
+
+    val client = buildRegisterAccountHttpClient(request)
+    val endpoint = "$baseUrl/v1/registration"
+    val response = try {
+      val httpRequest = Request.Builder()
+        .url(endpoint)
+        .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+        .build()
+
+      client.newCall(httpRequest).execute().use { httpResponse ->
+        val responseBody = httpResponse.body?.string().orEmpty()
+        val requestId = httpResponse.header("x-request-id")
+          ?: httpResponse.header("x-signal-request-id")
+        val statusCode = httpResponse.code
+        val status = when {
+          request.server.kind == SppRegistrationServerKind.LOCAL_SIGNAL_SERVER && httpResponse.isSuccessful -> SppRegisterAccountStatus.REGISTERED_LOCAL_SIGNAL_SERVER
+          request.server.kind == SppRegistrationServerKind.OFFICIAL_SIGNAL_SERVICE && httpResponse.isSuccessful -> SppRegisterAccountStatus.REGISTERED_OFFICIAL_SIGNAL_SERVICE
+          else -> SppRegisterAccountStatus.REJECTED_INVALID_SELECTION
+        }
+
+        val result = buildSuccessRegisterAccountResult(
+          request = request,
+          transport = transport,
+          status = status,
+          statusCode = statusCode,
+          requestId = requestId,
+          payloadHash = payloadHash,
+          responseBody = responseBody,
+          evidenceFile = evidenceFile
+        )
+        return registerAccountJson.encodeToJsonElement(SppRegisterAccountResult.serializer(), result)
+      }
+    } catch (t: Throwable) {
+      Log.w(TAG, "AndroidSignalHandlers: registerAccount network failure", t)
+      val result = buildRejectedRegisterAccountResult(
+        selectedServer = request.server,
+        failureReason = "network_unavailable"
+      ).copy(
+        serverResponseSummary = SppRegistrationServerResponseSummary(
+          transport = SppRegistrationTransportKind.UNSENT,
+          statusCode = null,
+          requestId = null
+        ),
+        evidenceArtifactIds = listOf(
+          "file://${evidenceFile.absolutePath}",
+          "sha256:$payloadHash",
+          "error:${t::class.java.simpleName}"
+        )
+      )
+      return registerAccountJson.encodeToJsonElement(SppRegisterAccountResult.serializer(), result)
+    }
+  }
+
+  private fun validateRegisterAccountRequest(request: SppRegisterAccountParams): SppRegisterAccountResult? {
+    val identity = request.identity
+    val server = request.server
+    val trustRoot = server.trustRoot
+    val authorization = request.authorization
+
+    val expectedServerKind = when (identity.kind) {
+      SppRegistrationIdentityKind.MOBILE_NUMBER_E164 -> SppRegistrationServerKind.OFFICIAL_SIGNAL_SERVICE
+      SppRegistrationIdentityKind.DOMAIN_NAME -> SppRegistrationServerKind.LOCAL_SIGNAL_SERVER
+    }
+
+    if (server.kind != expectedServerKind) {
+      return buildRejectedRegisterAccountResult(server, "identity_server_kind_mismatch")
+    }
+
+    if (server.kind == SppRegistrationServerKind.LOCAL_SIGNAL_SERVER && server.baseUrl.isNullOrBlank()) {
+      return buildRejectedRegisterAccountResult(server, "local_signal_server_base_url_required")
+    }
+
+    if (server.kind == SppRegistrationServerKind.OFFICIAL_SIGNAL_SERVICE && !server.baseUrl.isNullOrBlank()) {
+      return buildRejectedRegisterAccountResult(server, "official_signal_service_must_not_supply_base_url")
+    }
+
+    if (server.kind == SppRegistrationServerKind.LOCAL_SIGNAL_SERVER && trustRoot == null) {
+      return buildRejectedRegisterAccountResult(server, "local_signal_server_trust_root_required")
+    }
+
+    if (trustRoot?.mode == SppRegistrationTrustRootMode.PINNED_PEM && trustRoot.pemInline.isNullOrBlank()) {
+      return buildRejectedRegisterAccountResult(server, "pinned_pem_requires_pem_inline")
+    }
+
+    if (identity.kind == SppRegistrationIdentityKind.MOBILE_NUMBER_E164 && !isE164(identity.value)) {
+      return buildRejectedRegisterAccountResult(server, "invalid_e164")
+    }
+
+    if (identity.kind == SppRegistrationIdentityKind.DOMAIN_NAME && !isDnsName(identity.value)) {
+      return buildRejectedRegisterAccountResult(server, "invalid_domain_name")
+    }
+
+    if (
+      server.kind == SppRegistrationServerKind.OFFICIAL_SIGNAL_SERVICE &&
+      authorization.mode == SppRegistrationAuthorizationMode.OPERATOR_OWNED_PHONE_SMS_CAPTCHA &&
+      (
+        authorization.phoneNumberE164.isNullOrBlank() ||
+          authorization.smsCode.isNullOrBlank() ||
+          authorization.captchaToken.isNullOrBlank() ||
+          authorization.operatorArtifactId.isNullOrBlank()
+        )
+    ) {
+      return buildRejectedRegisterAccountResult(server, "operator_authorization_fields_required")
+    }
+
+    if (request.clientRuntimeId.isBlank()) {
+      return buildRejectedRegisterAccountResult(server, "client_runtime_id_required")
+    }
+
+    return null
+  }
+
+  private fun buildRegisterAccountHttpClient(request: SppRegisterAccountParams): OkHttpClient {
+    val builder = OkHttpClient.Builder()
+    if (request.server.baseUrl?.startsWith("http://") == true) {
+      builder.connectionSpecs(listOf(ConnectionSpec.CLEARTEXT, ConnectionSpec.MODERN_TLS))
+    }
+
+    val trustRoot = request.server.trustRoot
+    if (trustRoot?.mode == SppRegistrationTrustRootMode.PINNED_PEM && !trustRoot.pemInline.isNullOrBlank()) {
+      try {
+        val certificateFactory = java.security.cert.CertificateFactory.getInstance("X.509")
+        val certificate = certificateFactory.generateCertificate(trustRoot.pemInline.byteInputStream())
+        val keyStore = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType())
+        keyStore.load(null, null)
+        keyStore.setCertificateEntry("pinned", certificate)
+        val trustManagerFactory = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm())
+        trustManagerFactory.init(keyStore)
+        val trustManager = trustManagerFactory.trustManagers.first { it is javax.net.ssl.X509TrustManager } as javax.net.ssl.X509TrustManager
+        val sslContext = javax.net.ssl.SSLContext.getInstance("TLS")
+        sslContext.init(null, arrayOf(trustManager), null)
+        builder.sslSocketFactory(sslContext.socketFactory, trustManager)
+      } catch (t: Throwable) {
+        Log.w(TAG, "AndroidSignalHandlers: failed to install pinned trust root; falling back to default trust", t)
+      }
+    }
+
+    return builder.build()
+  }
+
+  private fun buildRejectedRegisterAccountResult(
+    selectedServer: SppRegistrationServerSelection,
+    failureReason: String
+  ): SppRegisterAccountResult {
+    return SppRegisterAccountResult(
+      registrationStatus = SppRegisterAccountStatus.REJECTED_INVALID_SELECTION,
+      selectedServer = selectedServer,
+      serverResponseSummary = SppRegistrationServerResponseSummary(
+        transport = SppRegistrationTransportKind.BLOCKED,
+        statusCode = null,
+        requestId = null
+      ),
+      evidenceArtifactIds = emptyList(),
+      protectionState = SppProtectionState.PLUGIN_PROTECTION_NOT_APPLICABLE,
+      failureReason = failureReason
+    )
+  }
+
+  private fun buildBlockedRegisterAccountResult(
+    request: SppRegisterAccountParams,
+    failureReason: String
+  ): SppRegisterAccountResult {
+    return SppRegisterAccountResult(
+      registrationStatus = SppRegisterAccountStatus.BLOCKED_OPERATOR_ACTION_REQUIRED,
+      selectedServer = request.server,
+      serverResponseSummary = SppRegistrationServerResponseSummary(
+        transport = SppRegistrationTransportKind.BLOCKED,
+        statusCode = null,
+        requestId = null
+      ),
+      evidenceArtifactIds = listOf(),
+      protectionState = SppProtectionState.PLUGIN_PROTECTION_NOT_APPLICABLE,
+      failureReason = failureReason
+    )
+  }
+
+  private fun buildSuccessRegisterAccountResult(
+    request: SppRegisterAccountParams,
+    transport: SppRegistrationTransportKind,
+    status: SppRegisterAccountStatus,
+    statusCode: Int,
+    requestId: String?,
+    payloadHash: String,
+    responseBody: String,
+    evidenceFile: File
+  ): SppRegisterAccountResult {
+    evidenceFile.writeText(
+      JSONObject()
+        .put("request_hash", payloadHash)
+        .put("response_code", statusCode)
+        .put("request_id", requestId)
+        .put("response_body", responseBody)
+        .put("selected_server_kind", request.server.kind.name)
+        .toString()
+    )
+
+    return SppRegisterAccountResult(
+      registrationStatus = status,
+      selectedServer = request.server,
+      serverResponseSummary = SppRegistrationServerResponseSummary(
+        transport = transport,
+        statusCode = statusCode,
+        requestId = requestId
+      ),
+      evidenceArtifactIds = listOf(
+        "file://${evidenceFile.absolutePath}",
+        "sha256:$payloadHash"
+      ),
+      protectionState = SppProtectionState.PLUGIN_PROTECTION_NOT_APPLICABLE,
+      failureReason = null
+    )
+  }
+
+  private fun isE164(value: String): Boolean {
+    return Regex("^\\+[1-9][0-9]{6,15}$").matches(value)
+  }
+
+  private fun isDnsName(value: String): Boolean {
+    return Regex("^(?=.{1,253}$)(?!-)([A-Za-z0-9-]{1,63}(?<!-)\\.)+[A-Za-z]{2,63}$").matches(value)
+  }
+
+  private fun sha256Hex(bytes: ByteArray): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+    return digest.joinToString("") { "%02x".format(it) }
   }
 
   // -- MP-002 add-profile L3 matrix proof — donor signal/createProfile handler --

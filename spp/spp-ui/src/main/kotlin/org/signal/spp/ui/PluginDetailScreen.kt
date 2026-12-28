@@ -9,6 +9,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,6 +30,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.put
 import org.signal.spp.host.PluginConnectionManager
+import org.signal.spp.host.PluginRegistry
 import org.signal.spp.protocol.PluginMethods
 import org.signal.spp.protocol.UiDescriptor
 import org.signal.spp.protocol.decodeOnUiActionResult
@@ -85,23 +87,27 @@ import org.signal.spp.protocol.uiActionToOnUiActionParams
  *      `OnUiActionResult { updated_ui }` envelope AND the
  *      legacy direct-`UiDescriptor` shape; the resulting
  *      descriptor (if any) replaces local Compose state and
- *      the screen re-renders.
+ *      the screen re-renders. The same accepted descriptor is
+ *      also written into `PluginRegistry.uiSlots`, which gives
+ *      the donor a cache-backed uiSlot subscription point for
+ *      future push updates.
  *
  * Why request-response (not push-based): the Android SPP host
- * does not yet implement a `host/uiSlotUpdate` notification path
- * (the cache `PluginRegistry.uiSlots` is wired but no incoming
- * channel populates it). Calling `plugin/requestInitialUI` as a
- * request and consuming the immediate response keeps this slice
- * self-contained — A4a-bis does not require the eventual
- * notification-shape pipeline to land first. Push-based updates
- * (descriptor refresh on plugin state change) are deferred to a
- * future slice that adds `host/uiSlotUpdate` handling on Android.
+ * still uses the request/response loop for the initial render,
+ * but the returned descriptor is now cached in
+ * `PluginRegistry.uiSlots` and replayed through the same
+ * subscription path the future `host/uiSlotUpdate` push will
+ * use. Calling `plugin/requestInitialUI` as a request keeps
+ * this screen self-contained while still wiring the donor-side
+ * uiSlot cache so later descriptor refreshes can land without
+ * changing the renderer contract.
  */
 @Composable
 fun PluginDetailScreen(
   pluginId: String,
   pluginName: String,
   connectionManager: PluginConnectionManager,
+  registry: PluginRegistry,
   modifier: Modifier = Modifier,
   /**
    * Slot the descriptor came from. Forwarded to the plugin in the
@@ -118,6 +124,7 @@ fun PluginDetailScreen(
   var descriptor by remember(pluginId, slot) { mutableStateOf<UiDescriptor?>(null) }
   var loadError by remember(pluginId, slot) { mutableStateOf<String?>(null) }
   val coroutineScope = rememberCoroutineScope()
+  val pluginState by registry.plugins.collectAsState()
 
   /**
    * Apply a `plugin/onUIAction` response to the local
@@ -138,6 +145,7 @@ fun PluginDetailScreen(
         loadError = null
         if (updated != null) {
           descriptor = updated
+          registry.updateUiSlot(pluginId, slot, updated)
         }
       } catch (e: Exception) {
         loadError = "decode failed: ${e.message}"
@@ -176,7 +184,9 @@ fun PluginDetailScreen(
     val result = response?.result
     if (result != null) {
       descriptor = try {
-        json.decodeFromJsonElement(UiDescriptor.serializer(), result)
+        json.decodeFromJsonElement(UiDescriptor.serializer(), result).also { decoded ->
+          registry.updateUiSlot(pluginId, slot, decoded)
+        }
       } catch (e: Exception) {
         loadError = "decode failed: ${e.message}"
         null
@@ -195,7 +205,7 @@ fun PluginDetailScreen(
         .padding(bottom = 8.dp)
         .semantics { contentDescription = "Plugin detail header: $pluginName" }
     )
-    val currentDescriptor = descriptor
+    val currentDescriptor = pluginState[pluginId]?.uiSlots?.get(slot) ?: descriptor
     val currentError = loadError
     when {
       currentDescriptor != null -> {

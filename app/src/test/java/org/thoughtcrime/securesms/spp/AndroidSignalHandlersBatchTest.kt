@@ -139,6 +139,12 @@ class AndroidSignalHandlersBatchTest {
     assertThat(current["profile_id"]).isEqualTo(default["profile_id"])
   }
 
+  @Test
+  fun `requestBackgroundBudget returns a bounded grant`() {
+    val result = call(SignalMethods.REQUEST_BACKGROUND_BUDGET)
+    assertThat(result["granted_ms"]!!.jsonPrimitive.content.toLong()).isEqualTo(30_000L)
+  }
+
   // -- MP-005 canonical mounted-profile primitives --
 
   private val ACI_A = "00000000-0000-4000-8000-000000000A01"

@@ -37,6 +37,7 @@ object SignalMethods {
   const val LIST_ACCOUNTS = "signal/listAccounts"
   const val LIST_PROFILES = "signal/listProfiles"
   const val CREATE_PROFILE = "signal/createProfile"
+  const val REGISTER_ACCOUNT = "signal/registerAccount"
   const val OPEN_PROFILE = "signal/openProfile"
   const val DELETE_PROFILE = "signal/deleteProfile"
   const val READ_PROFILE_DB = "signal/readProfileDb"
@@ -91,6 +92,7 @@ object SignalMethods {
   // wake-time body decrypt; NO per-profile factory; NO mount swap.
   const val GET_PROFILE_TRANSPORT_CREDENTIALS = "signal/getProfileTransportCredentials"
   const val DRAIN_PROFILE_TRANSPORT = "signal/drainProfileTransport"
+  const val REQUEST_BACKGROUND_BUDGET = "signal/requestBackgroundBudget"
   // SHOW_NOTIFICATION already declared above at line 46 — first production use
   // ships with this closure for message-event notification dispatch.
 }

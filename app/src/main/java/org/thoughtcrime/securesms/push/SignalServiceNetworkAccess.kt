@@ -39,7 +39,7 @@ import java.util.Optional
  * Provides a [SignalServiceConfiguration] to be used with our service layer.
  * If you're looking for a place to start, look at [getConfiguration].
  */
-class SignalServiceNetworkAccess(context: Context) {
+class SignalServiceNetworkAccess(private val context: Context) {
   companion object {
     private val TAG = Log.tag(SignalServiceNetworkAccess::class.java)
 
@@ -333,6 +333,31 @@ class SignalServiceNetworkAccess(context: Context) {
         }
       }
     }
+  }
+
+  fun getConfigurationForBaseUrl(baseUrl: String): SignalServiceConfiguration {
+    val normalizedBaseUrl = baseUrl.trim().trimEnd('/')
+    val connectionSpec = if (normalizedBaseUrl.startsWith("http://")) ConnectionSpec.CLEARTEXT else null
+
+    return SignalServiceConfiguration(
+      signalServiceUrls = arrayOf(SignalServiceUrl(normalizedBaseUrl, null, serviceTrustStore, connectionSpec)),
+      signalCdnUrlMap = mapOf(
+        0 to arrayOf(SignalCdnUrl("$normalizedBaseUrl/cdn", serviceTrustStore)),
+        2 to arrayOf(SignalCdnUrl("$normalizedBaseUrl/cdn2", serviceTrustStore)),
+        3 to arrayOf(SignalCdnUrl("$normalizedBaseUrl/cdn3", serviceTrustStore))
+      ),
+      signalStorageUrls = arrayOf(SignalStorageUrl("$normalizedBaseUrl/storage", serviceTrustStore)),
+      signalCdsiUrls = arrayOf(SignalCdsiUrl("$normalizedBaseUrl/cdsi", serviceTrustStore)),
+      signalSvr2Urls = arrayOf(SignalSvr2Url("$normalizedBaseUrl/svr2", serviceTrustStore)),
+      networkInterceptors = interceptors,
+      dns = Optional.of(DNS),
+      signalProxy = Optional.empty(),
+      systemHttpProxy = Optional.ofNullable(getSystemHttpProxy(context)),
+      zkGroupServerPublicParams = zkGroupServerPublicParams,
+      genericServerPublicParams = genericServerPublicParams,
+      backupServerPublicParams = backupServerPublicParams,
+      censored = false
+    )
   }
 
   fun isCensored(): Boolean {

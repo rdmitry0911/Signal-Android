@@ -31,6 +31,7 @@ import androidx.navigation.fragment.findNavController
 import androidx.navigation.fragment.navArgs
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
+import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.textfield.TextInputEditText
 import com.google.i18n.phonenumbers.AsYouTypeFormatter
@@ -42,6 +43,7 @@ import org.signal.core.util.ThreadUtil
 import org.signal.core.util.getParcelableCompat
 import org.signal.core.util.isNotNullOrBlank
 import org.signal.core.util.logging.Log
+import org.thoughtcrime.securesms.BuildConfig
 import org.thoughtcrime.securesms.R
 import org.thoughtcrime.securesms.components.ViewBinderDelegate
 import org.thoughtcrime.securesms.databinding.FragmentRegistrationEnterPhoneNumberBinding
@@ -94,6 +96,13 @@ class EnterPhoneNumberFragment : LoggingFragment(R.layout.fragment_registration_
   private lateinit var phoneNumberInputLayout: TextInputEditText
   private lateinit var spinnerView: TextInputEditText
   private lateinit var countryPickerView: View
+  private lateinit var serverSelectorView: MaterialButtonToggleGroup
+  private lateinit var phoneFieldsView: View
+  private lateinit var domainFieldsView: View
+  private lateinit var registrationResultStateView: TextView
+  private lateinit var domainNameInput: TextInputEditText
+  private lateinit var serverBaseUrlInput: TextInputEditText
+  private lateinit var registrationIdentitySelectionController: RegistrationIdentitySelectionController
 
   private var currentPhoneNumberFormatter: AsYouTypeFormatter? = null
 
@@ -111,6 +120,25 @@ class EnterPhoneNumberFragment : LoggingFragment(R.layout.fragment_registration_
     phoneNumberInputLayout = binding.number.editText as TextInputEditText
     spinnerView = binding.countryCode.editText as TextInputEditText
     countryPickerView = binding.countryPicker
+    serverSelectorView = binding.serverSelector
+    phoneFieldsView = binding.phoneRegistrationFields
+    domainFieldsView = binding.domainRegistrationFields
+    registrationResultStateView = binding.registrationResultState
+    domainNameInput = binding.domainName.editText as TextInputEditText
+    serverBaseUrlInput = binding.serverBaseUrl.editText as TextInputEditText
+    registrationIdentitySelectionController = RegistrationIdentitySelectionController(
+      serverSelector = serverSelectorView,
+      phoneFields = phoneFieldsView,
+      domainFields = domainFieldsView,
+      resultState = registrationResultStateView
+    )
+
+    if (BuildConfig.LOCAL_SIGNAL_SERVER_BASE_URL.isNotBlank()) {
+      serverBaseUrlInput.setText(BuildConfig.LOCAL_SIGNAL_SERVER_BASE_URL)
+    }
+    registrationIdentitySelectionController.bind(baseUrlProvider = { serverBaseUrlInput.text })
+    domainNameInput.addTextChangedListener { registrationIdentitySelectionController.refresh() }
+    serverBaseUrlInput.addTextChangedListener { registrationIdentitySelectionController.refresh() }
 
     countryPickerView.setOnClickListener {
       moveToCountryPickerScreen()
@@ -601,6 +629,9 @@ class EnterPhoneNumberFragment : LoggingFragment(R.layout.fragment_registration_
     binding.countryCode.isEnabled = !showProgress
     binding.number.isEnabled = !showProgress
     countryPickerView.isEnabled = !showProgress
+    serverSelectorView.isEnabled = !showProgress
+    phoneFieldsView.isEnabled = !showProgress
+    domainFieldsView.isEnabled = !showProgress
     binding.cancelButton.visible = !showProgress && isReRegister
   }
 

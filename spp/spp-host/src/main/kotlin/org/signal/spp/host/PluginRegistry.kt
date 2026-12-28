@@ -1,8 +1,10 @@
 package org.signal.spp.host
 
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.serialization.json.JsonElement
+import kotlinx.coroutines.flow.asSharedFlow
 import org.signal.spp.protocol.GrantToken
 import org.signal.spp.protocol.PluginManifest
 import org.signal.spp.protocol.UiDescriptor
@@ -13,6 +15,13 @@ import java.util.concurrent.ConcurrentHashMap
  * Exposes reactive state for Compose UI.
  */
 class PluginRegistry {
+
+  data class UiSlotUpdate(
+    val pluginId: String,
+    val slot: String,
+    val slotInstanceId: String,
+    val uiDescriptor: UiDescriptor
+  )
 
   data class RegisteredPlugin(
     val manifest: PluginManifest,
@@ -26,6 +35,12 @@ class PluginRegistry {
 
   private val _plugins = MutableStateFlow<Map<String, RegisteredPlugin>>(emptyMap())
   val plugins: StateFlow<Map<String, RegisteredPlugin>> = _plugins
+
+  private val _uiSlotUpdates = MutableSharedFlow<UiSlotUpdate>(
+    replay = 1,
+    extraBufferCapacity = 32
+  )
+  val uiSlotUpdates: SharedFlow<UiSlotUpdate> = _uiSlotUpdates.asSharedFlow()
 
   // SPP grant-model extension (closure
   // rinq-spp-grant-model-extension-required-vs-optional-and-handshake-rejection
@@ -70,10 +85,28 @@ class PluginRegistry {
     }
   }
 
-  fun updateUiSlot(pluginId: String, slot: String, descriptor: UiDescriptor) {
+  fun updateUiSlot(
+    pluginId: String,
+    slot: String,
+    descriptor: UiDescriptor,
+    slotInstanceId: String = "${pluginId}::$slot"
+  ): Boolean {
+    val plugin = _plugins.value[pluginId] ?: return false
+    val provide = plugin.manifest.provides[slot] ?: return false
+    if (provide.slot != slot) return false
+
     _plugins.value = _plugins.value.mapValues { (id, p) ->
       if (id == pluginId) p.copy(uiSlots = p.uiSlots + (slot to descriptor)) else p
     }
+    _uiSlotUpdates.tryEmit(
+      UiSlotUpdate(
+        pluginId = pluginId,
+        slot = slot,
+        slotInstanceId = slotInstanceId,
+        uiDescriptor = descriptor
+      )
+    )
+    return true
   }
 
   fun getUiForSlot(slot: String): List<Pair<String, UiDescriptor>> {
