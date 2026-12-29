@@ -61,6 +61,7 @@ class AndroidSignalHandlersBatchTest {
     if (accountsRoot.exists()) accountsRoot.deleteRecursively()
     val markerFile = java.io.File(context.filesDir, "active_account")
     if (markerFile.exists()) markerFile.delete()
+    AccountContextManager.mountedId = null
     handlers = AndroidSignalHandlers(context)
   }
 
@@ -404,7 +405,7 @@ class AndroidSignalHandlersBatchTest {
     assertThat(AccountContextManager.getActiveAccountId(context)).isEqualTo(hash)
     assertThat(AccountContextManager.getCredentials(context, hash)!!.e164).isEqualTo("+15555550300")
     // null: the app keeps using its own directories.
-    assertThat(AccountContextManager.getMountDir(context) == null).isTrue()
+    assertThat(AccountContextManager.mount(context) == null).isTrue()
   }
 
   @Test
@@ -506,5 +507,96 @@ class AndroidSignalHandlersBatchTest {
     assertThat(json).isNotNull()
     assertThat(json!!.optInt("unread_count", -1)).isEqualTo(5)
     assertThat(json.optBoolean("ringing", false)).isTrue()
+  }
+
+  // -- deleteProfile --
+
+  private fun delete(profileId: String?): Boolean = try {
+    call(SignalMethods.DELETE_PROFILE, buildJsonObject { put("profile_id", profileId) })["deleted"]!!.jsonPrimitive.boolean
+  } catch (_: IllegalArgumentException) {
+    false
+  }
+
+  @Test
+  fun `deleteProfile removes the whole directory of a profile that is not open`() {
+    seedABActiveA()
+    seedPendingEnvelope(B_HASH, "envelope".toByteArray())
+    AccountContextManager.mount(context)
+    AccountContextManager.lastActiveAccountFile(context).writeText(B_HASH)
+
+    assertThat(delete(B_HASH)).isTrue()
+
+    assertThat(AccountContextManager.lastActiveAccountFile(context).exists()).isFalse()
+    val root = java.io.File(context.filesDir, "accounts")
+    assertThat(root.walk().none { B_HASH in it.path }).isTrue()
+    assertThat(AccountContextManager.listAccounts(context).map { AccountContextManager.aciHash(it.aci) }).isEqualTo(listOf(A_HASH))
+    assertThat(delete(B_HASH)).isFalse()
+  }
+
+  @Test
+  fun `deleteProfile refuses the open profile and the one that opens next`() {
+    seedABActiveA()
+    AccountContextManager.mount(context)
+    assertThat(delete(A_HASH)).isFalse()
+
+    AccountContextManager.setActiveAccountId(context, B_HASH)
+    assertThat(delete(A_HASH)).isFalse()
+    assertThat(delete(B_HASH)).isFalse()
+    assertThat(AccountContextManager.listAccounts(context).size).isEqualTo(2)
+  }
+
+  @Test
+  fun `deleteProfile refuses the account of the app itself`() {
+    seedABActiveA()
+    AccountContextManager.setUsesStandardLocation(context, B_HASH)
+    assertThat(delete(B_HASH)).isFalse()
+    assertThat(AccountContextManager.getCredentials(context, B_HASH)).isNotNull()
+  }
+
+  @Test
+  fun `deleteProfile does not leave the accounts directory`() {
+    seedABActiveA()
+    val outside = java.io.File(context.filesDir, "outside").apply { mkdirs() }
+    val file = java.io.File(outside, "file").apply { writeText("x") }
+
+    for (id in listOf(null, "", ".", "..", "../outside", "accounts", outside.absolutePath)) {
+      assertThat(delete(id)).isFalse()
+    }
+
+    // A link in place of a profile, and a link inside of one.
+    val accounts = java.io.File(context.filesDir, "accounts")
+    java.nio.file.Files.createSymbolicLink(java.io.File(accounts, "0123456789abcdef").toPath(), outside.toPath())
+    assertThat(delete("0123456789abcdef")).isFalse()
+    java.nio.file.Files.createSymbolicLink(java.io.File(accounts, "$B_HASH/link").toPath(), outside.toPath())
+    assertThat(delete(B_HASH)).isTrue()
+
+    assertThat(file.exists()).isTrue()
+    outside.deleteRecursively()
+  }
+
+  @Test
+  fun `an interrupted deletion is finished at the next start`() {
+    seedABActiveA()
+    val accounts = java.io.File(context.filesDir, "accounts")
+    val rest = java.io.File(accounts, ".deleted/$B_HASH-1").apply { mkdirs() }
+    java.io.File(rest, "credentials.json").writeText("{}")
+
+    AccountContextManager.finishDeletions(context)
+
+    assertThat(java.io.File(accounts, ".deleted").exists()).isFalse()
+    assertThat(AccountContextManager.listAccounts(context).size).isEqualTo(2)
+  }
+
+  @Test
+  fun `the copy of the drain is removed once its event is imported, not before`() {
+    seedABActiveA()
+    val consumed = java.io.File(AccountContextManager.accountDir(context, A_HASH), "inbound_transport_queue_consumed").apply { mkdirs() }
+    java.io.File(consumed, "1.bin").writeText("envelope-one")
+    java.io.File(consumed, "2.bin").writeText("envelope-two")
+    seedPendingEnvelope(A_HASH, "envelope-one".toByteArray(), 1L)
+
+    call(SignalMethods.IMPORT_PENDING_PROFILE_EVENTS, buildJsonObject { put("profile_id", A_HASH) })
+
+    assertThat(consumed.list()!!.toList()).isEqualTo(listOf("2.bin"))
   }
 }

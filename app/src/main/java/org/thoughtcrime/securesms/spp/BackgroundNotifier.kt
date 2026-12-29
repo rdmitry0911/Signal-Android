@@ -42,7 +42,7 @@ object BackgroundNotifier {
 
     val id = notificationId(profileId, isCall)
     val intent = MainActivity.clearTop(context)
-    PluginSystem.discoveredPlugins.firstOrNull()?.manifest?.plugin?.let { intent.putPluginUiDestination(it.id, it.name) }
+    PluginSystem.accountManagerPlugin()?.manifest?.plugin?.let { intent.putPluginUiDestination(it.id, it.name) }
 
     val notification = NotificationCompat.Builder(context, channel)
       .setSmallIcon(R.drawable.ic_notification)

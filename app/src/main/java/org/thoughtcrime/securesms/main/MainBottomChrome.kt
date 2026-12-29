@@ -84,7 +84,8 @@ fun MainBottomChrome(
       }
     }
 
-    if (state.mainToolbarMode == MainToolbarMode.FULL) {
+    // They are about chats, and would cover the list of the plugins.
+    if (state.mainToolbarMode == MainToolbarMode.FULL && state.destination != MainNavigationListLocation.PLUGINS) {
       MainMegaphoneContainer(
         state = state.megaphoneState,
         controller = megaphoneActionController,

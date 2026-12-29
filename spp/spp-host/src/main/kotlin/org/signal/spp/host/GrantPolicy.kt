@@ -22,9 +22,8 @@ import java.util.concurrent.ConcurrentHashMap
  *     entry-guard logs `MP011_PREREQ_FEATURE_DEGRADED_<cap>_denied_*` and
  *     returns without invoking the donor surface).
  *
- * Production wiring uses [DefaultGrantPolicy] which grants every
- * manifest-declared capability and reports the manifest classification
- * verbatim. Localfixture tests substitute a `TestGrantPolicy` (defined in
+ * Production wiring uses [PluginApprovals], which grants what the user
+ * approved. Localfixture tests substitute a `TestGrantPolicy` (defined in
  * the localfixture sourceSet's `LocalfixtureSeedReceiver`) that respects
  * the manifest-driven classification but applies a deny-list from a seed
  * action so the verifier can exercise the four-bucket outcomes
@@ -38,35 +37,19 @@ import java.util.concurrent.ConcurrentHashMap
  * BOTH paths see the same mutated PluginManifest.
  */
 interface GrantPolicy {
-  fun evaluate(pluginId: String, manifest: PluginManifest): GrantPolicyResult
+  fun evaluate(plugin: PluginDiscovery.DiscoveredPlugin): GrantPolicyResult
 }
 
 data class GrantPolicyResult(
   val grantedRequired: Set<String>,
   val grantedOptional: Set<String>,
   val deniedRequired: List<DeniedCapability>,
-  val deniedOptional: List<DeniedCapability>
+  val deniedOptional: List<DeniedCapability>,
+  /** False if the user did not allow this plugin at all. It is then not bound, whatever it requests. */
+  val approved: Boolean = true
 )
 
 data class DeniedCapability(val capability: String, val denialReason: String)
-
-/**
- * Production default: grant every manifest-declared request; classify each
- * by `manifest.requests[cap].required` (true → grantedRequired, false →
- * grantedOptional). Denial sets are always empty.
- */
-object DefaultGrantPolicy : GrantPolicy {
-  override fun evaluate(pluginId: String, manifest: PluginManifest): GrantPolicyResult {
-    val required = manifest.requests.filterValues { it.required }.keys.toSet()
-    val optional = manifest.requests.filterValues { !it.required }.keys.toSet()
-    return GrantPolicyResult(
-      grantedRequired = required,
-      grantedOptional = optional,
-      deniedRequired = emptyList(),
-      deniedOptional = emptyList()
-    )
-  }
-}
 
 /**
  * Localfixture-only manifest-mutation cache (closure

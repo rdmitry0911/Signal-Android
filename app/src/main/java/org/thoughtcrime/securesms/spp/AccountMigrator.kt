@@ -44,6 +44,7 @@ object AccountMigrator {
       )
     )
     AccountContextManager.setActiveAccountId(context, aciHash)
+    AccountContextManager.mountedId = aciHash
     Log.i(TAG, "Adopted the registered account as profile $aciHash")
   }
 

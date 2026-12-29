@@ -5,6 +5,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Credentials
@@ -86,9 +88,12 @@ object InactiveAccountDrainer {
     val callPushCorrelationEligible: Boolean = accountsSnapshot.size == 1
   }
 
-  suspend fun drainAll(context: Context) {
+  // The server keeps only one connection per device, so two drains would interrupt each other.
+  private val drainMutex = Mutex()
+
+  suspend fun drainAll(context: Context, reason: String = "push") = drainMutex.withLock {
     val accounts = AccountContextManager.getInactiveAccounts(context)
-    if (accounts.isEmpty()) return
+    if (accounts.isEmpty()) return@withLock
 
     // MP-007 production-call-push-metadata-threading v2 — capture the
     // immutable session snapshot once BEFORE any drainAccount coroutine
@@ -103,7 +108,7 @@ object InactiveAccountDrainer {
           try {
             drainAccount(context, account, sessionSnapshot)
           } catch (e: Exception) {
-            Log.w(TAG, "Failed to drain ${account.e164}", e)
+            Log.w(TAG, "Failed to drain ${AccountContextManager.aciHash(account.aci)}", e)
           }
           AccountContextManager.accountDir(context, AccountContextManager.aciHash(account.aci))
             .resolve("inbound_transport_queue").list()?.isNotEmpty() == true
@@ -111,9 +116,9 @@ object InactiveAccountDrainer {
       }.awaitAll().any { it }
     }
 
-    // The wake of this push reached the plugin before the messages did.
+    // An earlier wake reached the plugin before the messages did.
     if (stored) {
-      PluginSystem.notifyAllPluginsOnWake(context, "push")
+      PluginSystem.notifyAllPluginsOnWake(context, reason)
     }
   }
 
@@ -160,7 +165,7 @@ object InactiveAccountDrainer {
 
       ws = client.newWebSocket(request, object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
-          Log.i(TAG, "Connected to drain ${account.e164}")
+          Log.i(TAG, "Connected to drain $aciHash")
           connected.countDown()
         }
 
@@ -176,7 +181,7 @@ object InactiveAccountDrainer {
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-          Log.w(TAG, "WebSocket failure for ${account.e164}", t)
+          Log.w(TAG, "WebSocket failure for $aciHash", t)
           connected.countDown()
           incomingQueue.offer(POISON_PILL)
         }
@@ -188,7 +193,7 @@ object InactiveAccountDrainer {
 
       // Wait for connection
       if (!connected.await(10, TimeUnit.SECONDS)) {
-        Log.w(TAG, "Timeout connecting to drain ${account.e164}")
+        Log.w(TAG, "Timeout connecting to drain $aciHash")
         return
       }
 
@@ -204,16 +209,28 @@ object InactiveAccountDrainer {
 
         // Store BEFORE ACK (crash safety)
         val serverTimestamp = System.currentTimeMillis()
-        PendingEnvelopeStore.store(context, aciHash, body, serverTimestamp)
+        val stored = synchronized(AccountContextManager.lock) {
+          AccountContextManager.getCredentials(context, aciHash) != null && run {
+            PendingEnvelopeStore.store(context, aciHash, body, serverTimestamp)
+            true
+          }
+        }
+        if (!stored) {
+          Log.i(TAG, "Stopped the drain of $aciHash: it was deleted")
+          break
+        }
 
         // MP-007 production-call-push-metadata-threading v2 — per-envelope
         // additive: write to inbound_transport_queue (always); attempt
         // call-push correlation only under deterministic snapshot + sequential
         // gates; updates per-coroutine counter on success.
-        envelopesCorrelatedThisDrain = processEnvelopeAdditive(
-          context, aciHash, body, serverTimestamp,
-          sessionSnapshot, envelopesCorrelatedThisDrain
-        )
+        envelopesCorrelatedThisDrain = synchronized(AccountContextManager.lock) {
+          if (AccountContextManager.getCredentials(context, aciHash) == null) return@synchronized envelopesCorrelatedThisDrain
+          processEnvelopeAdditive(
+            context, aciHash, body, serverTimestamp,
+            sessionSnapshot, envelopesCorrelatedThisDrain
+          )
+        }
 
         // Classify for notifications (urgent && isMessage hasCallOffer
         // heuristic REMOVED per v2 plan B.3 — the plugin now owns
@@ -237,7 +254,7 @@ object InactiveAccountDrainer {
     if (!PluginSystem.hasMultiProfilePluginConnected(context)) {
       if (messageCount > 0) {
         BackgroundNotifier.showNewMessages(context, account, messageCount)
-        Log.i(TAG, "Drained $messageCount message(s) for ${account.e164} (legacy fallback)")
+        Log.i(TAG, "Drained $messageCount message(s) for $aciHash (legacy fallback)")
       }
     }
     // BackgroundNotifier.showIncomingCall REMOVED entirely per v2 §B.3.

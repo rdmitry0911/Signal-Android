@@ -27,16 +27,22 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.signal.spp.host.PluginApprovals
 import org.signal.spp.host.PluginDiscovery
 
 /**
@@ -46,6 +52,9 @@ private const val PLUGIN_CATALOG_URL = "https://abxdev.com/downloads#rinq-plugin
 
 @Composable
 fun PluginTabScreen(
+  approvals: PluginApprovals,
+  onAllow: suspend (plugin: PluginDiscovery.DiscoveredPlugin, switchedOff: Set<String>) -> Unit,
+  onRefuse: suspend (plugin: PluginDiscovery.DiscoveredPlugin) -> Unit,
   modifier: Modifier = Modifier,
   /**
    * ANDROID_UI_E2E_001 substrate slice A4a-bis — invoked when the
@@ -61,8 +70,36 @@ fun PluginTabScreen(
   val context = LocalContext.current
   var plugins by remember { mutableStateOf<List<PluginDiscovery.DiscoveredPlugin>>(emptyList()) }
 
-  LaunchedEffect(Unit) {
-    plugins = PluginDiscovery(context).discoverPlugins()
+  var asked by remember { mutableStateOf<PluginDiscovery.DiscoveredPlugin?>(null) }
+  val decisions by approvals.decisions.collectAsState()
+  val scope = rememberCoroutineScope()
+
+  // Again after returning from the installer.
+  LifecycleResumeEffect(Unit) {
+    scope.launch { plugins = withContext(Dispatchers.IO) { PluginDiscovery(context).discoverPlugins() } }
+    onPauseOrDispose { }
+  }
+
+  asked?.let { plugin ->
+    PluginConsentScreen(
+      plugin = plugin,
+      approvals = approvals,
+      onAllow = { switchedOff ->
+        scope.launch {
+          onAllow(plugin, switchedOff)
+          asked = null
+        }
+      },
+      onRefuse = {
+        scope.launch {
+          onRefuse(plugin)
+          asked = null
+        }
+      },
+      onDismiss = { asked = null },
+      modifier = modifier
+    )
+    return
   }
 
   Column(
@@ -115,7 +152,13 @@ fun PluginTabScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
       ) {
         items(plugins) { plugin ->
-          PluginCard(plugin, onPluginClick = onPluginClick)
+          PluginCard(
+            plugin = plugin,
+            status = remember(plugin, decisions) { approvals.status(plugin) },
+            isUsable = remember(plugin, decisions) { approvals.evaluate(plugin).let { it.approved && it.deniedRequired.isEmpty() } },
+            onPluginClick = onPluginClick,
+            onPermissionsClick = { asked = plugin }
+          )
         }
       }
     }
@@ -125,7 +168,10 @@ fun PluginTabScreen(
 @Composable
 private fun PluginCard(
   plugin: PluginDiscovery.DiscoveredPlugin,
-  onPluginClick: (pluginId: String, slot: String) -> Unit = { _, _ -> }
+  status: PluginApprovals.Status,
+  isUsable: Boolean,
+  onPluginClick: (pluginId: String, slot: String) -> Unit,
+  onPermissionsClick: () -> Unit
 ) {
   // ANDROID_UI_E2E_001 substrate slice A4a-bis — make the tile
   // tap-navigable so the eventual A4a UI navigator can drive
@@ -141,7 +187,7 @@ private fun PluginCard(
     modifier = Modifier
       .fillMaxWidth()
       .semantics { contentDescription = "Open $pluginName" }
-      .clickable { onPluginClick(pluginId, "navigation.tab") },
+      .clickable { if (isUsable) onPluginClick(pluginId, "navigation.tab") else onPermissionsClick() },
     shape = RoundedCornerShape(12.dp),
     colors = CardDefaults.cardColors(
       containerColor = MaterialTheme.colorScheme.surfaceVariant
@@ -167,7 +213,12 @@ private fun PluginCard(
           containerColor = MaterialTheme.colorScheme.primary
         ) {
           Text(
-            text = "Active",
+            text = when (status) {
+              PluginApprovals.Status.New -> "Needs your approval"
+              PluginApprovals.Status.MoreCapabilities -> "Asks for more"
+              PluginApprovals.Status.Allowed -> "Active"
+              PluginApprovals.Status.Refused -> "Not allowed"
+            },
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
           )
         }
@@ -203,9 +254,14 @@ private fun PluginCard(
         }
       }
 
-      if (plugin.manifest.provides.values.any { it.slot == "settings.page" }) {
-        TextButton(onClick = { onPluginClick(pluginId, "settings.page") }) {
-          Text("Settings")
+      Row {
+        if (isUsable && plugin.manifest.provides.values.any { it.slot == "settings.page" }) {
+          TextButton(onClick = { onPluginClick(pluginId, "settings.page") }) {
+            Text("Settings")
+          }
+        }
+        TextButton(onClick = onPermissionsClick) {
+          Text(if (status == PluginApprovals.Status.New) "Review" else "Permissions")
         }
       }
     }

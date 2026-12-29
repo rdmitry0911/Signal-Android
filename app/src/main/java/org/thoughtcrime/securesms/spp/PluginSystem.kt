@@ -5,6 +5,7 @@ import androidx.annotation.VisibleForTesting
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -12,14 +13,15 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.signal.core.util.logging.Log
-import org.signal.spp.host.DefaultGrantPolicy
 import org.signal.spp.host.GrantPolicy
 import org.signal.spp.host.ManifestMutationCacheForTest
+import org.signal.spp.host.PluginApprovals
 import org.signal.spp.host.PluginConnectionManager
 import org.signal.spp.host.PluginDiscovery
 import org.signal.spp.host.PluginHostBinder
 import org.signal.spp.host.PluginRegistry
 import org.signal.spp.protocol.PluginMethods
+import java.io.File
 
 /**
  * Singleton entry point for the SPP plugin system.
@@ -39,9 +41,19 @@ object PluginSystem {
   lateinit var handlers: AndroidSignalHandlers
     private set
 
+  /** What the user decided about the plugins. A plugin without an approval gets nothing. */
+  lateinit var approvals: PluginApprovals
+    private set
+
   private var initialized = false
 
-  val discoveredPlugins = mutableListOf<PluginDiscovery.DiscoveredPlugin>()
+  @Volatile
+  private var started = false
+
+  /** All installed plugins, also those that are not approved. */
+  @Volatile
+  var discoveredPlugins: List<PluginDiscovery.DiscoveredPlugin> = emptyList()
+    private set
 
   // SPP grant-model extension (closure
   // rinq-spp-grant-model-extension-required-vs-optional-and-handshake-rejection
@@ -49,7 +61,7 @@ object PluginSystem {
   // sets this field to a manifest-classification-respecting TestGrantPolicy
   // (deny-list-driven) so the verifier can exercise denied_required +
   // denied_optional buckets deterministically. Production: null →
-  // DefaultGrantPolicy used at PluginConnectionManager construction.
+  // [approvals] is used at PluginConnectionManager construction.
   @VisibleForTesting
   internal var grantPolicyForTest: GrantPolicy? = null
 
@@ -64,11 +76,11 @@ object PluginSystem {
   fun earlyDiscover(context: Context) {
     if (earlyDiscovered) return
     earlyDiscovered = true
+    approvals = PluginApprovals(File(context.filesDir, "plugin_approvals.json"))
 
     try {
       val discovered = PluginDiscovery(context).discoverPlugins()
-      discoveredPlugins.clear()
-      discoveredPlugins.addAll(discovered)
+      discoveredPlugins = discovered
       android.util.Log.i("PluginSystem", "Early discovery: ${discovered.size} plugin(s)")
 
       if (!hasAccountManagerPlugin()) {
@@ -100,116 +112,130 @@ object PluginSystem {
 
     handlers = AndroidSignalHandlers(context.applicationContext)
     registry = PluginRegistry()
-    // Per-plugin host-binder factory: each plugin connection
-    // gets its OWN PluginHostBinder, scoped to that plugin's id
-    // and approved capabilities. The lookup is dynamic so
-    // future grant updates take effect without rebuilding the
-    // binder. The plugin's manifest `requests` map keys are the
-    // approved signal-namespace methods; methods outside that
-    // set are rejected with capability-denied (-32001) and
-    // never reach AndroidSignalHandlers.
-    connectionManager = PluginConnectionManager(
-      context = context,
-      hostBinderFactory = { pluginId ->
-        PluginHostBinder(
-          handlers = handlers,
-          pluginId = pluginId,
-          lookupApprovedMethods = lookupApprovedMethodsFor(pluginId),
-          onUiUpdated = { slot, descriptor -> registry.updateUiSlot(pluginId, slot, descriptor) },
-          // SPP grant-model extension v4 §1.5.11: per-capability denial-reason
-          // lookup wired to PluginRegistry.getGrantResult so any denied
-          // optional capability produces a -32001 error with the deterministic
-          // `data` payload (method + required_capability + reason).
-          lookupDenialReason = { capability ->
-            registry.getGrantResult(pluginId)?.deniedOptional
-              ?.firstOrNull { it.capability == capability }?.denialReason
-          }
-        )
-      },
-      // SPP grant-model extension (closure
-      // rinq-spp-grant-model-extension-required-vs-optional-and-handshake-rejection
-      // v4 §1.5.6a REORDER): notifyOnWake FIRST so `effective_grants` reaches
-      // the plugin BEFORE preMount/remount startup callbacks. The plugin's
-      // handleOnWake (per §1.5.9) parses effective_grants and stores them on
-      // its in-memory capability gate so subsequent feature paths (e.g.
-      // donorShowNotification entry-guard) can short-circuit when the
-      // required capability is denied_optional.
-      //
-      // MP-006/MP-008: plugin/preMountProfile delivers the mounted
-      // default_profile so the plugin can run its mounted-startup policy.
-      // MP-004 v4: plugin/onProfileRemountComplete delivers reason marker
-      // for the manual_switch import drain (defensive-ignore for other
-      // reasons).
-      onPluginConnected = { pluginId ->
-        notifyOnWake(context, pluginId, "app_start")
-        notifyPreMountProfile(context, pluginId)
-        notifyProfileRemountComplete(context, pluginId)
-        LinkDeviceHandler.notifyPluginsOfPendingProfiles(context, connectionManager)
-      },
-      // SPP grant-model extension v4 §1.5.5: production wiring grants every
-      // manifest-declared capability via DefaultGrantPolicy; localfixture
-      // substitutes a manifest-classification-respecting TestGrantPolicy via
-      // grantPolicyForTest. The callback persists the per-plugin 4-bucket
-      // result on the registry so lookupApprovedMethodsFor +
-      // lookupDenialReason + notifyOnWake's `effective_grants` payload all
-      // read from a single source of truth.
-      grantPolicy = grantPolicyForTest ?: DefaultGrantPolicy,
-      onGrantPolicyEvaluated = { pluginId, result -> registry.setGrantResult(pluginId, result) }
-    )
+    connectionManager = createConnectionManager(context)
     handlers.connectionManager = connectionManager
 
+    connectApproved(context)
+    started = true
+  }
+
+  /** An update ends the connection to a plugin. Called when the app comes back to the foreground. */
+  @JvmStatic
+  fun reconnect(context: Context) {
+    if (started) connectApproved(context)
+  }
+
+  private fun connectApproved(context: Context) {
     val discovered = PluginDiscovery(context).discoverPlugins()
-    discoveredPlugins.clear()
-    discoveredPlugins.addAll(discovered)
+    discoveredPlugins = discovered
     Log.i(TAG, "Discovered ${discovered.size} plugin(s)")
 
-    if (hasAccountManagerPlugin()) {
+    for (plugin in discovered) {
+      if (!isApproved(plugin)) {
+        Log.i(TAG, "Not started, the user did not approve it: ${plugin.manifest.plugin.id} (${plugin.packageName})")
+      } else if (!connectionManager.isBound(plugin.manifest.plugin.id)) {
+        connect(context, plugin)
+      }
+    }
+  }
+
+  private fun createConnectionManager(context: Context) = PluginConnectionManager(
+    context = context,
+    // Each plugin gets its own binder with its own capabilities. They are looked up for every call, so a
+    // changed decision of the user takes effect at once. All other methods are answered with
+    // capability-denied (-32001) and never reach AndroidSignalHandlers.
+    hostBinderFactory = { pluginId ->
+      PluginHostBinder(
+        handlers = handlers,
+        pluginId = pluginId,
+        lookupApprovedMethods = lookupApprovedMethodsFor(pluginId),
+        onUiUpdated = { slot, descriptor -> registry.updateUiSlot(pluginId, slot, descriptor) },
+        lookupDenialReason = { capability ->
+          registry.getGrantResult(pluginId)?.deniedOptional
+            ?.firstOrNull { it.capability == capability }?.denialReason
+        }
+      )
+    },
+    // plugin/onWake is first: it tells the plugin which optional capabilities it does not have.
+    onPluginConnected = { pluginId ->
+      notifyOnWake(context, pluginId, "app_start")
+      notifyPreMountProfile(context, pluginId)
+      notifyProfileRemountComplete(context, pluginId)
+      LinkDeviceHandler.notifyPluginsOfPendingProfiles(context, connectionManager)
+    },
+    grantPolicy = grantPolicyForTest ?: approvals,
+    onGrantPolicyEvaluated = { pluginId, result -> registry.setGrantResult(pluginId, result) }
+  )
+
+  /** True if the plugin may run: the user allowed it with everything that it cannot do without. */
+  private fun isApproved(plugin: PluginDiscovery.DiscoveredPlugin): Boolean =
+    ::approvals.isInitialized && approvals.evaluate(plugin).let { it.approved && it.deniedRequired.isEmpty() }
+
+  @Synchronized
+  private fun connect(context: Context, plugin: PluginDiscovery.DiscoveredPlugin): Boolean {
+    val pluginId = plugin.manifest.plugin.id
+    if (isAccountManager(plugin)) {
       AccountMigrator.adoptRegisteredAccount(context)
     }
 
-    for (plugin in discovered) {
-      val pluginId = plugin.manifest.plugin.id
-      // SPP grant-model extension v4 §1.5.10(c): apply localfixture-only
-      // manifest mutations to plugin.manifest BEFORE both registry.register
-      // AND connectionManager.connectPlugin so BOTH paths see the SAME
-      // mutated PluginManifest instance. Production: ManifestMutationCacheForTest
-      // is empty → apply returns plugin.manifest unchanged (`===` fast path).
-      val effectiveManifest = ManifestMutationCacheForTest.apply(plugin.manifest, pluginId)
-      val effectivePlugin = if (effectiveManifest === plugin.manifest) plugin else plugin.copy(manifest = effectiveManifest)
-
-      registry.register(
-        pluginId,
-        PluginRegistry.RegisteredPlugin(
-          manifest = effectiveManifest,
-          packageName = effectivePlugin.packageName
-        )
+    // Localfixture-only manifest mutations; in production this returns the same manifest.
+    val effectivePlugin = plugin.copy(manifest = ManifestMutationCacheForTest.apply(plugin.manifest, pluginId))
+    registry.register(
+      pluginId,
+      PluginRegistry.RegisteredPlugin(
+        manifest = effectivePlugin.manifest,
+        packageName = effectivePlugin.packageName
       )
-      Log.i(TAG, "Registered plugin: ${effectiveManifest.plugin.name} (${effectivePlugin.packageName})")
+    )
+    Log.i(TAG, "Registered plugin: ${effectivePlugin.manifest.plugin.name} (${effectivePlugin.packageName})")
 
-      // Auto-connect to the plugin
-      val connected = connectionManager.connectPlugin(effectivePlugin)
-      if (connected) {
-        registry.updateStatus(pluginId, PluginRegistry.RegisteredPlugin.Status.Connecting)
-        Log.i(TAG, "Binding to plugin: $pluginId")
-      }
+    val connected = connectionManager.connectPlugin(effectivePlugin)
+    if (connected) {
+      registry.updateStatus(pluginId, PluginRegistry.RegisteredPlugin.Status.Connecting)
+      Log.i(TAG, "Binding to plugin: $pluginId")
+    } else {
+      registry.remove(pluginId)
     }
+    return connected
+  }
+
+  /**
+   * The user allowed [plugin], or changed what it may do.
+   *
+   * @param switchedOff optional capabilities that it does not get
+   */
+  suspend fun allow(context: Context, plugin: PluginDiscovery.DiscoveredPlugin, switchedOff: Set<String>) = withContext(Dispatchers.IO) {
+    approvals.allow(plugin, switchedOff)
+    Log.i(TAG, "The user allowed ${plugin.manifest.plugin.id} (${plugin.packageName}), switched off: $switchedOff")
+
+    // Also stops another package that had this id until now.
+    disconnect(plugin.manifest.plugin.id)
+    discoveredPlugins = discoveredPlugins.filter { it.packageName != plugin.packageName } + plugin
+    connect(context, plugin)
+  }
+
+  /** The user refused [plugin], or withdrew the approval. Nothing changes for the open account. */
+  suspend fun refuse(plugin: PluginDiscovery.DiscoveredPlugin) = withContext(Dispatchers.IO) {
+    val wasApproved = isApproved(plugin)
+    approvals.refuse(plugin)
+    Log.i(TAG, "The user refused ${plugin.manifest.plugin.id} (${plugin.packageName})")
+    if (wasApproved) disconnect(plugin.manifest.plugin.id)
+  }
+
+  private fun disconnect(pluginId: String) {
+    connectionManager.disconnectPlugin(pluginId)
+    registry.clearGrantResult(pluginId)
+    registry.remove(pluginId)
   }
 
   /**
    * SPP grant-model extension v4 §1.5.10(d): the per-plugin host binder's
    * approved-methods set is the union of `grantedRequired ∪ grantedOptional`
-   * from the persisted [PluginRegistry] grant result. Falls back to the raw
-   * `manifest.requests.keys` only when no grant result has been recorded yet
-   * (e.g. during a brief window between binding and the evaluate callback
-   * firing — defensive default that preserves the prior behaviour).
+   * from the persisted [PluginRegistry] grant result. Without one the plugin
+   * may do nothing.
    */
-  private fun lookupApprovedMethodsFor(pluginId: String): () -> Set<String> = lookupApprovedMethodsFor@{
-    val result = registry.getGrantResult(pluginId)
-    if (result != null) {
-      return@lookupApprovedMethodsFor result.grantedRequired + result.grantedOptional
-    }
-    val plugin = registry.get(pluginId) ?: return@lookupApprovedMethodsFor emptySet<String>()
-    plugin.manifest.requests.keys
+  private fun lookupApprovedMethodsFor(pluginId: String): () -> Set<String> = {
+    registry.getGrantResult(pluginId)?.let { it.grantedRequired + it.grantedOptional } ?: emptySet()
   }
 
   /**
@@ -276,7 +302,7 @@ object PluginSystem {
    * suffices for policy toggling.
    *
    * NOTE: in the production wiring the grantPolicy parameter receives a
-   * snapshot at constructor time (`grantPolicyForTest ?: DefaultGrantPolicy`)
+   * snapshot at constructor time (`grantPolicyForTest ?: approvals`)
    * — but the kotlinx-style elvis evaluation captures the reference once.
    * For test purposes that's fine because all toggles happen via the
    * restart-action path which goes through the same connectionManager
@@ -294,43 +320,22 @@ object PluginSystem {
     if (!initialized) return
     Log.i(TAG, "reinstallConnectionManagerForTest: rebuilding connectionManager with grantPolicyForTest=${grantPolicyForTest != null}")
     connectionManager.disconnectAll()
-    connectionManager = PluginConnectionManager(
-      context = context,
-      hostBinderFactory = { pluginId ->
-        PluginHostBinder(
-          handlers = handlers,
-          pluginId = pluginId,
-          lookupApprovedMethods = lookupApprovedMethodsFor(pluginId),
-          onUiUpdated = { slot, descriptor -> registry.updateUiSlot(pluginId, slot, descriptor) },
-          lookupDenialReason = { capability ->
-            registry.getGrantResult(pluginId)?.deniedOptional
-              ?.firstOrNull { it.capability == capability }?.denialReason
-          }
-        )
-      },
-      onPluginConnected = { pluginId ->
-        notifyOnWake(context, pluginId, "app_start")
-        notifyPreMountProfile(context, pluginId)
-        notifyProfileRemountComplete(context, pluginId)
-        LinkDeviceHandler.notifyPluginsOfPendingProfiles(context, connectionManager)
-      },
-      grantPolicy = grantPolicyForTest ?: DefaultGrantPolicy,
-      onGrantPolicyEvaluated = { pluginId, result -> registry.setGrantResult(pluginId, result) }
-    )
+    connectionManager = createConnectionManager(context)
     handlers.connectionManager = connectionManager
   }
 
   /**
-   * Returns true if an account-management plugin is installed.
+   * Returns true if an account-management plugin is installed and approved.
    * When present, the plugin takes over registration flow —
    * Rinq skips the welcome screen and shows Plugins tab directly.
    */
-  fun hasAccountManagerPlugin(): Boolean {
-    return discoveredPlugins.any { plugin ->
-      plugin.manifest.provides.values.any { it.slot == "navigation.tab" } &&
-        plugin.manifest.lifecycle.keepAlive
-    }
-  }
+  fun hasAccountManagerPlugin(): Boolean = accountManagerPlugin() != null
+
+  fun accountManagerPlugin(): PluginDiscovery.DiscoveredPlugin? =
+    discoveredPlugins.firstOrNull { isAccountManager(it) && isApproved(it) }
+
+  private fun isAccountManager(plugin: PluginDiscovery.DiscoveredPlugin): Boolean =
+    plugin.manifest.provides.values.any { it.slot == "navigation.tab" } && plugin.manifest.lifecycle.keepAlive
 
   /**
    * MP-007 production-call-push-metadata-threading v2 — predicate the donor's
@@ -461,7 +466,7 @@ object PluginSystem {
     // rinq-spp-grant-model-extension-required-vs-optional-and-handshake-rejection
     // v4 §1.5.10(e)): additively append `effective_grants` 4-set payload when
     // a GrantPolicyResult has been recorded for this plugin (Production:
-    // every plugin gets a result via DefaultGrantPolicy at handshake;
+    // every plugin gets a result via [approvals] at handshake;
     // localfixture: result reflects deny-list outcome). Payload shape:
     //   effective_grants: {
     //     granted_required: [<cap>...],
@@ -527,7 +532,7 @@ object PluginSystem {
    */
   @JvmStatic
   fun notifyAllPluginsOnWake(context: Context, reason: String) {
-    val pluginIds = discoveredPlugins.map { it.manifest.plugin.id }
+    val pluginIds = discoveredPlugins.map { it.manifest.plugin.id }.distinct()
     if (pluginIds.isEmpty()) {
       Log.i(TAG, "notifyAllPluginsOnWake: no discovered plugins; reason=$reason no-op")
       return
@@ -558,7 +563,7 @@ object PluginSystem {
    */
   @JvmStatic
   fun notifyPluginUIAction(context: Context, params: kotlinx.serialization.json.JsonElement) {
-    val pluginIds = discoveredPlugins.map { it.manifest.plugin.id }
+    val pluginIds = discoveredPlugins.map { it.manifest.plugin.id }.distinct()
     if (pluginIds.isEmpty()) {
       Log.i(TAG, "notifyPluginUIAction: no discovered plugins; no-op")
       return
@@ -567,7 +572,7 @@ object PluginSystem {
       for (pluginId in pluginIds) {
         try {
           val response = connectionManager.sendToPlugin(pluginId, PluginMethods.ON_UI_ACTION, params)
-          Log.i(TAG, "notifyPluginUIAction sent to $pluginId params=$params response=$response")
+          Log.i(TAG, "notifyPluginUIAction sent to $pluginId error=${response?.error?.code}")
         } catch (e: Exception) {
           Log.w(TAG, "Failed to send notifyPluginUIAction to $pluginId", e)
         }

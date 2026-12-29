@@ -112,10 +112,10 @@ class AndroidSignalHandlers(
     return when (method) {
       SignalMethods.GET_PROFILE -> handleGetProfile()
       SignalMethods.GET_ACCOUNT_STATE -> handleGetAccountState()
-      SignalMethods.SWITCH_ACCOUNT -> handleSwitchAccount(params)
+      SignalMethods.SWITCH_ACCOUNT -> synchronized(AccountContextManager.lock) { handleSwitchAccount(params) }
       SignalMethods.LINK_DEVICE -> handleLinkDevice(params)
       SignalMethods.LIST_ACCOUNTS -> handleListAccounts()
-      SignalMethods.UPDATE_PROFILE_CONFIG -> handleUpdateProfileConfig(params)
+      SignalMethods.UPDATE_PROFILE_CONFIG -> synchronized(AccountContextManager.lock) { handleUpdateProfileConfig(params) }
       // MP-001 Profile List substrate — pointer-read primitives consumed
       // by the multi-profile plugin's renderUI ground-truth.
       SignalMethods.GET_DEFAULT_PROFILE -> handleGetDefaultProfile()
@@ -123,14 +123,14 @@ class AndroidSignalHandlers(
       SignalMethods.LIST_PROFILES -> handleListProfiles()
       SignalMethods.READ_PROFILE_DB -> handleReadProfileDb(params)
       // MP-005 current-profile delete pointer repair primitives.
-      SignalMethods.SET_DEFAULT_PROFILE -> handleSetDefaultProfile(params)
+      SignalMethods.SET_DEFAULT_PROFILE -> synchronized(AccountContextManager.lock) { handleSetDefaultProfile(params) }
       SignalMethods.REMOUNT_PROFILE -> handleRemountProfile(params)
       // MP-008 pending-import-on-mount primitives.
       SignalMethods.IMPORT_PENDING_PROFILE_EVENTS -> handleImportPendingProfileEvents(params)
-      SignalMethods.UPDATE_SHELL_STATE -> handleUpdateShellState(params)
+      SignalMethods.UPDATE_SHELL_STATE -> synchronized(AccountContextManager.lock) { handleUpdateShellState(params) }
       // MP-007 v3 wake/background-drain (message-only).
       SignalMethods.GET_PROFILE_TRANSPORT_CREDENTIALS -> handleGetProfileTransportCredentials(params)
-      SignalMethods.DRAIN_PROFILE_TRANSPORT -> handleDrainProfileTransport(params)
+      SignalMethods.DRAIN_PROFILE_TRANSPORT -> synchronized(AccountContextManager.lock) { handleDrainProfileTransport(params) }
       SignalMethods.REQUEST_BACKGROUND_BUDGET -> handleRequestBackgroundBudget(params)
       SignalMethods.SHOW_NOTIFICATION -> handleShowNotification(params)
       SignalMethods.REGISTER_ACCOUNT -> handleRegisterAccount(params)
@@ -143,6 +143,7 @@ class AndroidSignalHandlers(
       // (createProfile → plugin-state.json → setDefaultProfile →
       // pending_create_profile flag → remountProfile reason=create_profile).
       SignalMethods.CREATE_PROFILE -> handleCreateProfile(params)
+      SignalMethods.DELETE_PROFILE -> handleDeleteProfile(params)
       else -> throw UnsupportedOperationException("Unknown method: $method")
     }
   }
@@ -243,6 +244,7 @@ class AndroidSignalHandlers(
    *  2. Decrypt and insert it in one database transaction, together with the session state.
    *  3. After the commit add the id to `imported_events.txt` and keep the encrypted bytes in `imported/`.
    *  4. Only then delete the files of the event.
+   * The copies that the drain left in `inbound_transport_queue_consumed` go once their event is imported.
    * After a crash between 2 and 3 the event is decrypted again, which is reported as a duplicate, and
    * the rest is completed.
    *
@@ -307,6 +309,10 @@ class AndroidSignalHandlers(
       for (file in event.files) {
         if (!file.delete()) Log.w(TAG, "importPending: failed to delete ${file.name}")
       }
+    }
+
+    File(accountDir, "inbound_transport_queue_consumed").listFiles()?.forEach { file ->
+      if (sha256Hex16Bytes(file.readBytes()) in seen) file.delete()
     }
 
     return ImportOutcomeV2(imported, PendingEnvelopeStore.getPendingCount(appContext, profileId), error)
@@ -536,7 +542,7 @@ class AndroidSignalHandlers(
 
     val oldActive = AccountContextManager.getActiveAccountId(appContext)
     if (oldActive != null && oldActive != target) {
-      File(appContext.filesDir, ".last_active_account").writeText(oldActive)
+      AccountContextManager.lastActiveAccountFile(appContext).writeText(oldActive)
     }
     AccountContextManager.setActiveAccountId(appContext, target)
     Log.i(TAG, "AndroidSignalHandlers: setDefaultProfile profile_id=$target")
@@ -686,9 +692,28 @@ class AndroidSignalHandlers(
             put("display_name", account.displayName)
             put("is_active", hash == activeId)
             put("pending_count", AccountContextManager.getPendingCount(appContext, hash))
+            // The account of the app itself is deleted in its own settings.
+            put("can_delete", !AccountContextManager.usesStandardLocation(appContext, hash))
           })
         }
       })
+    }
+  }
+
+  /**
+   * Stops receiving for a profile that is not open, and removes its directory with the credentials.
+   */
+  private fun handleDeleteProfile(params: JsonElement?): JsonElement {
+    val profileId = params?.jsonObject?.get("profile_id")?.jsonPrimitive?.contentOrNull.orEmpty()
+    if (!AccountContextManager.deleteAccount(appContext, profileId)) {
+      Log.w(TAG, "deleteProfile: rejected")
+      throw IllegalArgumentException("profile_id: cannot be deleted")
+    }
+    BackgroundNotifier.cancel(appContext, profileId)
+    return buildJsonObject {
+      put("ok", true)
+      put("deleted", true)
+      put("profile_id", profileId)
     }
   }
 
@@ -788,7 +813,7 @@ class AndroidSignalHandlers(
     val credentials = AccountContextManager.getCredentials(appContext, accountId)
       ?: return buildJsonObject { put("error", "Account not found: $accountId") }
 
-    Log.i(TAG, "Switching to account $accountId (${credentials.e164})")
+    Log.i(TAG, "Switching to account $accountId")
 
     // Write new active account
     AccountContextManager.setActiveAccountId(appContext, accountId)
@@ -899,7 +924,7 @@ class AndroidSignalHandlers(
 
     if (updated != existing) {
       AccountContextManager.saveCredentials(appContext, updated)
-      Log.i(TAG, "updateProfileConfig: persisted display_name='${displayName}' for $accountId")
+      Log.i(TAG, "updateProfileConfig: persisted display_name for $accountId")
     } else {
       Log.i(TAG, "updateProfileConfig: no-op for $accountId (no recognized fields)")
     }
@@ -1338,7 +1363,7 @@ class AndroidSignalHandlers(
       Log.w(TAG, "AndroidSignalHandlers: showNotification rejected missing profile_id")
       return buildJsonObject { put("ok", false) }
     }
-    Log.i(TAG, "AndroidSignalHandlers: showNotification profile_id=$profileId type=$type event_id=$eventId title=\"$title\" body=\"$body\"")
+    Log.i(TAG, "AndroidSignalHandlers: showNotification profile_id=$profileId type=$type event_id=$eventId")
 
     val shown = title.isNotEmpty() && BackgroundNotifier.show(appContext, profileId, isCall = type == "call_offer", title = title, body = body)
     return buildJsonObject {
@@ -1779,7 +1804,7 @@ class AndroidSignalHandlers(
       }
     }
 
-    Log.i(TAG, "AndroidSignalHandlers: createProfile profile_id=$profileId profile_dir=${profileDir.absolutePath} display_name=\"$displayName\" status=ok")
+    Log.i(TAG, "AndroidSignalHandlers: createProfile profile_id=$profileId profile_dir=${profileDir.absolutePath} status=ok")
     return buildJsonObject {
       put("profile_id", profileId)
       put("profile_dir", profileDir.absolutePath)

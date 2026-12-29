@@ -53,24 +53,14 @@ class PluginConnectionManager(
   // app uses this to drive accepted host->plugin startup hooks such as
   // plugin/preMountProfile; spp-host stays generic and product-policy-free.
   private val onPluginConnected: ((pluginId: String) -> Unit)? = null,
-  // SPP grant-model extension (closure
-  // rinq-spp-grant-model-extension-required-vs-optional-and-handshake-rejection
-  // v4 §1.5.5):
-  //   - `grantPolicy` classifies each manifest-declared `requests[cap]` entry
-  //     into one of four buckets at handshake time (granted_required /
-  //     granted_optional / denied_required / denied_optional). Production
-  //     wiring uses DefaultGrantPolicy; localfixture substitutes a
-  //     manifest-classification-respecting TestGrantPolicy via PluginSystem's
-  //     grantPolicyForTest field.
-  //   - `onGrantPolicyEvaluated` is the callback the donor wires to
-  //     `PluginRegistry.setGrantResult` so downstream lookupApprovedMethods +
-  //     notifyOnWake see the same 4-set classification.
-  //
-  // Defaults preserve production behaviour for existing callers that don't
-  // (yet) wire grant-policy parameters: DefaultGrantPolicy grants everything,
-  // and the no-op callback drops the result on the floor.
-  private val grantPolicy: GrantPolicy = DefaultGrantPolicy,
-  private val onGrantPolicyEvaluated: (pluginId: String, result: GrantPolicyResult) -> Unit = { _, _ -> }
+  // Decides what the plugin gets. A plugin that was not approved, or that misses a required capability,
+  // is not bound.
+  private val grantPolicy: GrantPolicy,
+  private val onGrantPolicyEvaluated: (pluginId: String, result: GrantPolicyResult) -> Unit = { _, _ -> },
+  // What is installed now in place of a plugin that was discovered earlier.
+  private val refresh: (PluginDiscovery.DiscoveredPlugin) -> PluginDiscovery.DiscoveredPlugin? = { plugin ->
+    PluginDiscovery(context).refresh(plugin)?.let { it.copy(manifest = ManifestMutationCacheForTest.apply(it.manifest, it.manifest.plugin.id)) }
+  }
 ) {
 
   companion object {
@@ -90,6 +80,9 @@ class PluginConnectionManager(
     val serviceConnection: ServiceConnection
   )
 
+  /** True from the start of a connection until the plugin is disconnected or updated. */
+  fun isBound(pluginId: String): Boolean = connections.containsKey(pluginId)
+
   fun connectPlugin(discovered: PluginDiscovery.DiscoveredPlugin): Boolean {
     val pluginId = discovered.manifest.plugin.id
 
@@ -98,38 +91,27 @@ class PluginConnectionManager(
       return true
     }
 
-    // SPP grant-model extension (closure
-    // rinq-spp-grant-model-extension-required-vs-optional-and-handshake-rejection
-    // v4 §1.5.5): evaluate the grant policy against discovered.manifest BEFORE
-    // bind. The caller (PluginSystem.init) guarantees discovered.manifest has
-    // already had ManifestMutationCacheForTest.apply applied so localfixture
-    // mutations are visible here. Persist the 4-bucket result via the callback
-    // (production: PluginRegistry.setGrantResult). Reject the handshake if
-    // ANY required capability was denied — the plugin never receives a host
-    // binder and downstream onPluginConnected callbacks never fire. Optional
-    // denials are recorded but do NOT block the handshake; the plugin's own
-    // per-feature entry-guard short-circuits the degraded surface.
-    val grantResult = grantPolicy.evaluate(pluginId, discovered.manifest)
-    try {
-      onGrantPolicyEvaluated(pluginId, grantResult)
-    } catch (e: Exception) {
-      Log.w(TAG, "onGrantPolicyEvaluated callback failed for $pluginId", e)
-    }
-    if (grantResult.deniedRequired.isNotEmpty()) {
-      val deniedNames = grantResult.deniedRequired.joinToString(",") { it.capability }
-      val deniedReasons = grantResult.deniedRequired.joinToString(",") { "${it.capability}:${it.denialReason}" }
-      Log.w(TAG, "HANDSHAKE_REJECTED_REQUIRED_CAPABILITIES_DENIED pluginId=$pluginId denied=$deniedNames reasons=$deniedReasons")
+    val plugin = refresh(discovered)
+    if (plugin == null || plugin.manifest.plugin.id != pluginId || !checkGrants(plugin)) {
       return false
     }
 
     val intent = Intent(PluginDiscovery.ACTION_CONNECT).apply {
-      component = ComponentName(discovered.packageName, discovered.serviceName)
+      component = ComponentName(plugin.packageName, plugin.serviceName)
     }
 
     val connection = object : ServiceConnection {
       override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+        // The system also connects again by itself, for example after an update of the plugin.
+        val installed = refresh(plugin)
+        if (installed == null || installed.manifest.plugin.id != pluginId || (installed != plugin && !checkGrants(installed))) {
+          Log.w(TAG, "The installed plugin is not the approved one: $pluginId")
+          disconnectPlugin(pluginId)
+          return
+        }
+
         val service = ISignalPluginService.Stub.asInterface(binder)
-        connections[pluginId] = PluginConnection(pluginId, discovered.packageName, service, this)
+        connections[pluginId] = PluginConnection(pluginId, plugin.packageName, service, this)
         _connectedPlugins.value = connections.keys.toSet()
         Log.i(TAG, "Connected to plugin: $pluginId")
 
@@ -177,11 +159,37 @@ class PluginConnectionManager(
 
     val bound = context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
     if (bound) {
-      connections[pluginId] = PluginConnection(pluginId, discovered.packageName, null, connection)
+      connections[pluginId] = PluginConnection(pluginId, plugin.packageName, null, connection)
     } else {
       Log.e(TAG, "Failed to bind to plugin: $pluginId")
     }
     return bound
+  }
+
+  /**
+   * Evaluates what the user allows [plugin] now and reports it. Optional capabilities that are denied do
+   * not keep it from running.
+   */
+  private fun checkGrants(plugin: PluginDiscovery.DiscoveredPlugin): Boolean {
+    val pluginId = plugin.manifest.plugin.id
+    val result = grantPolicy.evaluate(plugin)
+    try {
+      onGrantPolicyEvaluated(pluginId, result)
+    } catch (e: Exception) {
+      Log.w(TAG, "onGrantPolicyEvaluated callback failed for $pluginId", e)
+    }
+
+    if (!result.approved) {
+      Log.w(TAG, "HANDSHAKE_REJECTED_NOT_APPROVED pluginId=$pluginId package=${plugin.packageName}")
+      return false
+    }
+    if (result.deniedRequired.isNotEmpty()) {
+      val deniedNames = result.deniedRequired.joinToString(",") { it.capability }
+      val deniedReasons = result.deniedRequired.joinToString(",") { "${it.capability}:${it.denialReason}" }
+      Log.w(TAG, "HANDSHAKE_REJECTED_REQUIRED_CAPABILITIES_DENIED pluginId=$pluginId denied=$deniedNames reasons=$deniedReasons")
+      return false
+    }
+    return true
   }
 
   fun disconnectPlugin(pluginId: String) {

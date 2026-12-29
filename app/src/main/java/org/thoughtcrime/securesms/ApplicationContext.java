@@ -72,6 +72,7 @@ import org.thoughtcrime.securesms.jobs.GroupRingCleanupJob;
 import org.thoughtcrime.securesms.jobs.GroupV2UpdateSelfProfileKeyJob;
 import org.thoughtcrime.securesms.jobs.InAppPaymentAuthCheckJob;
 import org.thoughtcrime.securesms.jobs.InAppPaymentKeepAliveJob;
+import org.thoughtcrime.securesms.jobs.InactiveAccountFetchJob;
 import org.thoughtcrime.securesms.jobs.LinkedDeviceInactiveCheckJob;
 import org.thoughtcrime.securesms.jobs.MultiDeviceContactUpdateJob;
 import org.thoughtcrime.securesms.jobs.PreKeysSyncJob;
@@ -195,7 +196,7 @@ public class ApplicationContext extends Application implements AppForegroundObse
     // Multi-account: if an active account is set, redirect all data paths to its directory.
     // Must happen BEFORE any database/store initialization.
     // The account that was registered before the plugin was installed stays in the standard directories.
-    activeAccountDir = org.thoughtcrime.securesms.spp.AccountContextManager.getMountDir(this);
+    activeAccountDir = org.thoughtcrime.securesms.spp.AccountContextManager.mount(this);
     if (activeAccountDir != null) {
       activeAccountDir.mkdirs();
       android.util.Log.i("ApplicationContext", "Multi-account mode: data dir = " + activeAccountDir.getAbsolutePath());
@@ -246,6 +247,8 @@ public class ApplicationContext extends Application implements AppForegroundObse
               .addNonBlocking(this::initializeFcmCheck)
               .addNonBlocking(PreKeysSyncJob::enqueueIfNeeded)
               .addNonBlocking(this::initializePeriodicTasks)
+              .addNonBlocking(() -> org.thoughtcrime.securesms.spp.AccountContextManager.INSTANCE.finishDeletions(this))
+              .addNonBlocking(() -> InactiveAccountFetchJob.enqueueIfNecessary(this, "app_start"))
               .addNonBlocking(this::initializeCircumvention)
               .addNonBlocking(this::initializeCleanup)
               .addNonBlocking(this::initializeGlideCodecs)
@@ -336,6 +339,10 @@ public class ApplicationContext extends Application implements AppForegroundObse
     // hops to Dispatchers.IO inside PluginSystem. No new SPP method.
     try {
       org.thoughtcrime.securesms.spp.PluginSystem.notifyAllPluginsOnWake(this, "resume");
+      SignalExecutors.BOUNDED.execute(() -> {
+        org.thoughtcrime.securesms.spp.PluginSystem.reconnect(this);
+        InactiveAccountFetchJob.enqueueIfNecessary(this, "resume");
+      });
     } catch (Throwable t) {
       Log.w(TAG, "MP-007 wake-trigger-routing: notifyAllPluginsOnWake(resume) failed", t);
     }

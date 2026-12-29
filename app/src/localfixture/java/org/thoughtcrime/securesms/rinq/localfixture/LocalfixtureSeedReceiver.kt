@@ -21,7 +21,7 @@ import org.signal.spp.host.DeniedCapability
 import org.signal.spp.host.GrantPolicy
 import org.signal.spp.host.GrantPolicyResult
 import org.signal.spp.host.ManifestMutationCacheForTest
-import org.signal.spp.protocol.PluginManifest
+import org.signal.spp.host.PluginDiscovery
 import org.thoughtcrime.securesms.spp.AccountContextManager
 import org.thoughtcrime.securesms.spp.InactiveAccountDrainer
 import org.thoughtcrime.securesms.spp.PendingEnvelopeStore
@@ -135,7 +135,7 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
     //     RESTART_PLUGIN_FOR_TEST.
     //   - SET_GRANT_POLICY_FOR_TEST       installs a manifest-classification-
     //     respecting deny-list TestGrantPolicy on PluginSystem.grantPolicyForTest.
-    //     Pre-empties the field on empty CSV (restores DefaultGrantPolicy).
+    //     Pre-empties the field on empty CSV (restores the decision of the user).
     //     Apply takes effect on the next connectionManager rebuild; caller
     //     MUST follow with RESTART_PLUGIN_FOR_TEST (which rebuilds the
     //     connection manager via reinstallConnectionManagerForTest then
@@ -474,13 +474,13 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
   // connectPlugin sees the new policy.
   // Extras:
   //   deny_capabilities_csv  comma-separated "cap:reason" entries.
-  //                          Empty → clear override (restore DefaultGrantPolicy).
+  //                          Empty → clear override (restore the decision of the user).
   private fun handleSetGrantPolicyForTest(context: Context, intent: Intent) {
     val deny = parseCapReasonCsv(intent.getStringExtra("deny_capabilities_csv"))
     if (deny.isEmpty()) {
       PluginSystem.grantPolicyForTest = null
       PluginSystem.reinstallConnectionManagerForTest(context)
-      Log.i(TAG, "LocalfixtureSeed: SET_GRANT_POLICY_FOR_TEST cleared override (restored DefaultGrantPolicy)")
+      Log.i(TAG, "LocalfixtureSeed: SET_GRANT_POLICY_FOR_TEST cleared override (restored the decision of the user)")
       return
     }
     val denyReasons = deny.associate { it.capability to it.denialReason }
@@ -524,7 +524,10 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
   internal class TestGrantPolicy(
     private val denyReasons: Map<String, String>
   ) : GrantPolicy {
-    override fun evaluate(pluginId: String, manifest: PluginManifest): GrantPolicyResult {
+    override fun evaluate(plugin: PluginDiscovery.DiscoveredPlugin): GrantPolicyResult {
+      // The test only takes away more. It does not replace the approval of the user.
+      PluginSystem.approvals.evaluate(plugin).let { if (!it.approved) return it }
+      val manifest = plugin.manifest
       val grantedRequired = mutableSetOf<String>()
       val grantedOptional = mutableSetOf<String>()
       val deniedRequired = mutableListOf<DeniedCapability>()

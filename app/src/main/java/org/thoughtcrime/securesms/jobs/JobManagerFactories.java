@@ -184,6 +184,7 @@ public final class JobManagerFactories {
       put(GroupCallPeekWorkerJob.KEY,                  new GroupCallPeekWorkerJob.Factory());
       put(GroupRingCleanupJob.KEY,                     new GroupRingCleanupJob.Factory());
       put(GroupV2UpdateSelfProfileKeyJob.KEY,          new GroupV2UpdateSelfProfileKeyJob.Factory());
+      put(InactiveAccountFetchJob.KEY,                 new InactiveAccountFetchJob.Factory());
       put(InAppPaymentAuthCheckJob.KEY,                new InAppPaymentAuthCheckJob.Factory());
       put(InAppPaymentGiftSendJob.KEY,                 new InAppPaymentGiftSendJob.Factory());
       put(InAppPaymentKeepAliveJob.KEY,                new InAppPaymentKeepAliveJob.Factory());

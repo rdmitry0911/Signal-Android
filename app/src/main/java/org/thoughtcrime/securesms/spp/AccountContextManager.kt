@@ -24,6 +24,15 @@ import java.security.MessageDigest
 object AccountContextManager {
 
   private val TAG = Log.tag(AccountContextManager::class)
+  private val PROFILE_ID = Regex("[0-9a-f]{16}")
+
+  /** Held while a profile that is not open is written to, chosen as the next one, or deleted. */
+  val lock = Any()
+
+  /** The profile whose data this process uses. The pointer can already name the next one. */
+  @Volatile
+  var mountedId: String? = null
+
   private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
 
   @Serializable
@@ -47,11 +56,17 @@ object AccountContextManager {
   private fun accountsRoot(context: Context): File =
     File(context.filesDir, "accounts")
 
-  fun accountDir(context: Context, aciHash: String): File =
-    File(accountsRoot(context), aciHash)
+  fun accountDir(context: Context, aciHash: String): File {
+    require('/' !in aciHash && !aciHash.startsWith(".")) { "Not a profile id" }
+    return File(accountsRoot(context), aciHash)
+  }
 
   private fun activeAccountFile(context: Context): File =
     File(context.filesDir, "active_account")
+
+  /** The account that was open before the current one. */
+  fun lastActiveAccountFile(context: Context): File =
+    File(context.filesDir, ".last_active_account")
 
   /**
    * The account that was registered before a plugin was installed keeps its data in the app's own
@@ -68,10 +83,15 @@ object AccountContextManager {
   private fun standardLocationMarker(context: Context, aciHash: String): File =
     File(accountDir(context, aciHash), "standard_location")
 
-  /** The data directory to mount, or null for the app's own directories. */
+  /**
+   * Called once at the start of the process.
+   *
+   * @return the data directory to mount, or null for the app's own directories
+   */
   @JvmStatic
-  fun getMountDir(context: Context): File? {
+  fun mount(context: Context): File? {
     val active = getActiveAccountId(context) ?: return null
+    mountedId = active
     return if (usesStandardLocation(context, active)) null else accountDir(context, active)
   }
 
@@ -104,7 +124,7 @@ object AccountContextManager {
 
   fun hasAccounts(context: Context): Boolean {
     val root = accountsRoot(context)
-    return root.exists() && root.listFiles()?.any { it.isDirectory } == true
+    return root.exists() && root.listFiles()?.any { it.isDirectory && !it.name.startsWith(".") } == true
   }
 
   fun listAccounts(context: Context): List<AccountCredentials> {
@@ -128,7 +148,7 @@ object AccountContextManager {
 
   fun getInactiveAccounts(context: Context): List<AccountCredentials> {
     val activeId = getActiveAccountId(context) ?: return emptyList()
-    return listAccounts(context).filter { aciHash(it.aci) != activeId }
+    return listAccounts(context).filter { aciHash(it.aci) != activeId && aciHash(it.aci) != mountedId }
   }
 
   fun createAccountDir(context: Context, aci: String): File {
@@ -146,7 +166,7 @@ object AccountContextManager {
     dir.mkdirs()
     val credFile = File(dir, "credentials.json")
     writeDurably(credFile, json.encodeToString(AccountCredentials.serializer(), credentials).toByteArray())
-    Log.i(TAG, "Saved credentials for ${credentials.e164} ($hash)")
+    Log.i(TAG, "Saved credentials for $hash")
   }
 
   fun getCredentials(context: Context, aciHash: String): AccountCredentials? {
@@ -160,13 +180,51 @@ object AccountContextManager {
     }
   }
 
-  fun deleteAccount(context: Context, aciHash: String) {
-    val dir = accountDir(context, aciHash)
-    if (dir.exists()) {
-      dir.deleteRecursively()
-      Log.i(TAG, "Deleted account $aciHash")
+  /** False for the open profile, the app's own account, and anything that is not a profile. */
+  fun canDelete(context: Context, profileId: String): Boolean {
+    if (!PROFILE_ID.matches(profileId) || profileId == mountedId || profileId == getActiveAccountId(context)) return false
+    val dir = accountDir(context, profileId)
+    return dir.isDirectory && !isLink(dir) && !usesStandardLocation(context, profileId)
+  }
+
+  /**
+   * Removes the credentials, messages and keys of a profile. It is gone at once: a crash can only leave
+   * files in `.deleted`, which [finishDeletions] removes at the next start.
+   *
+   * @return false if this profile cannot be deleted
+   */
+  fun deleteAccount(context: Context, profileId: String): Boolean = synchronized(lock) {
+    if (!canDelete(context, profileId)) return false
+
+    val trash = trashDir(context).apply { mkdirs() }
+    if (!accountDir(context, profileId).renameTo(File(trash, "$profileId-${System.nanoTime()}"))) {
+      throw IOException("Failed to delete profile $profileId")
+    }
+    lastActiveAccountFile(context).let { if (it.exists() && it.readText().trim() == profileId) it.delete() }
+    Log.i(TAG, "Deleted account $profileId")
+    finishDeletions(context)
+    true
+  }
+
+  fun finishDeletions(context: Context) = synchronized(lock) {
+    val trash = trashDir(context)
+    if (trash.exists() && !deleteTree(trash)) {
+      Log.w(TAG, "Some files of a deleted account are still there")
     }
   }
+
+  private fun trashDir(context: Context): File = File(accountsRoot(context), ".deleted")
+
+  /** Does not follow links, so nothing outside of [file] is deleted. */
+  private fun deleteTree(file: File): Boolean {
+    if (!isLink(file)) {
+      file.listFiles()?.forEach { deleteTree(it) }
+    }
+    return file.delete()
+  }
+
+  private fun isLink(file: File): Boolean =
+    File(file.parentFile!!.canonicalFile, file.name).let { it.canonicalFile != it.absoluteFile }
 
   // -- Pending envelopes --
 

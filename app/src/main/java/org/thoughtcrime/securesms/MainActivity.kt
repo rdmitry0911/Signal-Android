@@ -172,6 +172,7 @@ import org.thoughtcrime.securesms.notifications.profiles.NotificationProfiles
 import org.thoughtcrime.securesms.profiles.manage.UsernameEditFragment
 import org.thoughtcrime.securesms.service.BackupMediaRestoreService
 import org.thoughtcrime.securesms.service.KeyCachingService
+import org.thoughtcrime.securesms.spp.PluginSystem
 import org.thoughtcrime.securesms.stories.Stories
 import org.thoughtcrime.securesms.stories.archive.StoryArchiveActivity
 import org.thoughtcrime.securesms.stories.landing.StoriesLandingFragment
@@ -227,7 +228,7 @@ class MainActivity : PassphraseRequiredActivity(), VoiceNoteMediaControllerOwner
   private val mainNavigationViewModel: MainNavigationViewModel by viewModel {
     val startingTab = intent.extras?.getSerializableCompat(KEY_STARTING_TAB, MainNavigationListLocation::class.java)
     val defaultTab = if (!org.thoughtcrime.securesms.keyvalue.SignalStore.account.isRegistered &&
-        org.thoughtcrime.securesms.spp.PluginSystem.hasAccountManagerPlugin()) {
+        PluginSystem.hasAccountManagerPlugin()) {
       MainNavigationListLocation.PLUGINS
     } else {
       MainNavigationListLocation.CHATS
@@ -700,9 +701,12 @@ class MainActivity : PassphraseRequiredActivity(), VoiceNoteMediaControllerOwner
                     // detail navhost. Donor substrate; no plugin
                     // policy here.
                     org.signal.spp.ui.PluginTabScreen(
+                      approvals = PluginSystem.approvals,
+                      onAllow = { plugin, switchedOff -> PluginSystem.allow(applicationContext, plugin, switchedOff) },
+                      onRefuse = { plugin -> PluginSystem.refuse(plugin) },
                       modifier = Modifier.fillMaxSize(),
                       onPluginClick = { pluginId, slot ->
-                        val pluginName = org.thoughtcrime.securesms.spp.PluginSystem
+                        val pluginName = PluginSystem
                           .discoveredPlugins
                           .firstOrNull { it.manifest.plugin.id == pluginId }
                           ?.manifest?.plugin?.name

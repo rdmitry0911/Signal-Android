@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -28,6 +29,7 @@ import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.registration.data.LocalRegistrationMetadataUtil
 import org.thoughtcrime.securesms.registration.data.RegistrationData
 import org.thoughtcrime.securesms.registration.data.RegistrationRepository
+import org.thoughtcrime.securesms.service.InactiveAccountFetchListener
 import org.whispersystems.signalservice.api.provisioning.ProvisioningSocket
 import org.whispersystems.signalservice.internal.crypto.SecondaryProvisioningCipher
 import org.whispersystems.signalservice.internal.push.ProvisionMessage
@@ -100,15 +102,11 @@ object LinkDeviceHandler {
       qrUrlDeferred.complete(url)
 
       // Step 2: Wait for primary device to scan QR and send credentials
-      val decryptResult = socket.getProvisioningMessageDecryptResult()
+      handleOutsideScope({ socket.getProvisioningMessageDecryptResult() }) { decryptResult ->
+        if (decryptResult is SecondaryProvisioningCipher.ProvisioningDecryptResult.Success) {
+          val message = decryptResult.message
+          Log.i(TAG, "Received provisioning message, registering as linked device...")
 
-      if (decryptResult is SecondaryProvisioningCipher.ProvisioningDecryptResult.Success) {
-        val message = decryptResult.message
-        Log.i(TAG, "Received provisioning message, registering as linked device...")
-
-        // Not in the scope of the socket: that one is cancelled as soon as the server closes the
-        // connection, which it does right after it delivered the message.
-        CoroutineScope(Dispatchers.IO).launch {
           try {
             val aciHash = registerLinkedDevice(context, deviceName, message)
 
@@ -130,10 +128,10 @@ object LinkDeviceHandler {
             Log.e(TAG, "Registration failed", e)
             notifyPluginLinkResult(connectionManager, status = "failed", error = e.message)
           }
+        } else {
+          Log.w(TAG, "Provisioning decryption failed")
+          notifyPluginLinkResult(connectionManager, status = "failed", error = "Decryption failed")
         }
-      } else {
-        Log.w(TAG, "Provisioning decryption failed")
-        notifyPluginLinkResult(connectionManager, status = "failed", error = "Decryption failed")
       }
     }
 
@@ -149,6 +147,18 @@ object LinkDeviceHandler {
       put("qr_url", qrUrl)
       put("session_id", System.currentTimeMillis().toString())
     }
+  }
+
+  /**
+   * The scope of the socket is cancelled as soon as the server closes the connection, which it does
+   * right after it delivered the message. A message that is only awaited there can be lost.
+   */
+  internal suspend fun <T : Any> handleOutsideScope(receive: suspend () -> T, handle: suspend (T) -> Unit) {
+    CoroutineScope(Dispatchers.IO).launch {
+      withTimeoutOrNull(ProvisioningSocket.LIFESPAN) { receive() }?.let { handle(it) }
+    }
+    // Keeps the socket open until then.
+    receive()
   }
 
   /**
@@ -207,7 +217,9 @@ object LinkDeviceHandler {
         mediaRootBackupKey = message.mediaRootBackupKey
       )
     )
-    return PendingLinkedProfile.save(context, metadata, registrationData.registrationId, registrationData.pniRegistrationId)
+    val profileId = PendingLinkedProfile.save(context, metadata, registrationData.registrationId, registrationData.pniRegistrationId)
+    InactiveAccountFetchListener.schedule(context)
+    return profileId
   }
 
   /** Repeats the result of a linking whose notification may not have reached the plugin. */
