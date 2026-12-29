@@ -9,16 +9,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.Credentials
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
 import org.json.JSONObject
 import org.signal.core.util.logging.Log
-import org.thoughtcrime.securesms.dependencies.AppDependencies
 import org.whispersystems.signalservice.internal.websocket.WebSocketMessage
 import org.whispersystems.signalservice.internal.websocket.WebSocketRequestMessage
 import org.whispersystems.signalservice.internal.websocket.WebSocketResponseMessage
@@ -134,27 +130,11 @@ object InactiveAccountDrainer {
     // provisional (Case E gate); subsequent envelopes refuse.
     var envelopesCorrelatedThisDrain = 0
 
-    val serviceUrl = getServiceUrl()
-    if (serviceUrl == null) {
-      Log.w(TAG, "No service URL available for drain")
-      return
-    }
-
-    val wsUrl = serviceUrl.replace("https://", "wss://").replace("http://", "ws://") +
-      "/v1/websocket/?login=${account.aci}.${account.deviceId}&password=${account.password}"
-
     val incomingQueue = LinkedBlockingQueue<WebSocketRequestMessage>()
-    val client = OkHttpClient.Builder()
-      .readTimeout(30, TimeUnit.SECONDS)
-      .connectTimeout(15, TimeUnit.SECONDS)
-      .build()
-
-    val request = Request.Builder()
-      .url(wsUrl)
-      .addHeader("Authorization", Credentials.basic(
-        "${account.aci}.${account.deviceId}",
-        account.password
-      ))
+    val server = ProfileServer(account)
+    val request = server.request("/v1/websocket/")
+      // The server deletes stories otherwise.
+      .header("X-Signal-Receive-Stories", "true")
       .build()
 
     var ws: WebSocket? = null
@@ -163,7 +143,7 @@ object InactiveAccountDrainer {
     try {
       val connected = java.util.concurrent.CountDownLatch(1)
 
-      ws = client.newWebSocket(request, object : WebSocketListener() {
+      ws = server.client.newWebSocket(request, object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
           Log.i(TAG, "Connected to drain $aciHash")
           connected.countDown()
@@ -244,7 +224,7 @@ object InactiveAccountDrainer {
       }
     } finally {
       ws?.close(1000, "drain complete")
-      client.dispatcher.executorService.shutdown()
+      server.close()
     }
 
     // Show notifications. MP-007 v2 plan §B.3: gate behind plugin presence so
@@ -413,16 +393,6 @@ object InactiveAccountDrainer {
       )
     )
     ws.send(ByteString.of(*response.encode()))
-  }
-
-  private fun getServiceUrl(): String? {
-    return try {
-      val urls = AppDependencies.signalServiceNetworkAccess.getConfiguration().signalServiceUrls
-      urls.firstOrNull()?.url
-    } catch (e: Exception) {
-      Log.w(TAG, "Failed to get service URL", e)
-      null
-    }
   }
 
   /** Sentinel value to signal end of queue. */

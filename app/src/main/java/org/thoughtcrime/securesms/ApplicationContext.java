@@ -412,7 +412,10 @@ public class ApplicationContext extends Application implements AppForegroundObse
   protected void initializeLogging() {
     Log.initialize(RemoteConfig::internalUser, AndroidLogger.INSTANCE, PersistentLogger.getInstance(this));
 
-    SignalProtocolLoggerProvider.setProvider(new CustomSignalProtocolLogger());
+    CustomSignalProtocolLogger protocolLogger = new CustomSignalProtocolLogger();
+    SignalProtocolLoggerProvider.setProvider((priority, tag, message) -> {
+      if (!org.thoughtcrime.securesms.spp.EnvelopePreview.isDecrypting()) protocolLogger.log(priority, tag, message);
+    });
     SignalProtocolLoggerProvider.initializeLogging(BuildConfig.LIBSIGNAL_LOG_LEVEL);
 
     SignalExecutors.UNBOUNDED.execute(() -> {

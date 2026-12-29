@@ -48,6 +48,7 @@ import org.thoughtcrime.securesms.messages.protocol.BufferedProtocolStore
 import org.thoughtcrime.securesms.recipients.Recipient
 import org.thoughtcrime.securesms.util.SignalLocalMetrics
 import org.thoughtcrime.securesms.util.asChain
+import org.whispersystems.signalservice.api.push.SignalServiceAddress
 import org.whispersystems.signalservice.internal.push.Envelope
 
 /**
@@ -55,9 +56,12 @@ import org.whispersystems.signalservice.internal.push.Envelope
  * Rinq is a donor — provides data and actions via API.
  * All business logic lives in plugins.
  */
-class AndroidSignalHandlers(
-  private val appContext: Context
+class AndroidSignalHandlers internal constructor(
+  private val appContext: Context,
+  private val removeFromServer: (AccountContextManager.AccountCredentials) -> Boolean
 ) : SignalHandlers {
+
+  constructor(appContext: Context) : this(appContext, { account -> ProfileServer(account).use { it.removeDevice() } })
 
   companion object {
     private val TAG = Log.tag(AndroidSignalHandlers::class)
@@ -109,7 +113,7 @@ class AndroidSignalHandlers(
 
   private val registerAccountJson = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
-  private val backups = PluginBackups(appContext)
+  private val backups = PluginBackups(appContext) { pluginId, maxAge -> connectionManager?.takeClick(pluginId, maxAge) == true }
   private val files = PluginFiles(appContext) { pluginId -> connectionManager?.takeClick(pluginId) == true }
 
   override suspend fun handle(pluginId: String, method: String, params: JsonElement?): JsonElement {
@@ -146,7 +150,9 @@ class AndroidSignalHandlers(
       SignalMethods.UPDATE_SHELL_STATE -> synchronized(AccountContextManager.lock) { handleUpdateShellState(params) }
       // MP-007 v3 wake/background-drain (message-only).
       SignalMethods.GET_PROFILE_TRANSPORT_CREDENTIALS -> handleGetProfileTransportCredentials(params)
-      SignalMethods.DRAIN_PROFILE_TRANSPORT -> synchronized(AccountContextManager.lock) { handleDrainProfileTransport(params) }
+      SignalMethods.DRAIN_PROFILE_TRANSPORT -> synchronized(AccountContextManager.lock) {
+        EnvelopePreview(appContext).use { handleDrainProfileTransport(params, it) }
+      }
       SignalMethods.REQUEST_BACKGROUND_BUDGET -> handleRequestBackgroundBudget(params)
       SignalMethods.SHOW_NOTIFICATION -> handleShowNotification(params)
       SignalMethods.REGISTER_ACCOUNT -> handleRegisterAccount(params)
@@ -379,20 +385,21 @@ class AndroidSignalHandlers(
   private fun importEnvelope(envelope: Envelope, reportFailure: Boolean): Boolean {
     if (envelope.type == null || envelope.type == Envelope.Type.UNKNOWN) return false
 
-    val serverTimestamp = envelope.serverTimestamp ?: System.currentTimeMillis()
+    // The age of a call is counted from here: one that is long over must not ring now.
+    val deliveredAt = maxOf(System.currentTimeMillis(), envelope.serverTimestamp ?: 0)
     val batchCache = ReusedBatchCache()
 
     val (decrypted, followUps) = GroupsV2ProcessingLock.acquireGroupProcessingLock().use {
       ReentrantSessionLock.INSTANCE.acquire().use {
         SignalDatabase.runInTransaction {
-          fun processNormally() = AppDependencies.incomingMessageObserver.processEnvelope(BufferedProtocolStore.create(), envelope, serverTimestamp, batchCache).orEmpty()
+          fun processNormally() = AppDependencies.incomingMessageObserver.processEnvelope(BufferedProtocolStore.create(), envelope, deliveredAt, batchCache).orEmpty()
 
           if (envelope.type == Envelope.Type.SERVER_DELIVERY_RECEIPT) {
             return@runInTransaction true to processNormally()
           }
 
           val protocolStore = BufferedProtocolStore.create()
-          when (val result = MessageDecryptor.decrypt(appContext, protocolStore, envelope, serverTimestamp)) {
+          when (val result = MessageDecryptor.decrypt(appContext, protocolStore, envelope, deliveredAt)) {
             is MessageDecryptor.Result.Success -> {
               val job = PushProcessMessageJob.processOrDefer(MessageContentProcessor.create(appContext), result, SignalLocalMetrics.MessageReceive.start(), batchCache)
               protocolStore.flushToDisk()
@@ -505,6 +512,10 @@ class AndroidSignalHandlers(
     val callOfferIdPersisted = if (existing.isNull("call_offer_id")) "null" else existing.optString("call_offer_id", "null")
     val ringingStartedTsPersisted = if (existing.isNull("ringing_started_ts")) "null" else existing.optString("ringing_started_ts", "null")
     val badgeColorPersisted = existing.optString("badge_color", "null")
+    if (callOfferIdPersisted == "null" || callOfferIdPersisted in notForLog) {
+      Log.i(TAG, "AndroidSignalHandlers: updateShellState profile_id=$profileId updated=true")
+      return buildJsonObject { put("updated", true) }
+    }
     Log.i(TAG, "AndroidSignalHandlers: updateShellState profile_id=$profileId updated=true ringing=$ringingPersisted call_offer_id=$callOfferIdPersisted ringing_started_ts=$ringingStartedTsPersisted badge_color=$badgeColorPersisted")
     return buildJsonObject { put("updated", true) }
   }
@@ -727,9 +738,15 @@ class AndroidSignalHandlers(
 
   /**
    * Stops receiving for a profile that is not open, and removes its directory with the credentials.
+   *
+   *   signal/deleteProfile { profile_id } -> { deleted, device_removed? }
+   *     A linked profile is also removed from the Signal account. `device_removed` is false if that did not
+   *     work, for example without a network: then only the phone can do it. The profile is deleted anyway.
    */
   private fun handleDeleteProfile(params: JsonElement?): JsonElement {
     val profileId = params?.jsonObject?.get("profile_id")?.jsonPrimitive?.contentOrNull.orEmpty()
+    // Before the credentials are gone. If the app dies in between, the user deletes the profile again.
+    val deviceRemoved = if (AccountContextManager.canDelete(appContext, profileId)) removeDevice(profileId) else null
     if (!AccountContextManager.deleteAccount(appContext, profileId)) {
       Log.w(TAG, "deleteProfile: rejected")
       throw IllegalArgumentException("profile_id: cannot be deleted")
@@ -739,6 +756,18 @@ class AndroidSignalHandlers(
       put("ok", true)
       put("deleted", true)
       put("profile_id", profileId)
+      if (deviceRemoved != null) put("device_removed", deviceRemoved)
+    }
+  }
+
+  /** Null if the profile is not a linked device. */
+  private fun removeDevice(profileId: String): Boolean? {
+    val account = AccountContextManager.getCredentials(appContext, profileId)?.takeIf { it.deviceId != SignalServiceAddress.DEFAULT_DEVICE_ID } ?: return null
+    return try {
+      removeFromServer(account).also { Log.i(TAG, "deleteProfile: the device is ${if (it) "removed" else "still listed"}") }
+    } catch (e: Exception) {
+      Log.w(TAG, "deleteProfile: the device could not be removed", e)
+      false
     }
   }
 
@@ -1100,7 +1129,7 @@ class AndroidSignalHandlers(
    * the call_offer classifier substrate; wrapper-only EnvelopeClassifier is
    * preserved unchanged).
    */
-  private fun handleDrainProfileTransport(params: JsonElement?): JsonElement {
+  private fun handleDrainProfileTransport(params: JsonElement?, preview: EnvelopePreview): JsonElement {
     val profileId = params?.jsonObject?.get("profile_id")?.jsonPrimitive?.contentOrNull
     if (profileId.isNullOrEmpty()) {
       Log.w(TAG, "AndroidSignalHandlers: drainProfileTransport rejected missing profile_id")
@@ -1229,7 +1258,38 @@ class AndroidSignalHandlers(
       val isCallOfferByMetadata = companionMeta != null &&
         (priority == "voip" || channel == "signal_call_channel")
 
-      if (isCallOfferByMetadata) {
+      // Decision (iii): v3 message predicate. Wrapper-only — no body decrypt.
+      val header = EnvelopeClassifier.classify(bytes)
+      val urgentFlag: Boolean? = envelope?.urgent
+      val classifiedMessage = if (urgentFlag != null) {
+        urgentFlag && header.isMessage
+      } else {
+        header.urgent && header.isMessage
+      }
+
+      // The server does not say what is a call, and only marks what the user should see soon.
+      val kind = if (classifiedMessage && envelope != null) preview.kindOf(profileId, envelope) else null
+
+      if (kind != null && kind != EnvelopeKind.Message) {
+        if (companionMeta != null) consumeMetadataFile(companionMetaFile, pendingMetadataConsumedDir)
+        val callId = when (kind) {
+          is EnvelopeKind.CallOffer -> kind.callId
+          is EnvelopeKind.CallEnd -> kind.callId
+          else -> continue
+        }
+        val headerJson = buildJsonObject {
+          put("source_uuid", envelope?.sourceServiceId ?: "")
+          put("server_timestamp", envelope?.serverTimestamp ?: header.serverTimestamp)
+          put("call_offer_id", callId)
+          if (kind is EnvelopeKind.CallEnd) put("new_state", kind.state)
+          put("decrypted", true)
+        }
+        notForLog += listOf(eventId, callId)
+        events.add(DrainEvent(if (kind is EnvelopeKind.CallEnd) "call_state" else "call_offer", eventId, headerJson, null, logType = "message"))
+        continue
+      }
+
+      if (kind == null && isCallOfferByMetadata) {
         val callOfferId = companionMeta!!.optString("call_offer_id", "")
         val metaSourceUuid = companionMeta.optString("source_uuid", "").ifEmpty {
           envelope?.sourceServiceId ?: ""
@@ -1246,14 +1306,6 @@ class AndroidSignalHandlers(
         continue
       }
 
-      // Decision (iii): v3 message predicate. Wrapper-only — no body decrypt.
-      val header = EnvelopeClassifier.classify(bytes)
-      val urgentFlag: Boolean? = envelope?.urgent
-      val classifiedMessage = if (urgentFlag != null) {
-        urgentFlag && header.isMessage
-      } else {
-        header.urgent && header.isMessage
-      }
       if (classifiedMessage) {
         val headerJson = buildJsonObject {
           put("source_uuid", envelope?.sourceServiceId ?: header.sourceServiceId ?: "")
@@ -1322,8 +1374,8 @@ class AndroidSignalHandlers(
       }
     }
     val eventsLog = events.joinToString(",") { e ->
-      if (e.logExtras != null) "{type=${e.type},event_id=${e.eventId},${e.logExtras}}"
-      else "{type=${e.type},event_id=${e.eventId}}"
+      if (e.logExtras != null) "{type=${e.logType},event_id=${e.eventId},${e.logExtras}}"
+      else "{type=${e.logType},event_id=${e.eventId}}"
     }
     Log.i(TAG, "AndroidSignalHandlers: drainProfileTransport profile_id=$profileId drained=$drained has_more=false events=[$eventsLog]")
     return buildJsonObject {
@@ -1343,8 +1395,12 @@ class AndroidSignalHandlers(
     val type: String,
     val eventId: String,
     val header: JsonElement,
-    val logExtras: String?
+    val logExtras: String?,
+    val logType: String = type
   )
+
+  /** Events and calls that were recognized by decrypting them: the log does not say that they are calls. */
+  private val notForLog: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
   /**
    * MP-007 call-offer/ringing — consume a companion or standalone metadata
@@ -1388,7 +1444,7 @@ class AndroidSignalHandlers(
       Log.w(TAG, "AndroidSignalHandlers: showNotification rejected missing profile_id")
       return buildJsonObject { put("ok", false) }
     }
-    Log.i(TAG, "AndroidSignalHandlers: showNotification profile_id=$profileId type=$type event_id=$eventId")
+    Log.i(TAG, "AndroidSignalHandlers: showNotification profile_id=$profileId type=${if (eventId in notForLog) "message" else type} event_id=$eventId")
 
     val shown = title.isNotEmpty() && BackgroundNotifier.show(appContext, profileId, isCall = type == "call_offer", title = title, body = body)
     return buildJsonObject {
@@ -1401,7 +1457,7 @@ class AndroidSignalHandlers(
     val request = try {
       registerAccountJson.decodeFromJsonElement(SppRegisterAccountParams.serializer(), params ?: JsonNull)
     } catch (t: Throwable) {
-      Log.w(TAG, "AndroidSignalHandlers: registerAccount rejected malformed payload", t)
+      Log.w(TAG, "AndroidSignalHandlers: registerAccount rejected malformed payload: ${t.javaClass.simpleName}")
       return registerAccountJson.encodeToJsonElement(
         SppRegisterAccountResult.serializer(),
         buildRejectedRegisterAccountResult(

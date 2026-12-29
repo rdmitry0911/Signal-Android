@@ -25,6 +25,8 @@ import org.signal.spp.protocol.JsonRpcResponse
 import org.signal.spp.protocol.PluginMethods
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * Manages bound service connections to plugin APKs.
@@ -70,7 +72,6 @@ class PluginConnectionManager(
 
   companion object {
     private const val TAG = "PluginConnMgr"
-    private const val CLICK_LIFETIME_MS = 10_000L
   }
 
   private val connections = ConcurrentHashMap<String, PluginConnection>()
@@ -230,7 +231,7 @@ class PluginConnectionManager(
       val responseJson = conn.handleMessage(Json.encodeToString(request))
       Json.decodeFromString<JsonRpcResponse>(responseJson)
     } catch (e: Exception) {
-      Log.e(TAG, "Error sending to plugin $pluginId", e)
+      Log.e(TAG, "Error sending to plugin $pluginId: ${e.javaClass.simpleName}") // the message can have a part of the answer
       null
     }
   }
@@ -243,7 +244,7 @@ class PluginConnectionManager(
     try {
       conn.handleNotification(Json.encodeToString(notification))
     } catch (e: Exception) {
-      Log.e(TAG, "Error notifying plugin $pluginId", e)
+      Log.e(TAG, "Error notifying plugin $pluginId: ${e.javaClass.simpleName}")
     }
   }
 
@@ -271,9 +272,9 @@ class PluginConnectionManager(
     clicks[pluginId] = SystemClock.elapsedRealtime()
   }
 
-  /** True once after each click, if it was a moment ago. A plugin may interrupt the user only then. */
-  fun takeClick(pluginId: String): Boolean =
-    clicks.remove(pluginId)?.let { SystemClock.elapsedRealtime() - it <= CLICK_LIFETIME_MS } == true
+  /** True once after each click, if it was not longer than [maxAge] ago. A plugin may interrupt the user only then. */
+  fun takeClick(pluginId: String, maxAge: Duration = 10.seconds): Boolean =
+    clicks.remove(pluginId)?.let { SystemClock.elapsedRealtime() - it <= maxAge.inWholeMilliseconds } == true
 
   /** Request initial UI from a connected plugin. */
   fun requestInitialUi(pluginId: String) {

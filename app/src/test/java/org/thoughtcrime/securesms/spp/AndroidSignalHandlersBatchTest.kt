@@ -55,6 +55,8 @@ class AndroidSignalHandlersBatchTest {
 
   private lateinit var context: Application
   private lateinit var handlers: AndroidSignalHandlers
+  private val removedDevices = mutableListOf<String>()
+  private var removalResult: () -> Boolean = { true }
 
   @Before
   fun setUp() {
@@ -64,14 +66,18 @@ class AndroidSignalHandlersBatchTest {
     val markerFile = java.io.File(context.filesDir, "active_account")
     if (markerFile.exists()) markerFile.delete()
     AccountContextManager.mountedId = null
-    handlers = AndroidSignalHandlers(context)
+    removedDevices.clear()
+    handlers = AndroidSignalHandlers(context) { account ->
+      removedDevices += account.aci
+      removalResult()
+    }
     every { signalStore.account.isLinkedDevice } returns false
   }
 
   @get:Rule
   val signalStore = MockSignalStoreRule()
 
-  private fun seedAccount(aci: String, e164: String, displayName: String = "") {
+  private fun seedAccount(aci: String, e164: String, displayName: String = "", deviceId: Int = 1) {
     AccountContextManager.createAccountDir(context, aci)
     AccountContextManager.saveCredentials(
       context,
@@ -80,7 +86,7 @@ class AndroidSignalHandlersBatchTest {
         pni = "",
         e164 = e164,
         password = "",
-        deviceId = 1,
+        deviceId = deviceId,
         displayName = displayName
       )
     )
@@ -547,6 +553,34 @@ class AndroidSignalHandlersBatchTest {
     assertThat(root.walk().none { B_HASH in it.path }).isTrue()
     assertThat(AccountContextManager.listAccounts(context).map { AccountContextManager.aciHash(it.aci) }).isEqualTo(listOf(A_HASH))
     assertThat(delete(B_HASH)).isFalse()
+  }
+
+  @Test
+  fun `deleteProfile removes a linked device from the account, and deletes the profile also when that fails`() {
+    val results = listOf<() -> Boolean>({ true }, { false }, { throw java.io.IOException("no network") }).map { result ->
+      seedAccount(ACI_A, "+15555550100", "A")
+      seedAccount(ACI_B, "+15555550200", "B", deviceId = 2)
+      AccountContextManager.setActiveAccountId(context, A_HASH)
+      removalResult = result
+      val answer = call(SignalMethods.DELETE_PROFILE, buildJsonObject { put("profile_id", B_HASH) })
+      assertThat(answer["deleted"]!!.jsonPrimitive.boolean).isTrue()
+      assertThat(AccountContextManager.accountDir(context, B_HASH).exists()).isFalse()
+      answer["device_removed"]!!.jsonPrimitive.boolean
+    }
+    assertThat(results).isEqualTo(listOf(true, false, false))
+    assertThat(removedDevices).isEqualTo(listOf(ACI_B, ACI_B, ACI_B))
+  }
+
+  @Test
+  fun `deleteProfile does not ask the server for a profile that it does not delete, or that is a phone`() {
+    seedAccount(ACI_A, "+15555550100", "A", deviceId = 2)
+    seedAccount(ACI_B, "+15555550200", "B", deviceId = 1)
+    AccountContextManager.setActiveAccountId(context, A_HASH)
+
+    assertThat(delete(A_HASH)).isFalse()
+    val answer = call(SignalMethods.DELETE_PROFILE, buildJsonObject { put("profile_id", B_HASH) })
+    assertThat("device_removed" in answer).isFalse()
+    assertThat(removedDevices).isEqualTo(emptyList<String>())
   }
 
   @Test

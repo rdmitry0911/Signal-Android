@@ -49,8 +49,8 @@ class AccountValues internal constructor(store: KeyValueStore, context: Context)
     private const val KEY_DEVICE_ID = "account.device_id"
     private const val KEY_PNI_REGISTRATION_ID = "account.pni_registration_id"
 
-    private const val KEY_ACI_IDENTITY_PUBLIC_KEY = "account.aci_identity_public_key"
-    private const val KEY_ACI_IDENTITY_PRIVATE_KEY = "account.aci_identity_private_key"
+    const val KEY_ACI_IDENTITY_PUBLIC_KEY = "account.aci_identity_public_key"
+    const val KEY_ACI_IDENTITY_PRIVATE_KEY = "account.aci_identity_private_key"
     private const val KEY_ACI_SIGNED_PREKEY_REGISTERED = "account.aci_signed_prekey_registered"
     private const val KEY_ACI_NEXT_SIGNED_PREKEY_ID = "account.aci_next_signed_prekey_id"
     private const val KEY_ACI_ACTIVE_SIGNED_PREKEY_ID = "account.aci_active_signed_prekey_id"

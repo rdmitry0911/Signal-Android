@@ -8,6 +8,7 @@ package org.thoughtcrime.securesms.spp
 import android.content.Context
 import okio.ByteString.Companion.decodeBase64
 import okio.ByteString.Companion.toByteString
+import org.json.JSONException
 import org.json.JSONObject
 import org.signal.core.models.AccountEntropyPool
 import org.signal.core.models.ServiceId.ACI
@@ -109,7 +110,11 @@ object PendingLinkedProfile {
 
   private fun read(context: Context, aciHash: String): Registration {
     val sealed = KeyStoreHelper.SealedData.fromString(file(context, aciHash).readText())
-    val json = JSONObject(String(KeyStoreHelper.unseal(sealed)))
+    val json = try {
+      JSONObject(String(KeyStoreHelper.unseal(sealed)))
+    } catch (_: JSONException) {
+      throw IllegalStateException("The registration is damaged") // the other exception has the keys in its message
+    }
     return Registration(
       metadata = LocalRegistrationMetadata.ADAPTER.decode(json.getString("metadata").decodeBase64()!!),
       registrationId = json.getInt("registration_id"),

@@ -257,6 +257,14 @@ public final class LiveRecipientCache {
     });
   }
 
+  /** For the import of a backup: until it is done, other threads read the old id from the database, and would cache it. */
+  @AnyThread
+  public void setSelf(@NonNull RecipientId selfId) {
+    synchronized (localRecipientId) {
+      localRecipientId.set(selfId);
+    }
+  }
+
   @AnyThread
   public void clearSelf() {
     synchronized (localRecipientId) {

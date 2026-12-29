@@ -1323,6 +1323,7 @@ object BackupRepository {
 
       // Add back self after clearing data
       val selfId: RecipientId = SignalDatabase.recipients.getAndPossiblyMerge(selfData.aci, selfData.pni, selfData.e164, pniVerified = true, changeSelf = true)
+      AppDependencies.recipientCache.setSelf(selfId)
       SignalDatabase.recipients.setProfileKey(selfId, selfData.profileKey)
       SignalDatabase.recipients.setProfileSharing(selfId, true)
 
@@ -1450,6 +1451,13 @@ object BackupRepository {
       if (!transactionSuccessful) {
         Log.w(TAG, "[import] Transaction failed, clearing release channel recipient ID from key-value store.")
         SignalStore.releaseChannel.clearReleaseChannelRecipientId()
+
+        // They have ids of the import, which is undone.
+        RecipientId.clearCache()
+        SignalDatabase.remappedRecords.clearCache()
+        AppDependencies.recipientCache.clear()
+        AppDependencies.recipientCache.clearSelf()
+        SignalDatabase.threads.clearCache()
       }
 
       Log.d(TAG, "[import] Re-enabling foreign keys...")

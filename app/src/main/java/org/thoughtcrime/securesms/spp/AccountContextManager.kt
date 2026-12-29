@@ -61,6 +61,10 @@ object AccountContextManager {
     return File(accountsRoot(context), aciHash)
   }
 
+  /** The databases of a profile, open or not. */
+  fun databasesDir(context: Context, aciHash: String): File =
+    File(if (usesStandardLocation(context, aciHash)) File(context.applicationInfo.dataDir) else accountDir(context, aciHash), "databases")
+
   private fun activeAccountFile(context: Context): File =
     File(context.filesDir, "active_account")
 
@@ -139,7 +143,7 @@ object AccountContextManager {
           try {
             json.decodeFromString<AccountCredentials>(credFile.readText())
           } catch (e: Exception) {
-            Log.w(TAG, "Failed to read credentials from ${dir.name}", e)
+            Log.w(TAG, "Failed to read credentials from ${dir.name}: ${e.javaClass.simpleName}") // its message has a part of the file
             null
           }
         } else null
@@ -175,7 +179,7 @@ object AccountContextManager {
     return try {
       json.decodeFromString<AccountCredentials>(credFile.readText())
     } catch (e: Exception) {
-      Log.w(TAG, "Failed to read credentials for $aciHash", e)
+      Log.w(TAG, "Failed to read credentials for $aciHash: ${e.javaClass.simpleName}")
       null
     }
   }

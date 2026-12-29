@@ -28,6 +28,9 @@ import org.thoughtcrime.securesms.notifications.NotificationChannels
 import org.thoughtcrime.securesms.service.GenericForegroundService
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 import org.signal.core.util.Result as SignalResult
 
 /**
@@ -40,8 +43,10 @@ import org.signal.core.util.Result as SignalResult
  *   signal/importLocalBackup { directory } -> { staged: true }
  *     `directory` is a `snapshot_directory`. The user chooses one of the accounts that are linked, but
  *     were not opened yet, and Signal imports the backup when the user opens that account.
+ *
+ * @param takeClick true if the user has clicked something in the plugin, not longer ago than this
  */
-internal class PluginBackups(private val context: Context) {
+internal class PluginBackups(private val context: Context, private val takeClick: (pluginId: String, maxAge: Duration) -> Boolean) {
 
   companion object {
     private val TAG = Log.tag(PluginBackups::class)
@@ -68,7 +73,7 @@ internal class PluginBackups(private val context: Context) {
     check(!PendingLinkedProfile.isWaitingForImport()) { "Signal is not ready yet with this account" }
     // The key would be made up otherwise: only the phone has it.
     check(!SignalStore.account.isLinkedDevice || SignalStore.account.restoredAccountEntropyPoolFromPrimary) { "this account has no backup key yet" }
-    PluginQuestion.ask(context, PluginQuestion.ConfirmExport(plugin.name)) ?: throw IllegalStateException("you did not allow the backup")
+    PluginQuestion.ask(context, PluginQuestion.ConfirmExport(plugin.name), takeClick(plugin.id, 10.seconds)) ?: throw IllegalStateException("you did not allow the backup")
 
     val dir = exportDir(context)
     try {
@@ -88,7 +93,8 @@ internal class PluginBackups(private val context: Context) {
   suspend fun import(plugin: CallingPlugin, params: JsonObject): JsonElement = withDirectory(params) { directory ->
     val waiting = PendingLinkedProfile.list(context).associate { AccountContextManager.aciHash(it.aci) to it.e164 }
     check(waiting.isNotEmpty()) { "No account is waiting for a backup. Link the account again, and import the backup before you open it." }
-    val profileId = PluginQuestion.ask(context, PluginQuestion.ChooseAccount(waiting))
+    // Longer: after the click the plugin first checks the whole backup.
+    val profileId = PluginQuestion.ask(context, PluginQuestion.ChooseAccount(waiting), takeClick(plugin.id, 10.minutes))
       ?: throw IllegalStateException("You did not choose an account. Nothing was imported.")
 
     inForeground {

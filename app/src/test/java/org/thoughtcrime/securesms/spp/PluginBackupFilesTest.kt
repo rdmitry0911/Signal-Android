@@ -24,8 +24,12 @@ import assertk.assertions.isNull
 import assertk.assertions.isTrue
 import assertk.assertions.messageContains
 import io.mockk.every
+import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
@@ -33,21 +37,26 @@ import kotlinx.serialization.json.jsonObject
 import okio.ByteString.Companion.toByteString
 import org.junit.After
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
 import org.signal.core.models.AccountEntropyPool
 import org.signal.core.models.ServiceId.ACI
+import org.signal.spp.host.PluginConnectionManager
 import org.signal.spp.host.PluginStateFiles
 import org.thoughtcrime.securesms.backup.v2.local.ArchivedFilesWriter
 import org.thoughtcrime.securesms.backup.v2.local.proto.FilesFrame
 import org.thoughtcrime.securesms.backup.v2.local.proto.Metadata
+import org.thoughtcrime.securesms.testutil.MockSignalStoreRule
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileNotFoundException
+import java.time.Duration
 import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
@@ -87,6 +96,9 @@ class PluginBackupFilesTest {
     lateinit var root: File
     var onOpen: (path: String) -> Unit = {}
   }
+
+  @get:Rule
+  val signalStore = MockSignalStoreRule()
 
   private val context: Application = ApplicationProvider.getApplicationContext()
   private val key = AccountEntropyPool("a".repeat(64)).deriveMessageBackupKey()
@@ -282,5 +294,51 @@ class PluginBackupFilesTest {
     assertFailure { runBlocking { files.open(plugin, params("""{"done":"../x"}""")) } }.messageContains("unknown file")
     assertThat(runBlocking { files.open(plugin, params("""{"done":"${"0".repeat(32)}.tar"}""")) }.jsonObject["file"]).isEqualTo(JsonNull)
     assertThat(copied()).isEmpty()
+  }
+
+  /** What the user is asked, or why not. */
+  private fun questionOf(call: suspend () -> Unit): String = runBlocking {
+    val result = async(Dispatchers.Default) { runCatching { call() } }
+    while (!result.isCompleted) {
+      PluginQuestion.current()?.let {
+        result.cancelAndJoin()
+        return@runBlocking it.javaClass.simpleName
+      }
+      Thread.sleep(5) // The clock of Robolectric stands still, also for delay().
+    }
+    result.await().exceptionOrNull()!!.message!!
+  }
+
+  @Test
+  fun `a click in the plugin allows one question about a backup`() {
+    val refused = "Signal asks the user only after a click in the plugin"
+    val clicks = PluginConnectionManager(context, grantPolicy = mockk())
+    val backups = PluginBackups(context) { pluginId, maxAge -> clicks.takeClick(pluginId, maxAge) }
+    val params = Json.parseToJsonElement("""{"directory":"/work"}""").jsonObject
+    every { signalStore.account.isRegistered } returns true
+    every { signalStore.account.isLinkedDevice } returns false
+    every { PendingLinkedProfile.list(any()) } returns listOf(AccountContextManager.AccountCredentials(aci = aci.toString(), e164 = "+12025550100"))
+    fun export() = questionOf { backups.export(plugin, params) }
+    fun import() = questionOf { backups.import(plugin, params) }
+
+    for ((question, ask) in mapOf("ConfirmExport" to ::export, "ChooseAccount" to ::import)) {
+      assertThat(ask()).isEqualTo(refused)
+      clicks.noteClick("org.example.other")
+      assertThat(ask()).isEqualTo(refused)
+      clicks.noteClick(PLUGIN)
+      assertThat(ask()).isEqualTo(question)
+      assertThat(ask()).isEqualTo(refused)
+    }
+
+    // The plugin checks the whole backup between the click and the question about an import.
+    clicks.noteClick(PLUGIN)
+    ShadowSystemClock.advanceBy(Duration.ofSeconds(11))
+    assertThat(export()).isEqualTo(refused)
+    clicks.noteClick(PLUGIN)
+    ShadowSystemClock.advanceBy(Duration.ofMinutes(9))
+    assertThat(import()).isEqualTo("ChooseAccount")
+    clicks.noteClick(PLUGIN)
+    ShadowSystemClock.advanceBy(Duration.ofMinutes(11))
+    assertThat(import()).isEqualTo(refused)
   }
 }

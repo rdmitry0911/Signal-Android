@@ -36,8 +36,14 @@ sealed class PluginQuestion<T : Any> {
     /** What [PluginQuestionActivity] shows. */
     fun current(): PluginQuestion<*>? = current.get()
 
-    /** Waits until the app is open and unlocked, and shows one question at a time. */
-    suspend fun <T : Any> ask(context: Context, question: PluginQuestion<T>): T? {
+    /**
+     * Waits until the app is open and unlocked, and shows one question at a time.
+     *
+     * @param isClicked what [org.signal.spp.host.PluginConnectionManager.takeClick] says: a plugin gets one question for
+     *   a click, so that it cannot pester the user
+     */
+    suspend fun <T : Any> ask(context: Context, question: PluginQuestion<T>, isClicked: Boolean): T? {
+      check(isClicked) { "Signal asks the user only after a click in the plugin" }
       check(current.compareAndSet(null, question)) { "another dialog is open" }
       try {
         while (!AppForegroundObserver.isForegrounded() || KeyCachingService.isLocked(context)) delay(FOREGROUND_CHECK_MS)

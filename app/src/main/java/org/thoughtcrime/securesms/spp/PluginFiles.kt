@@ -83,7 +83,7 @@ internal class PluginFiles(private val context: Context, private val takeClick: 
     require(extensions.all { EXTENSION.matches(it) }) { "extensions: invalid" }
 
     // The system knows no extensions, only types, and has none for many of them. So all files are offered.
-    val source = ask(plugin, PluginQuestion.ChooseFile()) ?: return buildJsonObject { put("file", JsonNull) }
+    val source = PluginQuestion.ask(context, PluginQuestion.ChooseFile(), takeClick(plugin.id)) ?: return buildJsonObject { put("file", JsonNull) }
     return PluginCopy.withoutPaths {
       val name = displayName(source)
       val extension = extensions.filter { name.lowercase().endsWith(".$it") }.maxByOrNull { it.length }
@@ -111,7 +111,7 @@ internal class PluginFiles(private val context: Context, private val takeClick: 
       throw IllegalArgumentException("name: no such file")
     }
 
-    val target = ask(plugin, PluginQuestion.ChooseTarget(name)) ?: return buildJsonObject { put("saved", false) }
+    val target = PluginQuestion.ask(context, PluginQuestion.ChooseTarget(name), takeClick(plugin.id)) ?: return buildJsonObject { put("saved", false) }
     PluginCopy.withoutPaths { write(plugin, path, target) }
     return buildJsonObject { put("saved", true) }
   }
@@ -152,12 +152,6 @@ internal class PluginFiles(private val context: Context, private val takeClick: 
         // There was none.
       }
     }
-  }
-
-  /** A plugin may open these dialogs only as the answer to a click, so that it cannot pester the user. */
-  private suspend fun <T : Any> ask(plugin: CallingPlugin, question: PluginQuestion<T>): T? {
-    check(takeClick(plugin.id)) { "Signal asks the user only after a click in the plugin" }
-    return PluginQuestion.ask(context, question)
   }
 
   private fun displayName(uri: Uri): String =
