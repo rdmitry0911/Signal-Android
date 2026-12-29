@@ -183,11 +183,13 @@ private fun PluginCard(
   // policy here.
   val pluginId = plugin.manifest.plugin.id
   val pluginName = plugin.manifest.plugin.name
+  val slots = plugin.manifest.provides.values.mapNotNull { it.slot }
+  val mainSlot = if ("navigation.tab" !in slots && "settings.page" in slots) "settings.page" else "navigation.tab"
   Card(
     modifier = Modifier
       .fillMaxWidth()
       .semantics { contentDescription = "Open $pluginName" }
-      .clickable { if (isUsable) onPluginClick(pluginId, "navigation.tab") else onPermissionsClick() },
+      .clickable { if (isUsable) onPluginClick(pluginId, mainSlot) else onPermissionsClick() },
     shape = RoundedCornerShape(12.dp),
     colors = CardDefaults.cardColors(
       containerColor = MaterialTheme.colorScheme.surfaceVariant
@@ -255,7 +257,7 @@ private fun PluginCard(
       }
 
       Row {
-        if (isUsable && plugin.manifest.provides.values.any { it.slot == "settings.page" }) {
+        if (isUsable && mainSlot != "settings.page" && "settings.page" in slots) {
           TextButton(onClick = { onPluginClick(pluginId, "settings.page") }) {
             Text("Settings")
           }

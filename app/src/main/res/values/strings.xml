@@ -6778,6 +6778,21 @@
     <!-- Label for Stories tab in home app screen -->
     <string name="ConversationListTabs__stories">Stories</string>
     <string name="ConversationListTabs__plugins">Plugins</string>
+
+    <!-- Title of a dialog shown when an installed plugin asks for a backup of all messages -->
+    <string name="PluginBackup__title">Create a backup of this account?</string>
+    <!-- Text of a dialog shown when an installed plugin asks for a backup of all messages. The placeholder is the name of the plugin -->
+    <string name="PluginBackup__body">%1$s will get all your messages and the key that opens the backup. Continue only if you have just started a backup there.</string>
+    <!-- Button that allows an installed plugin to get a backup of all messages -->
+    <string name="PluginBackup__confirm">Create backup</string>
+    <!-- Title of a list of phone numbers, shown after the user started to import a backup in a plugin -->
+    <string name="PluginBackup__choose_account">Which account gets this backup?</string>
+    <!-- Notification while a backup is copied to or from a plugin -->
+    <string name="PluginBackup__in_progress">Copying a backup…</string>
+    <!-- Title of a message shown when a linked account is opened for the first time and its backup cannot be used -->
+    <string name="PluginBackup__not_imported_title">The backup was not imported</string>
+    <!-- Text of a message shown when a linked account is opened for the first time and its backup cannot be used -->
+    <string name="PluginBackup__not_imported_body">This device is linked without the old messages.</string>
     <!-- String for counts above 99 in conversation list tabs -->
     <string name="ConversationListTabs__99p">99+</string>
     <!-- Menu item on stories landing page -->

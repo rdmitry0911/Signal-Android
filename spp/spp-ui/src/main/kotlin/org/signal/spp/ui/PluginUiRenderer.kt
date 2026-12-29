@@ -155,6 +155,7 @@ private fun RenderComponent(component: UiComponent, inputs: MutableMap<String, S
           ListItem(
             headlineContent = { Text(item.title) },
             supportingContent = item.subtitle?.let { { Text(it) } },
+            trailingContent = item.indicator?.let { { Text("●", color = parseColor(it)) } },
             modifier = Modifier.then(
               if (item.action != null) Modifier.clickable { onAction(item.action!!) }
               else Modifier
@@ -216,6 +217,8 @@ private fun decodeDataUriBitmap(src: String): android.graphics.Bitmap? {
 
 private fun parseColor(hex: String): Color {
   return try {
+    // Also names like "green".
+    if (!hex.startsWith("#")) return Color(android.graphics.Color.parseColor(hex))
     val cleaned = hex.removePrefix("#")
     val colorLong = cleaned.toLong(16)
     when (cleaned.length) {

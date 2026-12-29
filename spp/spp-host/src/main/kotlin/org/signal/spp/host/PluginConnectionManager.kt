@@ -5,7 +5,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
+import android.os.RemoteException
+import android.os.SystemClock
 import android.util.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.encodeToString
@@ -65,6 +70,7 @@ class PluginConnectionManager(
 
   companion object {
     private const val TAG = "PluginConnMgr"
+    private const val CLICK_LIFETIME_MS = 10_000L
   }
 
   private val connections = ConcurrentHashMap<String, PluginConnection>()
@@ -240,6 +246,34 @@ class PluginConnectionManager(
       Log.e(TAG, "Error notifying plugin $pluginId", e)
     }
   }
+
+  /** Does [work] for the plugin, but not longer than the plugin lives: nobody would take over the result. */
+  suspend fun <T> whileAlive(pluginId: String, work: suspend () -> T): T = coroutineScope {
+    val plugin = connections[pluginId]?.service?.asBinder() ?: throw CancellationException("the plugin is not connected")
+    val result = async { work() }
+    val recipient = IBinder.DeathRecipient { result.cancel() }
+    try {
+      plugin.linkToDeath(recipient, 0)
+    } catch (_: RemoteException) {
+      result.cancel()
+    }
+    try {
+      result.await()
+    } finally {
+      plugin.unlinkToDeath(recipient, 0)
+    }
+  }
+
+  private val clicks = ConcurrentHashMap<String, Long>()
+
+  /** The user did something in the UI of this plugin. */
+  fun noteClick(pluginId: String) {
+    clicks[pluginId] = SystemClock.elapsedRealtime()
+  }
+
+  /** True once after each click, if it was a moment ago. A plugin may interrupt the user only then. */
+  fun takeClick(pluginId: String): Boolean =
+    clicks.remove(pluginId)?.let { SystemClock.elapsedRealtime() - it <= CLICK_LIFETIME_MS } == true
 
   /** Request initial UI from a connected plugin. */
   fun requestInitialUi(pluginId: String) {

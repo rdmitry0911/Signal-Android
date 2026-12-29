@@ -36,6 +36,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.signal.core.models.ServiceId
 import org.signal.spp.protocol.SignalMethods
+import org.thoughtcrime.securesms.database.model.databaseprotos.RestoreDecisionState
+import org.thoughtcrime.securesms.keyvalue.intendToRestore
 import org.thoughtcrime.securesms.profiles.ProfileName
 import org.thoughtcrime.securesms.recipients.Recipient
 import org.thoughtcrime.securesms.testutil.MockSignalStoreRule
@@ -63,6 +65,7 @@ class AndroidSignalHandlersBatchTest {
     if (markerFile.exists()) markerFile.delete()
     AccountContextManager.mountedId = null
     handlers = AndroidSignalHandlers(context)
+    every { signalStore.account.isLinkedDevice } returns false
   }
 
   @get:Rule
@@ -424,6 +427,19 @@ class AndroidSignalHandlersBatchTest {
     assertThat(result["imported"]!!.jsonPrimitive.int).isEqualTo(2)
     assertThat(result["remaining"]!!.jsonPrimitive.int).isEqualTo(1)
     assertThat(ledgerLines(A_HASH).size).isEqualTo(2)
+    assertThat(PendingEnvelopeStore.getPendingCount(context, A_HASH)).isEqualTo(1)
+  }
+
+  @Test
+  fun `nothing is imported before the backup that would delete it`() {
+    seedABActiveA()
+    seedPendingEnvelope(A_HASH, "env-1".toByteArray(), 1L)
+    every { signalStore.account.isLinkedDevice } returns true
+    every { signalStore.registration.isRegistrationComplete } returns false
+    every { signalStore.registration.restoreDecisionState } returns RestoreDecisionState.intendToRestore(hasOldDevice = false, fromRemote = false, fromLocalV2 = true)
+    val result = call(SignalMethods.IMPORT_PENDING_PROFILE_EVENTS, buildJsonObject { put("profile_id", A_HASH) })
+    assertThat(result["imported"]!!.jsonPrimitive.int).isEqualTo(0)
+    assertThat(result["remaining"]!!.jsonPrimitive.int).isEqualTo(1)
     assertThat(PendingEnvelopeStore.getPendingCount(context, A_HASH)).isEqualTo(1)
   }
 

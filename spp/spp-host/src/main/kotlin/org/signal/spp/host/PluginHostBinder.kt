@@ -79,7 +79,7 @@ class PluginHostBinder(
       pluginId = pluginId,
       approvedMethods = lookupApprovedMethods() + if (onUiUpdated != null) setOf(PluginMethods.UI_UPDATED) else emptySet(),
       handler = { method, params ->
-        if (method == PluginMethods.UI_UPDATED) handleUiUpdated(params) else handlers.handle(method, params)
+        if (method == PluginMethods.UI_UPDATED) handleUiUpdated(params) else handlers.handle(pluginId, method, params)
       },
       denialReasonLookup = lookupDenialReason
     )

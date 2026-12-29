@@ -12,6 +12,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -107,6 +108,21 @@ class AndroidSignalHandlers(
   var connectionManager: PluginConnectionManager? = null
 
   private val registerAccountJson = Json { ignoreUnknownKeys = true; explicitNulls = false }
+
+  private val backups = PluginBackups(appContext)
+  private val files = PluginFiles(appContext) { pluginId -> connectionManager?.takeClick(pluginId) == true }
+
+  override suspend fun handle(pluginId: String, method: String, params: JsonElement?): JsonElement {
+    val work: suspend (CallingPlugin, JsonObject) -> JsonElement = when (method) {
+      SignalMethods.EXPORT_LOCAL_BACKUP -> backups::export
+      SignalMethods.IMPORT_LOCAL_BACKUP -> backups::import
+      SignalMethods.OPEN_FILE -> files::open
+      SignalMethods.SAVE_FILE -> files::save
+      else -> return handle(method, params)
+    }
+    val plugin = PluginSystem.callingPlugin(appContext, pluginId, method)
+    return connectionManager!!.whileAlive(pluginId) { work(plugin, params as? JsonObject ?: JsonObject(emptyMap())) }
+  }
 
   override suspend fun handle(method: String, params: JsonElement?): JsonElement {
     return when (method) {
@@ -213,6 +229,15 @@ class AndroidSignalHandlers(
       return buildJsonObject {
         put("imported", 0)
         put("remaining", pending)
+      }
+    }
+
+    if (PendingLinkedProfile.isWaitingForImport()) {
+      // The import of a backup would delete them again. The plugin is called again after it.
+      Log.i(TAG, "AndroidSignalHandlers: importPendingProfileEvents waits for the import of a backup")
+      return buildJsonObject {
+        put("imported", 0)
+        put("remaining", AccountContextManager.getPendingCount(appContext, profileId))
       }
     }
 

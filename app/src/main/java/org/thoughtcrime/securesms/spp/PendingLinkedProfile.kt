@@ -9,6 +9,9 @@ import android.content.Context
 import okio.ByteString.Companion.decodeBase64
 import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
+import org.signal.core.models.AccountEntropyPool
+import org.signal.core.models.ServiceId.ACI
+import org.signal.core.models.backup.MessageBackupKey
 import org.signal.core.util.logging.Log
 import org.thoughtcrime.securesms.crypto.KeyStoreHelper
 import org.thoughtcrime.securesms.crypto.storage.PreKeyMetadataStore
@@ -20,6 +23,8 @@ import org.thoughtcrime.securesms.jobs.RefreshOwnProfileJob
 import org.thoughtcrime.securesms.jobs.RotateCertificateJob
 import org.thoughtcrime.securesms.keyvalue.NewAccount
 import org.thoughtcrime.securesms.keyvalue.SignalStore
+import org.thoughtcrime.securesms.keyvalue.intendToRestore
+import org.thoughtcrime.securesms.keyvalue.isWantingNewLocalBackupRestore
 import org.thoughtcrime.securesms.registration.data.RegistrationRepository
 import org.thoughtcrime.securesms.service.RotateSignedPreKeyListener
 import java.io.File
@@ -71,6 +76,16 @@ object PendingLinkedProfile {
         displayName = metadata.e164
       )
     )
+  }
+
+  /** True until the profile is opened for the first time. */
+  fun isWaiting(context: Context, aciHash: String): Boolean = file(context, aciHash).exists()
+
+  /** What opens the backups of a profile that was not opened yet. */
+  fun backupKey(context: Context, aciHash: String): Pair<MessageBackupKey, ACI> {
+    val metadata = read(context, aciHash).metadata
+    val key = metadata.linkedDeviceInfo?.accountEntropyPool ?: throw IllegalStateException("The phone did not send the backup key of this account. Nothing was imported.")
+    return AccountEntropyPool(key).deriveMessageBackupKey() to ACI.parseOrThrow(metadata.aci)
   }
 
   /** Profiles that were linked, but not opened yet. Completes one whose linking was interrupted by a crash. */
@@ -146,16 +161,32 @@ object PendingLinkedProfile {
     RegistrationRepository.persistRegistration(context, registration.metadata)
     SignalStore.account.isMultiDevice = true
 
-    SignalStore.registration.restoreDecisionState = RestoreDecisionState.NewAccount
     SignalStore.onboarding.clearAll()
+    PreKeysSyncJob.enqueue()
+
+    if (StagedBackup.isReady(context, AccountContextManager.aciHash(registration.metadata.aci))) {
+      // The import replaces the whole database. This state makes Signal wait with new messages, and
+      // PassphraseRequiredActivity shows RestoreLocalBackupActivity.
+      SignalStore.registration.restoreDecisionState = RestoreDecisionState.intendToRestore(hasOldDevice = false, fromRemote = false, fromLocalV2 = true)
+    } else {
+      complete(context, RestoreDecisionState.NewAccount)
+    }
+    SignalStore.blockUntilAllWritesFinished()
+  }
+
+  /** True if the open profile waits for the import of a [StagedBackup]. Otherwise only a phone restores a local backup. */
+  @JvmStatic
+  fun isWaitingForImport(): Boolean =
+    SignalStore.account.isLinkedDevice && !SignalStore.registration.isRegistrationComplete && SignalStore.registration.restoreDecisionState.isWantingNewLocalBackupRestore
+
+  /** From here on the profile works like any other. */
+  fun complete(context: Context, decision: RestoreDecisionState) {
+    SignalStore.registration.restoreDecisionState = decision
     SignalStore.registration.markRegistrationComplete()
 
-    PreKeysSyncJob.enqueue()
     AppDependencies.jobManager.add(RefreshOwnProfileJob())
     AppDependencies.jobManager.add(RotateCertificateJob())
     RotateSignedPreKeyListener.schedule(context)
-
-    SignalStore.blockUntilAllWritesFinished()
   }
 
   /** Key ids for a profile whose own store is not open. */

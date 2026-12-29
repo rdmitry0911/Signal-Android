@@ -20,6 +20,7 @@ import org.signal.spp.host.PluginConnectionManager
 import org.signal.spp.host.PluginDiscovery
 import org.signal.spp.host.PluginHostBinder
 import org.signal.spp.host.PluginRegistry
+import org.signal.spp.host.PluginStateFiles
 import org.signal.spp.protocol.PluginMethods
 import java.io.File
 
@@ -220,6 +221,26 @@ object PluginSystem {
     approvals.refuse(plugin)
     Log.i(TAG, "The user refused ${plugin.manifest.plugin.id} (${plugin.packageName})")
     if (wasApproved) disconnect(plugin.manifest.plugin.id)
+  }
+
+  /** The user reached the open account only now, so its plugins can go on where they had to wait. */
+  fun onAccountReady(context: Context) {
+    if (!started) return
+    for (pluginId in connectionManager.connectedPlugins.value) notifyPreMountProfile(context, pluginId)
+  }
+
+  /** What a plugin that called [method] may do. The permission is looked up again for every file. */
+  internal fun callingPlugin(context: Context, pluginId: String, method: String): CallingPlugin {
+    val name = checkNotNull(registry.get(pluginId)) { "the plugin is not connected" }.manifest.plugin.name
+    return CallingPlugin(pluginId, name, PluginStateFiles(context) { requirePackage(context, pluginId, method) })
+  }
+
+  /** The package that the user approved, if it still has the same certificate and may still call [method]. */
+  private fun requirePackage(context: Context, pluginId: String, method: String): String {
+    val plugin = discoveredPlugins.firstOrNull { it.manifest.plugin.id == pluginId && isApproved(it) }
+    check(plugin != null && approvals.evaluate(plugin).let { method in it.grantedRequired || method in it.grantedOptional }) { "the user does not allow this any more" }
+    check(PluginDiscovery(context).certificateOf(plugin.packageName) == plugin.certificate) { "the plugin was replaced" }
+    return plugin.packageName
   }
 
   private fun disconnect(pluginId: String) {

@@ -65,8 +65,9 @@ class PluginDiscovery(private val context: Context) {
     null
   }
 
+  /** As in [DiscoveredPlugin.certificate]. Throws if there is no such package. */
   @Suppress("DEPRECATION")
-  private fun certificateOf(packageName: String): String {
+  fun certificateOf(packageName: String): String {
     val signers = if (Build.VERSION.SDK_INT >= 28) {
       context.packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES).signingInfo?.apkContentsSigners
     } else {

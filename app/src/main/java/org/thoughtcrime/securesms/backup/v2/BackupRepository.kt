@@ -748,6 +748,12 @@ object BackupRepository {
     }
   }
 
+  /** What an export for a local backup leaves behind when the app is closed in the middle. */
+  fun deleteLocalDatabaseSnapshots() {
+    deleteDatabaseSnapshot(LOCAL_MAIN_DB_SNAPSHOT_NAME)
+    deleteDatabaseSnapshot(LOCAL_KEYVALUE_DB_SNAPSHOT_NAME)
+  }
+
   @WorkerThread
   private fun deleteDatabaseSnapshot(name: String) {
     AppDependencies.application.getDatabasePath("$name.db")

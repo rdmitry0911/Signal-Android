@@ -229,6 +229,10 @@ fun PluginDetailScreen(
         .semantics { contentDescription = "Plugin detail header: $pluginName" }
     )
     val currentDescriptor = pluginState[pluginId]?.uiSlots?.get(slot) ?: descriptor
+    // The plugin can also send a new version by itself. What the user is typing stays then.
+    LaunchedEffect(currentDescriptor) {
+      currentDescriptor?.root?.inputValues()?.forEach { (name, value) -> inputs.putIfAbsent(name, value) }
+    }
     val currentError = loadError
     actionError?.let { error ->
       Text(
@@ -267,6 +271,7 @@ fun PluginDetailScreen(
             // renderUI()), so the response feeds the
             // re-render directly.
             actionError = null
+            connectionManager.noteClick(pluginId)
             val params = uiActionToOnUiActionParams(slot, action, inputs.toMap())
             coroutineScope.launch {
               val response = withContext(Dispatchers.IO) {

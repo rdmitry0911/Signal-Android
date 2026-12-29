@@ -1,0 +1,286 @@
+/*
+ * Copyright 2026 Signal Messenger, LLC
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+
+package org.thoughtcrime.securesms.spp
+
+import android.app.Application
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.pm.ProviderInfo
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import androidx.test.core.app.ApplicationProvider
+import assertk.assertFailure
+import assertk.assertThat
+import assertk.assertions.containsExactlyInAnyOrder
+import assertk.assertions.isEmpty
+import assertk.assertions.isEqualTo
+import assertk.assertions.isFalse
+import assertk.assertions.isInstanceOf
+import assertk.assertions.isNotNull
+import assertk.assertions.isNull
+import assertk.assertions.isTrue
+import assertk.assertions.messageContains
+import io.mockk.every
+import io.mockk.mockkObject
+import io.mockk.unmockkObject
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.jsonObject
+import okio.ByteString.Companion.toByteString
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.signal.core.models.AccountEntropyPool
+import org.signal.core.models.ServiceId.ACI
+import org.signal.spp.host.PluginStateFiles
+import org.thoughtcrime.securesms.backup.v2.local.ArchivedFilesWriter
+import org.thoughtcrime.securesms.backup.v2.local.proto.FilesFrame
+import org.thoughtcrime.securesms.backup.v2.local.proto.Metadata
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileNotFoundException
+import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+/** What a plugin gives and gets through its content provider, and the copy that waits for a linked account. */
+@RunWith(RobolectricTestRunner::class)
+@Config(manifest = Config.NONE, application = Application::class)
+class PluginBackupFilesTest {
+
+  /** The state directory of a plugin. */
+  class TestProvider : ContentProvider() {
+    override fun onCreate() = true
+
+    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+      val path = uri.getQueryParameter("path")!!
+      onOpen(path)
+      val file = File(root, path)
+      if (mode == "r") return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+      file.parentFile!!.mkdirs()
+      if (!file.createNewFile()) throw FileNotFoundException()
+      return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_WRITE_ONLY)
+    }
+
+    override fun query(uri: Uri, projection: Array<String>?, selection: String?, args: Array<String>?, order: String?) = null
+    override fun getType(uri: Uri) = null
+    override fun insert(uri: Uri, values: ContentValues?) = null
+    override fun delete(uri: Uri, selection: String?, args: Array<String>?) = 0
+    override fun update(uri: Uri, values: ContentValues?, selection: String?, args: Array<String>?) = 0
+  }
+
+  private companion object {
+    const val PLUGIN = "org.example.plugin"
+    const val PROFILE = "0123456789abcdef"
+    const val SNAPSHOT = "/work/SignalBackups/signal-backup-2026-12-29-10-00-00"
+    val MEDIA = listOf("aa", "bb").map { it.repeat(32) }
+    lateinit var root: File
+    var onOpen: (path: String) -> Unit = {}
+  }
+
+  private val context: Application = ApplicationProvider.getApplicationContext()
+  private val key = AccountEntropyPool("a".repeat(64)).deriveMessageBackupKey()
+  private val aci = ACI.from(UUID.randomUUID())
+  private var isAllowed = true
+  private val plugin = CallingPlugin(PLUGIN, "Plugin", PluginStateFiles(context) { if (isAllowed) PLUGIN else throw IllegalStateException("not allowed") })
+  private val copy = File(context.filesDir, "accounts/$PROFILE/backup_import")
+
+  @Before
+  fun setUp() {
+    root = File(context.cacheDir, "plugin-state").apply { mkdirs() }
+    onOpen = {}
+    File(context.filesDir, "accounts/$PROFILE").mkdirs()
+    AccountContextManager.mountedId = null
+    register(PLUGIN, "$PLUGIN.spp.files")
+
+    mockkObject(PendingLinkedProfile)
+    every { PendingLinkedProfile.backupKey(any(), PROFILE) } returns (key to aci)
+    every { PendingLinkedProfile.isWaiting(any(), PROFILE) } returns true
+    mockkObject(PluginCopy)
+    every { PluginCopy.requireSpace(any(), any()) } returns Unit
+  }
+
+  @After
+  fun tearDown() {
+    unmockkObject(PendingLinkedProfile, PluginCopy)
+    File(context.filesDir, "accounts").deleteRecursively()
+    root.deleteRecursively()
+  }
+
+  private fun register(packageName: String, authority: String) {
+    val info = ProviderInfo().apply {
+      this.packageName = packageName
+      this.authority = authority
+      name = TestProvider::class.java.name
+    }
+    shadowOf(context.packageManager).addOrUpdateProvider(info)
+    Robolectric.buildContentProvider(TestProvider::class.java).create(info)
+  }
+
+  private fun seedBackup(owner: ACI = aci, version: Int = 1, media: List<String> = MEDIA, stored: List<String> = media) {
+    val iv = ByteArray(12) { it.toByte() }
+    val cipher = Cipher.getInstance("AES/CTR/NoPadding")
+    cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key.deriveLocalBackupMetadataKey(), "AES"), IvParameterSpec(iv + ByteArray(4)))
+    val id = Metadata.EncryptedBackupId(iv = (iv + ByteArray(4)).toByteString(), encryptedId = cipher.doFinal(key.deriveBackupId(owner).value).toByteString())
+    val list = ByteArrayOutputStream().also { out -> ArchivedFilesWriter(out).use { writer -> media.forEach { writer.write(FilesFrame(mediaName = it)) } } }
+
+    val snapshot = File(root, SNAPSHOT).apply { mkdirs() }
+    File(snapshot, "metadata").writeBytes(Metadata(version = version, backupId = id).encode())
+    File(snapshot, "main").writeText("messages")
+    File(snapshot, "files").writeBytes(list.toByteArray())
+    for (name in stored) File(root, "work/SignalBackups/files/${name.take(2)}/$name").apply { parentFile!!.mkdirs() }.writeText("media $name")
+  }
+
+  private fun stage() = runBlocking { StagedBackup.stage(context, PROFILE, SNAPSHOT, plugin) }
+
+  private fun copied() = copy.walk().filter { it.isFile }.map { it.relativeTo(copy).path }.toList()
+
+  @Test
+  fun `a backup waits in the directory of the account`() {
+    seedBackup()
+    stage()
+    assertThat(copied()).containsExactlyInAnyOrder(
+      "state",
+      "SignalBackups/signal-backup/metadata",
+      "SignalBackups/signal-backup/main",
+      "SignalBackups/signal-backup/files",
+      "SignalBackups/files/aa/${MEDIA[0]}",
+      "SignalBackups/files/bb/${MEDIA[1]}"
+    )
+    assertThat(File(copy, "SignalBackups/files/aa/${MEDIA[0]}").readText()).isEqualTo("media ${MEDIA[0]}")
+    assertThat(StagedBackup.isReady(context, PROFILE)).isTrue()
+  }
+
+  @Test
+  fun `the backup of another account is refused and deleted at once`() {
+    seedBackup(owner = ACI.from(UUID.randomUUID()))
+    assertFailure { stage() }.messageContains("It belongs to another account. This device is linked without the old messages.")
+    assertThat(copy.exists()).isFalse()
+  }
+
+  @Test
+  fun `the backup of a newer version is refused`() {
+    seedBackup(version = 2)
+    assertFailure { stage() }.messageContains("newer version")
+    assertThat(copy.exists()).isFalse()
+  }
+
+  @Test
+  fun `a media file that the backup never had does not stop the import`() {
+    seedBackup(stored = MEDIA.take(1))
+    stage()
+    assertThat(StagedBackup.isReady(context, PROFILE)).isTrue()
+  }
+
+  @Test
+  fun `nothing stays when the plugin removes its files during the copy`() {
+    seedBackup()
+    onOpen = { if (it.contains("/files/aa/")) File(root, "work").deleteRecursively() }
+    assertFailure { stage() }.isInstanceOf(FileNotFoundException::class)
+    assertThat(copy.exists()).isFalse()
+  }
+
+  @Test
+  fun `nothing stays when the user withdraws the permission during the copy`() {
+    seedBackup()
+    onOpen = { if (it.endsWith("/main")) isAllowed = false }
+    assertFailure { stage() }.messageContains("not allowed")
+    assertThat(copy.exists()).isFalse()
+  }
+
+  @Test
+  fun `nothing stays when the account is opened during the copy`() {
+    seedBackup()
+    every { PendingLinkedProfile.isWaiting(any(), PROFILE) } returns false
+    assertFailure { stage() }.messageContains("not waiting")
+    assertThat(copy.exists()).isFalse()
+  }
+
+  @Test
+  fun `a list with a path in it is refused`() {
+    seedBackup(media = listOf("../../../../shared_prefs/x"), stored = emptyList())
+    assertFailure { stage() }.messageContains("not a backup")
+    assertThat(copy.exists()).isFalse()
+  }
+
+  @Test
+  fun `the start removes what was not finished and keeps what is`() {
+    seedBackup()
+    stage()
+    StagedBackup.cleanUp(context)
+    assertThat(StagedBackup.isReady(context, PROFILE)).isTrue()
+
+    File(copy, "state").delete()
+    assertThat(StagedBackup.isReady(context, PROFILE)).isFalse()
+    StagedBackup.cleanUp(context)
+    assertThat(copy.exists()).isFalse()
+  }
+
+  @Test
+  fun `a copy that is not used within an hour is deleted`() {
+    seedBackup()
+    stage()
+    fun age(minutes: Int) {
+      val state = File(copy, "state")
+      state.writeText(state.readText().replace(Regex("\"staged_at\":\\d+"), "\"staged_at\":${System.currentTimeMillis() - minutes * 60_000L}"))
+      StagedBackup.deleteUnused(context)
+    }
+
+    age(59)
+    assertThat(StagedBackup.isReady(context, PROFILE)).isTrue()
+    age(61)
+    assertThat(StagedBackup.isReady(context, PROFILE)).isFalse()
+    assertThat(copy.exists()).isFalse()
+  }
+
+  @Test
+  fun `a copy in use is not deleted after an hour, and is tried three times`() {
+    seedBackup()
+    stage()
+    AccountContextManager.mountedId = PROFILE
+    val state = File(copy, "state")
+    state.writeText(state.readText().replace(Regex("\"staged_at\":\\d+"), "\"staged_at\":1"))
+    StagedBackup.deleteUnused(context)
+    repeat(3) { assertThat(StagedBackup.nextAttempt(context)).isNotNull() }
+    assertThat(StagedBackup.nextAttempt(context)).isNull()
+  }
+
+  @Test
+  fun `a provider of another app is not used`() {
+    val other = PluginStateFiles(context) { "org.example.other" }
+    register("org.example.thief", "org.example.other.spp.files")
+    File(root, "a").writeText("one")
+    assertFailure { other.read("a") }.isInstanceOf(FileNotFoundException::class)
+    assertFailure { other.create("b") }.isInstanceOf(FileNotFoundException::class)
+    assertThat(root.list()!!.toList()).isEqualTo(listOf("a"))
+  }
+
+  @Test
+  fun `the plugin cannot name other files, and gets a dialog only after a click`() {
+    var clicks = 0
+    val files = PluginFiles(context) { clicks-- > 0 }
+    fun params(text: String) = Json.parseToJsonElement(text).jsonObject
+
+    for (name in listOf("../secret", "/etc/hosts", ".hidden", "a/b", "", "x".repeat(201))) {
+      assertFailure { runBlocking { files.save(plugin, params("""{"name":"$name"}""")) } }.messageContains("name: not a file name")
+    }
+    assertFailure { runBlocking { files.save(plugin, params("""{"name":"missing.tar"}""")) } }.messageContains("no such file")
+    for (extensions in listOf("\"tar\"", "[\"*\"]", "[\"tar/..\"]", "[1.5, null, \"\"]")) {
+      assertFailure { runBlocking { files.open(plugin, params("""{"extensions":$extensions}""")) } }.messageContains("extensions: invalid")
+    }
+    assertFailure { runBlocking { files.open(plugin, params("{}")) } }.messageContains("only after a click")
+    assertFailure { runBlocking { files.open(plugin, params("""{"done":"../x"}""")) } }.messageContains("unknown file")
+    assertThat(runBlocking { files.open(plugin, params("""{"done":"${"0".repeat(32)}.tar"}""")) }.jsonObject["file"]).isEqualTo(JsonNull)
+    assertThat(copied()).isEmpty()
+  }
+}

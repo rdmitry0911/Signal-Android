@@ -216,7 +216,7 @@ object AccountContextManager {
   private fun trashDir(context: Context): File = File(accountsRoot(context), ".deleted")
 
   /** Does not follow links, so nothing outside of [file] is deleted. */
-  private fun deleteTree(file: File): Boolean {
+  fun deleteTree(file: File): Boolean {
     if (!isLink(file)) {
       file.listFiles()?.forEach { deleteTree(it) }
     }

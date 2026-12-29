@@ -223,6 +223,7 @@ public class ApplicationContext extends Application implements AppForegroundObse
               .addBlocking("scrubber", () -> Scrubber.setIdentifierHmacKeyProvider(() -> SignalStore.svr().getMasterKey().deriveLoggingKey()))
               .addBlocking("first-launch", this::initializeFirstEverAppLaunch)
               .addBlocking("linked-profile", () -> org.thoughtcrime.securesms.spp.PendingLinkedProfile.finishIfPending(this))
+              .addBlocking("plugin-backups", () -> org.thoughtcrime.securesms.spp.PluginBackups.cleanUp(this))
               .addBlocking("app-migrations", this::initializeApplicationMigrations)
               .addBlocking("lifecycle-observer", () -> AppForegroundObserver.addListener(this))
               .addBlocking("message-retriever", this::initializeMessageRetrieval)
@@ -249,6 +250,8 @@ public class ApplicationContext extends Application implements AppForegroundObse
               .addNonBlocking(this::initializePeriodicTasks)
               .addNonBlocking(() -> org.thoughtcrime.securesms.spp.AccountContextManager.INSTANCE.finishDeletions(this))
               .addNonBlocking(() -> InactiveAccountFetchJob.enqueueIfNecessary(this, "app_start"))
+              .addNonBlocking(() -> org.thoughtcrime.securesms.spp.PluginFiles.cleanUp(this))
+              .addNonBlocking(() -> org.thoughtcrime.securesms.spp.StagedBackup.deleteIfRestored(this))
               .addNonBlocking(this::initializeCircumvention)
               .addNonBlocking(this::initializeCleanup)
               .addNonBlocking(this::initializeGlideCodecs)
@@ -342,6 +345,7 @@ public class ApplicationContext extends Application implements AppForegroundObse
       SignalExecutors.BOUNDED.execute(() -> {
         org.thoughtcrime.securesms.spp.PluginSystem.reconnect(this);
         InactiveAccountFetchJob.enqueueIfNecessary(this, "resume");
+        org.thoughtcrime.securesms.spp.StagedBackup.deleteUnused(this);
       });
     } catch (Throwable t) {
       Log.w(TAG, "MP-007 wake-trigger-routing: notifyAllPluginsOnWake(resume) failed", t);

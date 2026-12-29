@@ -105,6 +105,10 @@ class RestoreLocalBackupActivity : BaseActivity() {
         RestoreLocalBackupScreen(
           state = state,
           onContactSupportClick = contactSupportViewModel::showContactSupport,
+          onNotImportedConfirm = {
+            startActivity(MainActivity.clearTop(context))
+            finishAffinity()
+          },
           onFailureDialogConfirm = {
             if (finishActivity) {
               viewModel.resetRestoreState()
@@ -125,6 +129,7 @@ class RestoreLocalBackupActivity : BaseActivity() {
 @Composable
 private fun RestoreLocalBackupScreen(
   state: RestoreLocalBackupScreenState,
+  onNotImportedConfirm: () -> Unit,
   onFailureDialogConfirm: () -> Unit,
   onContactSupportClick: () -> Unit,
   contactSupportState: ContactSupportViewModel.ContactSupportState<Unit>,
@@ -192,7 +197,7 @@ private fun RestoreLocalBackupScreen(
           RestorePhase.RESTORING -> stringResource(R.string.RestoreLocalBackupActivity__restoring_messages)
           RestorePhase.FINALIZING -> stringResource(R.string.RestoreLocalBackupActivity__finalizing)
           RestorePhase.COMPLETE -> stringResource(R.string.RestoreLocalBackupActivity__restore_complete)
-          RestorePhase.FAILED -> stringResource(R.string.RestoreLocalBackupActivity__restore_failed)
+          RestorePhase.FAILED, RestorePhase.NOT_IMPORTED -> stringResource(R.string.RestoreLocalBackupActivity__restore_failed)
         }
 
         Text(
@@ -213,6 +218,15 @@ private fun RestoreLocalBackupScreen(
           )
         }
       }
+    }
+
+    if (state.restorePhase == RestorePhase.NOT_IMPORTED) {
+      Dialogs.SimpleMessageDialog(
+        title = stringResource(R.string.PluginBackup__not_imported_title),
+        message = stringResource(R.string.PluginBackup__not_imported_body),
+        dismiss = stringResource(android.R.string.ok),
+        onDismiss = onNotImportedConfirm
+      )
     }
 
     if (state.restorePhase == RestorePhase.FAILED) {
@@ -250,6 +264,7 @@ private fun RestoreLocalBackupScreenPreview() {
   Previews.Preview {
     RestoreLocalBackupScreen(
       state = RestoreLocalBackupScreenState(),
+      onNotImportedConfirm = {},
       onFailureDialogConfirm = {},
       onContactSupportClick = {},
       contactSupportState = ContactSupportViewModel.ContactSupportState(),

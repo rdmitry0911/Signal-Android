@@ -14,6 +14,7 @@ import org.thoughtcrime.securesms.jobmanager.impl.NetworkConstraint
 import org.thoughtcrime.securesms.service.InactiveAccountFetchListener
 import org.thoughtcrime.securesms.spp.AccountContextManager
 import org.thoughtcrime.securesms.spp.InactiveAccountDrainer
+import org.thoughtcrime.securesms.spp.StagedBackup
 import kotlin.time.Duration.Companion.minutes
 
 /**
@@ -51,6 +52,7 @@ class InactiveAccountFetchJob private constructor(
   override fun getFactoryKey(): String = KEY
 
   override suspend fun doRun(): Result {
+    StagedBackup.deleteUnused(context)
     InactiveAccountDrainer.drainAll(context, reason)
     return Result.success()
   }

@@ -758,6 +758,11 @@
             android:theme="@style/Signal.DayNight.NoActionBar" />
 
         <activity
+            android:name=".spp.PluginQuestionActivity"
+            android:exported="false"
+            android:theme="@style/Signal.Transparent" />
+
+        <activity
             android:name=".registration.ui.restore.local.RestoreLocalBackupActivity"
             android:exported="false"
             android:theme="@style/Signal.DayNight.NoActionBar" />

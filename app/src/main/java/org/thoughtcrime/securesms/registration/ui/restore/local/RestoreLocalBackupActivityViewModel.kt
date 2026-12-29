@@ -28,13 +28,19 @@ import org.thoughtcrime.securesms.backup.v2.local.LocalArchiver
 import org.thoughtcrime.securesms.backup.v2.local.SnapshotFileSystem
 import org.thoughtcrime.securesms.database.model.databaseprotos.RestoreDecisionState
 import org.thoughtcrime.securesms.dependencies.AppDependencies
+import org.thoughtcrime.securesms.jobmanager.impl.DataRestoreConstraint
 import org.thoughtcrime.securesms.jobs.LocalBackupJob
 import org.thoughtcrime.securesms.jobs.RestoreLocalAttachmentJob
 import org.thoughtcrime.securesms.keyvalue.Completed
+import org.thoughtcrime.securesms.keyvalue.NewAccount
 import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.recipients.Recipient
 import org.thoughtcrime.securesms.registration.ui.restore.StorageServiceRestore
 import org.thoughtcrime.securesms.registration.util.RegistrationUtil
+import org.thoughtcrime.securesms.spp.AccountContextManager
+import org.thoughtcrime.securesms.spp.PendingLinkedProfile
+import org.thoughtcrime.securesms.spp.PluginSystem
+import org.thoughtcrime.securesms.spp.StagedBackup
 
 class RestoreLocalBackupActivityViewModel : ViewModel() {
 
@@ -86,6 +92,11 @@ class RestoreLocalBackupActivityViewModel : ViewModel() {
       val self = Recipient.self()
       val selfData = BackupRepository.SelfData(self.aci.get(), self.pni.get(), self.e164.get(), ProfileKey(self.profileKey))
 
+      if (PendingLinkedProfile.isWaitingForImport()) {
+        importStagedBackup(selfData)
+        return@launch
+      }
+
       val backupDirectory = SignalStore.backup.newLocalBackupsDirectory
       if (backupDirectory == null) {
         Log.w(TAG, "No backup directory set")
@@ -134,6 +145,35 @@ class RestoreLocalBackupActivityViewModel : ViewModel() {
     }
   }
 
+  /** Without the backup the device is still linked. So it is used without the old messages then. */
+  private fun importStagedBackup(selfData: BackupRepository.SelfData) {
+    val context = AppDependencies.application
+    val archive = StagedBackup.nextAttempt(context)?.let { ArchiveFileSystem.fromFile(context, it) }
+    val snapshot = archive?.listSnapshots()?.firstOrNull()
+
+    val isImported = snapshot != null && try {
+      DataRestoreConstraint.isRestoringData = true
+      LocalArchiver.import(SnapshotFileSystem(context, snapshot.file), selfData) is Result.Success
+    } catch (e: Exception) {
+      Log.w(TAG, "Failed to import the backup", e)
+      false
+    } finally {
+      DataRestoreConstraint.isRestoringData = false
+    }
+
+    Log.i(TAG, "Import of the backup that a plugin brought: $isImported")
+    if (isImported) {
+      RestoreLocalAttachmentJob.enqueueRestoreLocalAttachmentsJobs(archive.filesFileSystem.allFiles())
+      StagedBackup.onMessagesImported(context)
+      PendingLinkedProfile.complete(context, RestoreDecisionState.Completed)
+    } else {
+      AccountContextManager.mountedId?.let { StagedBackup.discard(context, it) }
+      PendingLinkedProfile.complete(context, RestoreDecisionState.NewAccount)
+    }
+    PluginSystem.onAccountReady(context)
+    internalState.update { it.copy(restorePhase = if (isImported) RestorePhase.COMPLETE else RestorePhase.NOT_IMPORTED) }
+  }
+
   fun resetRestoreState() {
     SignalStore.registration.restoreDecisionState = RestoreDecisionState(decisionState = RestoreDecisionState.State.START)
   }
@@ -150,5 +190,8 @@ enum class RestorePhase {
   RESTORING,
   FINALIZING,
   COMPLETE,
-  FAILED
+  FAILED,
+
+  /** Signal goes on without the backup. */
+  NOT_IMPORTED
 }

@@ -12,6 +12,7 @@ import org.thoughtcrime.securesms.database.SignalDatabase
 import org.thoughtcrime.securesms.dependencies.AppDependencies
 import org.thoughtcrime.securesms.jobmanager.Job
 import org.thoughtcrime.securesms.keyvalue.SignalStore
+import org.thoughtcrime.securesms.spp.StagedBackup
 import org.thoughtcrime.securesms.service.BackupMediaRestoreService
 import kotlin.time.Duration.Companion.seconds
 
@@ -48,6 +49,7 @@ class CheckRestoreMediaLeftJob private constructor(parameters: Parameters) : Job
       Log.d(TAG, "Media restore complete: there are no remaining restorable attachments.")
       ArchiveRestoreProgress.allMediaRestored()
       BackupMediaRestoreService.stop(context)
+      StagedBackup.deleteIfRestored(context)
 
       if (SignalStore.backup.deletionState == DeletionState.AWAITING_MEDIA_DOWNLOAD) {
         SignalStore.backup.deletionState = DeletionState.MEDIA_DOWNLOAD_FINISHED

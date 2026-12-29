@@ -93,6 +93,12 @@ object SignalMethods {
   const val GET_PROFILE_TRANSPORT_CREDENTIALS = "signal/getProfileTransportCredentials"
   const val DRAIN_PROFILE_TRANSPORT = "signal/drainProfileTransport"
   const val REQUEST_BACKGROUND_BUDGET = "signal/requestBackgroundBudget"
+
+  // Backups of the open account, and files that the user chooses.
+  const val EXPORT_LOCAL_BACKUP = "signal/exportLocalBackup"
+  const val IMPORT_LOCAL_BACKUP = "signal/importLocalBackup"
+  const val OPEN_FILE = "signal/openFile"
+  const val SAVE_FILE = "signal/saveFile"
   // SHOW_NOTIFICATION already declared above at line 46 — first production use
   // ships with this closure for message-event notification dispatch.
 }

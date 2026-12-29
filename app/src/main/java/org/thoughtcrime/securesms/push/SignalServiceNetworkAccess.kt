@@ -285,12 +285,14 @@ class SignalServiceNetworkAccess(private val context: Context) {
   private val signalServiceConnectionSpec: ConnectionSpec? =
     if (BuildConfig.SIGNAL_URL.startsWith("http://")) ConnectionSpec.CLEARTEXT else null
 
+  private fun cdnUrl(url: String) = SignalCdnUrl(url, null, serviceTrustStore, if (url.startsWith("http://")) ConnectionSpec.CLEARTEXT else null)
+
   val uncensoredConfiguration: SignalServiceConfiguration = SignalServiceConfiguration(
     signalServiceUrls = arrayOf(SignalServiceUrl(BuildConfig.SIGNAL_URL, null, serviceTrustStore, signalServiceConnectionSpec)),
     signalCdnUrlMap = mapOf(
-      0 to arrayOf(SignalCdnUrl(BuildConfig.SIGNAL_CDN_URL, serviceTrustStore)),
-      2 to arrayOf(SignalCdnUrl(BuildConfig.SIGNAL_CDN2_URL, serviceTrustStore)),
-      3 to arrayOf(SignalCdnUrl(BuildConfig.SIGNAL_CDN3_URL, serviceTrustStore))
+      0 to arrayOf(cdnUrl(BuildConfig.SIGNAL_CDN_URL)),
+      2 to arrayOf(cdnUrl(BuildConfig.SIGNAL_CDN2_URL)),
+      3 to arrayOf(cdnUrl(BuildConfig.SIGNAL_CDN3_URL))
     ),
     signalStorageUrls = arrayOf(SignalStorageUrl(BuildConfig.STORAGE_URL, serviceTrustStore)),
     signalCdsiUrls = arrayOf(SignalCdsiUrl(BuildConfig.SIGNAL_CDSI_URL, serviceTrustStore)),
@@ -342,9 +344,9 @@ class SignalServiceNetworkAccess(private val context: Context) {
     return SignalServiceConfiguration(
       signalServiceUrls = arrayOf(SignalServiceUrl(normalizedBaseUrl, null, serviceTrustStore, connectionSpec)),
       signalCdnUrlMap = mapOf(
-        0 to arrayOf(SignalCdnUrl("$normalizedBaseUrl/cdn", serviceTrustStore)),
-        2 to arrayOf(SignalCdnUrl("$normalizedBaseUrl/cdn2", serviceTrustStore)),
-        3 to arrayOf(SignalCdnUrl("$normalizedBaseUrl/cdn3", serviceTrustStore))
+        0 to arrayOf(cdnUrl("$normalizedBaseUrl/cdn")),
+        2 to arrayOf(cdnUrl("$normalizedBaseUrl/cdn2")),
+        3 to arrayOf(cdnUrl("$normalizedBaseUrl/cdn3"))
       ),
       signalStorageUrls = arrayOf(SignalStorageUrl("$normalizedBaseUrl/storage", serviceTrustStore)),
       signalCdsiUrls = arrayOf(SignalCdsiUrl("$normalizedBaseUrl/cdsi", serviceTrustStore)),

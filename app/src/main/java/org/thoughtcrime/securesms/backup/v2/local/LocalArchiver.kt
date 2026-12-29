@@ -18,6 +18,7 @@ import org.signal.core.util.logging.Log
 import org.signal.core.util.readFully
 import org.thoughtcrime.securesms.attachments.AttachmentId
 import org.thoughtcrime.securesms.backup.v2.BackupRepository
+import org.thoughtcrime.securesms.backup.v2.ImportResult
 import org.thoughtcrime.securesms.backup.v2.LocalBackupV2Event
 import org.thoughtcrime.securesms.backup.v2.local.proto.FilesFrame
 import org.thoughtcrime.securesms.backup.v2.local.proto.Metadata
@@ -29,6 +30,7 @@ import org.whispersystems.signalservice.internal.crypto.PaddingInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.security.GeneralSecurityException
 import java.util.Collections
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
@@ -178,11 +180,14 @@ object LocalArchiver {
 
       val mainStreamLength = snapshotFileSystem.mainLength() ?: return ArchiveResult.failure(RestoreFailure.MainStream)
 
-      BackupRepository.importLocal(
+      val result = BackupRepository.importLocal(
         mainStreamFactory = { snapshotFileSystem.mainInputStream()!! },
         mainStreamLength = mainStreamLength,
         selfData = selfData
       )
+      if (result is ImportResult.Failure) {
+        return RestoreResult.failure(RestoreFailure.MainStream)
+      }
     } finally {
       metadataStream?.close()
     }
@@ -229,8 +234,17 @@ object LocalArchiver {
     return RestoreResult.success(RestoreSuccess.FullSuccess)
   }
 
-  private fun decryptBackupId(encryptedBackupId: Metadata.EncryptedBackupId): BackupId {
-    val metadataKey = SignalStore.backup.messageBackupKey.deriveLocalBackupMetadataKey()
+  fun isSupported(metadata: Metadata): Boolean = metadata.version <= VERSION
+
+  /** Whether it is a backup of the account [aci], which has the key [messageBackupKey]. */
+  fun belongsTo(metadata: Metadata, messageBackupKey: MessageBackupKey, aci: ACI): Boolean = try {
+    metadata.backupId != null && decryptBackupId(metadata.backupId, messageBackupKey).value.contentEquals(messageBackupKey.deriveBackupId(aci).value)
+  } catch (e: GeneralSecurityException) {
+    false
+  }
+
+  private fun decryptBackupId(encryptedBackupId: Metadata.EncryptedBackupId, messageBackupKey: MessageBackupKey = SignalStore.backup.messageBackupKey): BackupId {
+    val metadataKey = messageBackupKey.deriveLocalBackupMetadataKey()
     val iv = encryptedBackupId.iv.toByteArray()
     val backupIdCipher = encryptedBackupId.encryptedId.toByteArray()
 
