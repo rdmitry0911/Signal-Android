@@ -6,6 +6,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNames
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -70,8 +71,15 @@ sealed class UiComponent {
   @Serializable @SerialName("image")
   data class Image(val src: String, val width: Int? = null, val height: Int? = null) : UiComponent()
 
+  /** [name] is the key of the typed value in the params of a [UiAction.Submit]. */
   @Serializable @SerialName("input")
-  data class Input(val placeholder: String, val value: String? = null, @SerialName("input_type") val inputType: InputType? = null, val action: UiAction) : UiComponent()
+  data class Input(
+    val name: String? = null,
+    val placeholder: String,
+    val value: String? = null,
+    @SerialName("input_type") val inputType: InputType? = null,
+    val action: UiAction? = null
+  ) : UiComponent()
 
   @Serializable @SerialName("list")
   data class ComponentList(val items: List<ListItem> = emptyList()) : UiComponent()
@@ -152,9 +160,22 @@ sealed class UiAction {
   @Serializable @SerialName("open_url")
   data class OpenUrl(val url: String) : UiAction()
 
+  /** Sends the values of all named inputs of the surface as params. */
   @Serializable @SerialName("submit")
   data class Submit(val method: String) : UiAction()
 }
+
+/** The start values of all named inputs below this component. */
+fun UiComponent.inputValues(): Map<String, String> = when (this) {
+  is UiComponent.Input -> name?.let { mapOf(it to value.orEmpty()) }.orEmpty()
+  is UiComponent.Vstack -> children.inputValues()
+  is UiComponent.Hstack -> children.inputValues()
+  is UiComponent.Grid -> children.inputValues()
+  else -> emptyMap()
+}
+
+private fun List<UiComponent>.inputValues(): Map<String, String> =
+  fold(emptyMap()) { all, child -> all + child.inputValues() }
 
 /**
  * Encode a [UiAction] into the canonical `OnUiActionParams`
@@ -191,7 +212,7 @@ sealed class UiAction {
  * - [UiAction.PluginCall] → `action_method = method`,
  *   legacy `method = method`, `params` verbatim.
  * - [UiAction.Submit] → `action_method = method`,
- *   legacy `method = method`, `params = {}`.
+ *   legacy `method = method`, `params` = the input values.
  * - [UiAction.Navigate] → `action_method = target`,
  *   legacy `method = target`, `params` verbatim.
  * - [UiAction.OpenUrl] → `action_method = "open_url"`,
@@ -259,7 +280,7 @@ fun decodeOnUiActionResult(json: kotlinx.serialization.json.Json, result: JsonEl
   }
 }
 
-fun uiActionToOnUiActionParams(slot: String, action: UiAction): JsonElement {
+fun uiActionToOnUiActionParams(slot: String, action: UiAction, inputs: Map<String, String> = emptyMap()): JsonElement {
   return buildJsonObject {
     put("slot", slot)
     when (action) {
@@ -271,7 +292,7 @@ fun uiActionToOnUiActionParams(slot: String, action: UiAction): JsonElement {
       is UiAction.Submit -> {
         put("action_method", action.method)
         put("method", action.method)
-        put("params", JsonObject(emptyMap()))
+        put("params", JsonObject(inputs.mapValues { JsonPrimitive(it.value) }))
       }
       is UiAction.Navigate -> {
         put("action_method", action.target)

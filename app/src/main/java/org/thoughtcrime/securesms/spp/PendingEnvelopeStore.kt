@@ -25,17 +25,14 @@ object PendingEnvelopeStore {
     val dir = AccountContextManager.pendingDir(context, aciHash)
     dir.mkdirs()
     val file = File(dir, "${serverTimestamp}_${System.nanoTime()}.bin")
-    file.writeBytes(envelope)
+    AccountContextManager.writeDurably(file, envelope)
   }
 
-  fun getPendingCount(context: Context, aciHash: String): Int {
-    val dir = AccountContextManager.pendingDir(context, aciHash)
-    return dir.listFiles()?.size ?: 0
-  }
+  fun getPendingCount(context: Context, aciHash: String): Int = getPendingFiles(context, aciHash).size
 
   fun getPendingFiles(context: Context, aciHash: String): List<File> {
     val dir = AccountContextManager.pendingDir(context, aciHash)
-    return dir.listFiles()?.sortedBy { it.name } ?: emptyList()
+    return dir.listFiles()?.filter { it.isFile && !it.name.startsWith(".") }?.sortedBy { it.name } ?: emptyList()
   }
 
   fun clearPending(context: Context, aciHash: String) {

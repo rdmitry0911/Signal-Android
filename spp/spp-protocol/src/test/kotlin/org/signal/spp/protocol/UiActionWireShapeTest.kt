@@ -446,4 +446,27 @@ class UiActionWireShapeTest {
       encoded.contains("\"type\":\"plugin_call\"")
     )
   }
+
+  @Test
+  fun submitSendsTheValuesOfAllNamedInputs() {
+    val wire = """
+      {"root":{"type":"vstack","children":[
+        {"type":"input","name":"server","placeholder":"Server","value":"https://a.example","input_type":"text"},
+        {"type":"hstack","children":[{"type":"input","name":"key","placeholder":"Key","input_type":"password"}]},
+        {"type":"input","placeholder":"No name"},
+        {"type":"button","title":"Save","action":{"type":"submit","method":"save"}}
+      ]}}
+    """
+    val descriptor = json.decodeFromString(UiDescriptor.serializer(), wire)
+    val inputs = descriptor.root.inputValues()
+    assertEquals(mapOf("server" to "https://a.example", "key" to ""), inputs)
+
+    val button = (descriptor.root as UiComponent.Vstack).children.last() as UiComponent.Button
+    val params = uiActionToOnUiActionParams("settings.page", button.action, inputs + ("key" to "secret")).jsonObject
+    assertEquals("save", params["action_method"]!!.jsonPrimitive.content)
+    assertEquals(
+      JsonObject(mapOf("server" to JsonPrimitive("https://a.example"), "key" to JsonPrimitive("secret"))),
+      params["params"]
+    )
+  }
 }

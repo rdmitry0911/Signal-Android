@@ -97,7 +97,7 @@ object InactiveAccountDrainer {
     val sessionSnapshot = DrainSessionSnapshot(accountsSnapshot = accounts)
     Log.i(TAG, "drainAll: snapshot_size=${sessionSnapshot.accountsSnapshot.size} callPushCorrelationEligible=${sessionSnapshot.callPushCorrelationEligible}")
 
-    coroutineScope {
+    val stored = coroutineScope {
       accounts.map { account ->
         async(Dispatchers.IO) {
           try {
@@ -105,8 +105,15 @@ object InactiveAccountDrainer {
           } catch (e: Exception) {
             Log.w(TAG, "Failed to drain ${account.e164}", e)
           }
+          AccountContextManager.accountDir(context, AccountContextManager.aciHash(account.aci))
+            .resolve("inbound_transport_queue").list()?.isNotEmpty() == true
         }
-      }.awaitAll()
+      }.awaitAll().any { it }
+    }
+
+    // The wake of this push reached the plugin before the messages did.
+    if (stored) {
+      PluginSystem.notifyAllPluginsOnWake(context, "push")
     }
   }
 

@@ -4,7 +4,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -12,12 +16,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -27,13 +34,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import org.signal.spp.host.PluginConnectionManager
 import org.signal.spp.host.PluginRegistry
+import org.signal.spp.protocol.JsonRpcResponse
 import org.signal.spp.protocol.PluginMethods
 import org.signal.spp.protocol.UiDescriptor
 import org.signal.spp.protocol.decodeOnUiActionResult
+import org.signal.spp.protocol.inputValues
 import org.signal.spp.protocol.uiActionToOnUiActionParams
 
 /**
@@ -123,6 +134,9 @@ fun PluginDetailScreen(
 ) {
   var descriptor by remember(pluginId, slot) { mutableStateOf<UiDescriptor?>(null) }
   var loadError by remember(pluginId, slot) { mutableStateOf<String?>(null) }
+  // Why the last action failed. The surface stays, together with what the user typed.
+  var actionError by remember(pluginId, slot) { mutableStateOf<String?>(null) }
+  val inputs = remember(pluginId, slot) { mutableStateMapOf<String, String>() }
   val coroutineScope = rememberCoroutineScope()
   val pluginState by registry.plugins.collectAsState()
 
@@ -138,20 +152,27 @@ fun PluginDetailScreen(
    * acknowledged the action without producing a fresh
    * render).
    */
-  fun applyResponseDescriptor(result: JsonElement?, errorMessage: String?) {
-    if (result != null) {
+  fun applyResponseDescriptor(response: JsonRpcResponse?) {
+    val error = response?.error
+    val result = response?.result
+    if (error != null) {
+      val detail = ((error.data as? JsonObject)?.get("detail") as? JsonPrimitive)?.contentOrNull
+      actionError = detail ?: error.message
+    } else if (result != null) {
       try {
         val updated = decodeOnUiActionResult(json, result)
         loadError = null
         if (updated != null) {
+          inputs.clear()
+          inputs.putAll(updated.root.inputValues())
           descriptor = updated
           registry.updateUiSlot(pluginId, slot, updated)
         }
       } catch (e: Exception) {
-        loadError = "decode failed: ${e.message}"
+        actionError = "decode failed: ${e.message}"
       }
-    } else if (errorMessage != null) {
-      loadError = errorMessage
+    } else {
+      actionError = "The plugin did not answer."
     }
   }
 
@@ -185,6 +206,8 @@ fun PluginDetailScreen(
     if (result != null) {
       descriptor = try {
         json.decodeFromJsonElement(UiDescriptor.serializer(), result).also { decoded ->
+          inputs.clear()
+          inputs.putAll(decoded.root.inputValues())
           registry.updateUiSlot(pluginId, slot, decoded)
         }
       } catch (e: Exception) {
@@ -196,7 +219,7 @@ fun PluginDetailScreen(
     }
   }
 
-  Column(modifier = modifier.fillMaxSize().padding(16.dp)) {
+  Column(modifier = modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp)) {
     Text(
       text = pluginName,
       style = MaterialTheme.typography.headlineMedium,
@@ -207,6 +230,15 @@ fun PluginDetailScreen(
     )
     val currentDescriptor = pluginState[pluginId]?.uiSlots?.get(slot) ?: descriptor
     val currentError = loadError
+    actionError?.let { error ->
+      Text(
+        text = error,
+        color = MaterialTheme.colorScheme.error,
+        modifier = Modifier
+          .padding(bottom = 8.dp)
+          .semantics { liveRegion = LiveRegionMode.Polite }
+      )
+    }
     when {
       currentDescriptor != null -> {
         // Title from the descriptor, when present, gives the
@@ -223,6 +255,7 @@ fun PluginDetailScreen(
         }
         PluginUiRenderer(
           descriptor = currentDescriptor,
+          inputs = inputs,
           onAction = { action ->
             // Dispatch on the IO dispatcher so the AIDL
             // round-trip does not block the Compose thread,
@@ -233,23 +266,21 @@ fun PluginDetailScreen(
             // MultiProfileService.handleUIAction returns
             // renderUI()), so the response feeds the
             // re-render directly.
+            actionError = null
+            val params = uiActionToOnUiActionParams(slot, action, inputs.toMap())
             coroutineScope.launch {
               val response = withContext(Dispatchers.IO) {
                 try {
                   connectionManager.sendToPlugin(
                     pluginId,
                     PluginMethods.ON_UI_ACTION,
-                    uiActionToOnUiActionParams(slot, action)
+                    params
                   )
                 } catch (e: Exception) {
                   null
                 }
               }
-              val result = response?.result
-              val errorMessage = response?.error?.message?.let { "plugin error: $it" }
-              if (result != null || errorMessage != null) {
-                applyResponseDescriptor(result, errorMessage)
-              }
+              applyResponseDescriptor(response)
             }
           }
         )
@@ -264,7 +295,7 @@ fun PluginDetailScreen(
       else -> {
         Box(
           modifier = Modifier
-            .fillMaxSize()
+            .fillMaxWidth()
             .semantics { contentDescription = "Loading plugin UI" },
           contentAlignment = Alignment.Center
         ) {

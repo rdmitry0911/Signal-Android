@@ -310,7 +310,7 @@ class SignalServiceNetworkAccess(private val context: Context) {
   }
 
   fun getConfiguration(e164: String?): SignalServiceConfiguration {
-    if (e164 == null || SignalStore.proxy.isProxyEnabled) {
+    if (e164 == null || SignalStore.proxy.isProxyEnabled || BuildConfig.SELF_HOSTED_SERVICE) {
       return uncensoredConfiguration
     }
 

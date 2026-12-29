@@ -9,15 +9,25 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.util.Base64
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTextInput
 import java.io.ByteArrayOutputStream
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.signal.spp.protocol.ButtonStyle
+import org.signal.spp.protocol.InputType
+import org.signal.spp.protocol.UiAction
 import org.signal.spp.protocol.UiComponent
 import org.signal.spp.protocol.UiDescriptor
 
@@ -41,6 +51,52 @@ class PluginUiRendererTest {
     }
 
     composeTestRule.onNodeWithContentDescription("Plugin image").assertIsDisplayed()
+  }
+
+  @Test
+  fun `typed text goes to the inputs and a password is masked`() {
+    val inputs = mutableStateMapOf<String, String>()
+    val descriptor = UiDescriptor(
+      root = UiComponent.Vstack(
+        children = listOf(
+          UiComponent.Input(name = "server", placeholder = "Server"),
+          UiComponent.Input(name = "key", placeholder = "Key", inputType = InputType.Password)
+        )
+      )
+    )
+
+    composeTestRule.setContent {
+      MaterialTheme {
+        PluginUiRenderer(descriptor = descriptor, onAction = {}, inputs = inputs)
+      }
+    }
+    composeTestRule.onNodeWithText("Server").performTextInput("https://a.example")
+    composeTestRule.onNodeWithText("Key").performTextInput("secret")
+
+    assertEquals(mapOf("server" to "https://a.example", "key" to "secret"), inputs.toMap())
+    composeTestRule.onNodeWithText("https://a.example").assertExists()
+    composeTestRule.onNode(hasSetTextAction() and isFocused()).assertTextEquals("••••••")
+  }
+
+  @Test
+  fun `a wide button leaves room for its neighbours`() {
+    val action = UiAction.Submit("x")
+    val descriptor = UiDescriptor(
+      root = UiComponent.Hstack(
+        children = listOf(
+          UiComponent.Button(title = "Wide", style = ButtonStyle.Primary, action = action),
+          UiComponent.Button(title = "Small", style = ButtonStyle.Ghost, action = action)
+        )
+      )
+    )
+
+    composeTestRule.setContent {
+      MaterialTheme {
+        PluginUiRenderer(descriptor = descriptor, onAction = {})
+      }
+    }
+
+    composeTestRule.onNodeWithText("Small").assertIsDisplayed()
   }
 
   private fun makePngDataUri(): String {

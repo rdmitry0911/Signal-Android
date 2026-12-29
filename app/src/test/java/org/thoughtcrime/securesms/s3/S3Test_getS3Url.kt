@@ -8,12 +8,15 @@ package org.thoughtcrime.securesms.s3
 import assertk.assertThat
 import assertk.assertions.isEqualTo
 import okio.IOException
+import org.junit.Assume.assumeFalse
 import org.junit.Test
+import org.thoughtcrime.securesms.BuildConfig
 
 @Suppress("ClassName")
 class S3Test_getS3Url {
   @Test
   fun validS3Urls() {
+    assumeFalse("A self-hosted build does not use this host", BuildConfig.SELF_HOSTED_SERVICE)
     assertThat(S3.s3Url("/static/heart.png").toString()).isEqualTo("https://updates2.signal.org/static/heart.png")
     assertThat(S3.s3Url("/static/heart.png?weee=1").toString()).isEqualTo("https://updates2.signal.org/static/heart.png%3Fweee=1")
     assertThat(S3.s3Url("/@signal.org").toString()).isEqualTo("https://updates2.signal.org/@signal.org")

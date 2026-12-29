@@ -25,6 +25,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -55,7 +56,7 @@ fun PluginTabScreen(
    * is a no-op so existing call sites that don't yet wire
    * navigation continue to compile.
    */
-  onPluginClick: (pluginId: String) -> Unit = {}
+  onPluginClick: (pluginId: String, slot: String) -> Unit = { _, _ -> }
 ) {
   val context = LocalContext.current
   var plugins by remember { mutableStateOf<List<PluginDiscovery.DiscoveredPlugin>>(emptyList()) }
@@ -124,7 +125,7 @@ fun PluginTabScreen(
 @Composable
 private fun PluginCard(
   plugin: PluginDiscovery.DiscoveredPlugin,
-  onPluginClick: (pluginId: String) -> Unit = {}
+  onPluginClick: (pluginId: String, slot: String) -> Unit = { _, _ -> }
 ) {
   // ANDROID_UI_E2E_001 substrate slice A4a-bis — make the tile
   // tap-navigable so the eventual A4a UI navigator can drive
@@ -140,7 +141,7 @@ private fun PluginCard(
     modifier = Modifier
       .fillMaxWidth()
       .semantics { contentDescription = "Open $pluginName" }
-      .clickable { onPluginClick(pluginId) },
+      .clickable { onPluginClick(pluginId, "navigation.tab") },
     shape = RoundedCornerShape(12.dp),
     colors = CardDefaults.cardColors(
       containerColor = MaterialTheme.colorScheme.surfaceVariant
@@ -199,6 +200,12 @@ private fun PluginCard(
               }
             }
           }
+        }
+      }
+
+      if (plugin.manifest.provides.values.any { it.slot == "settings.page" }) {
+        TextButton(onClick = { onPluginClick(pluginId, "settings.page") }) {
+          Text("Settings")
         }
       }
     }

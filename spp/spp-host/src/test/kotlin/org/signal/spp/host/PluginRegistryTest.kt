@@ -96,7 +96,7 @@ class PluginRegistryTest {
         version = "1.0.0"
       ),
       provides = mapOf(
-        slot to ProvideDeclaration(
+        "ui_example" to ProvideDeclaration(
           method = "plugin/renderUI",
           description = "Renderable slot",
           slot = slot

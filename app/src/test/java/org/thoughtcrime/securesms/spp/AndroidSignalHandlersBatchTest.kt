@@ -23,12 +23,24 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.mockkObject
+import io.mockk.unmockkObject
+import okio.ByteString.Companion.encodeUtf8
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.signal.core.models.ServiceId
 import org.signal.spp.protocol.SignalMethods
+import org.thoughtcrime.securesms.profiles.ProfileName
+import org.thoughtcrime.securesms.recipients.Recipient
+import org.thoughtcrime.securesms.testutil.MockSignalStoreRule
+import org.whispersystems.signalservice.internal.push.Envelope
+import java.util.UUID
 
 // MP-001: AndroidSignalHandlers exposes four pointer/list-shape Profile-named
 // handlers consumed by the multi-profile plugin's renderUI ground-truth:
@@ -51,6 +63,9 @@ class AndroidSignalHandlersBatchTest {
     if (markerFile.exists()) markerFile.delete()
     handlers = AndroidSignalHandlers(context)
   }
+
+  @get:Rule
+  val signalStore = MockSignalStoreRule()
 
   private fun seedAccount(aci: String, e164: String, displayName: String = "") {
     AccountContextManager.createAccountDir(context, aci)
@@ -337,6 +352,59 @@ class AndroidSignalHandlersBatchTest {
     assertThat(PendingEnvelopeStore.getPendingCount(context, A_HASH)).isEqualTo(0)
     assertThat(ledgerLines(A_HASH).size).isEqualTo(1)
     assertThat(importedFiles(A_HASH).size).isEqualTo(1)
+  }
+
+  @Test
+  fun `a message for a profile without keys is kept`() {
+    every { signalStore.account.aci } returns null
+    seedABActiveA()
+    val message = Envelope(type = Envelope.Type.UNIDENTIFIED_SENDER, serverTimestamp = 5L, content = "x".encodeUtf8()).encode()
+    seedPendingEnvelope(A_HASH, message, 1L)
+
+    val result = call(SignalMethods.IMPORT_PENDING_PROFILE_EVENTS, buildJsonObject { put("profile_id", A_HASH) })
+
+    assertThat(result["imported"]!!.jsonPrimitive.int).isEqualTo(0)
+    assertThat(result["remaining"]!!.jsonPrimitive.int).isEqualTo(1)
+    assertThat(result["error"]!!.jsonPrimitive.content).isEqualTo("profile_not_registered")
+    assertThat(PendingEnvelopeStore.getPendingFiles(context, A_HASH).single().readBytes().contentEquals(message)).isTrue()
+    assertThat(ledgerLines(A_HASH).size).isEqualTo(0)
+  }
+
+  @Test
+  fun `copies of one event are imported once and all removed`() {
+    seedABActiveA()
+    val payload = "envelope-dup".toByteArray()
+    seedPendingEnvelope(A_HASH, payload, 1L)
+    seedPendingEnvelope(A_HASH, payload, 2L)
+    val result = call(SignalMethods.IMPORT_PENDING_PROFILE_EVENTS, buildJsonObject { put("profile_id", A_HASH) })
+    assertThat(result["imported"]!!.jsonPrimitive.int).isEqualTo(1)
+    assertThat(result["remaining"]!!.jsonPrimitive.int).isEqualTo(0)
+    assertThat(ledgerLines(A_HASH).size).isEqualTo(1)
+  }
+
+  @Test
+  fun `an account registered before the plugin is adopted without moving its data`() {
+    val aci = ServiceId.ACI.from(UUID.fromString("00000000-0000-4000-8000-000000000c03"))
+    every { signalStore.account.aci } returns aci
+    every { signalStore.account.isRegistered } returns true
+    every { signalStore.account.pni } returns null
+    every { signalStore.account.e164 } returns "+15555550300"
+    every { signalStore.account.servicePassword } returns "password"
+    every { signalStore.account.deviceId } returns 1
+    mockkObject(Recipient)
+    every { Recipient.self() } returns mockk { every { profileName } returns ProfileName.EMPTY }
+
+    try {
+      AccountMigrator.adoptRegisteredAccount(context)
+    } finally {
+      unmockkObject(Recipient)
+    }
+
+    val hash = AccountContextManager.aciHash(aci.toString())
+    assertThat(AccountContextManager.getActiveAccountId(context)).isEqualTo(hash)
+    assertThat(AccountContextManager.getCredentials(context, hash)!!.e164).isEqualTo("+15555550300")
+    // null: the app keeps using its own directories.
+    assertThat(AccountContextManager.getMountDir(context) == null).isTrue()
   }
 
   @Test

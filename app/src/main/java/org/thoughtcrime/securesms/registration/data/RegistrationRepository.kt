@@ -169,6 +169,37 @@ object RegistrationRepository {
   @JvmStatic
   suspend fun registerAccountLocally(context: Context, data: LocalRegistrationMetadata) = withContext(Dispatchers.IO) {
     Log.v(TAG, "registerAccountLocally()")
+    persistRegistration(context, data)
+
+    AppDependencies.resetNetwork()
+    AppDependencies.startNetwork()
+    PreKeysSyncJob.enqueue()
+
+    SignalDatabase.recipients.clearSelfKeyTransparencyData()
+    CheckKeyTransparencyJob.enqueueIfNecessary(addDelay = true)
+
+    val jobManager = AppDependencies.jobManager
+
+    if (data.linkedDeviceInfo == null) {
+      jobManager.add(DirectoryRefreshJob(false))
+      jobManager.add(RotateCertificateJob())
+
+      DirectoryRefreshListener.schedule(context)
+      RotateSignedPreKeyListener.schedule(context)
+    } else {
+      SignalStore.account.isMultiDevice = true
+      jobManager.runJobBlocking(RefreshOwnProfileJob(), 30.seconds)
+
+      jobManager.add(RotateCertificateJob())
+      RotateSignedPreKeyListener.schedule(context)
+    }
+  }
+
+  /**
+   * The part of [registerAccountLocally] that only writes to the local stores and needs no network.
+   */
+  @JvmStatic
+  fun persistRegistration(context: Context, data: LocalRegistrationMetadata) {
     if (data.linkedDeviceInfo != null) {
       SignalStore.account.deviceId = data.linkedDeviceInfo.deviceId
       SignalStore.account.deviceName = data.linkedDeviceInfo.deviceName
@@ -239,29 +270,6 @@ object RegistrationRepository {
 
     val masterKey = if (data.masterKey != null) MasterKey(data.masterKey.toByteArray()) else null
     SvrRepository.onRegistrationComplete(masterKey, data.pin, hasPin, data.reglockEnabled, SignalStore.account.restoredAccountEntropyPool)
-
-    AppDependencies.resetNetwork()
-    AppDependencies.startNetwork()
-    PreKeysSyncJob.enqueue()
-
-    recipientTable.clearSelfKeyTransparencyData()
-    CheckKeyTransparencyJob.enqueueIfNecessary(addDelay = true)
-
-    val jobManager = AppDependencies.jobManager
-
-    if (data.linkedDeviceInfo == null) {
-      jobManager.add(DirectoryRefreshJob(false))
-      jobManager.add(RotateCertificateJob())
-
-      DirectoryRefreshListener.schedule(context)
-      RotateSignedPreKeyListener.schedule(context)
-    } else {
-      SignalStore.account.isMultiDevice = true
-      jobManager.runJobBlocking(RefreshOwnProfileJob(), 30.seconds)
-
-      jobManager.add(RotateCertificateJob())
-      RotateSignedPreKeyListener.schedule(context)
-    }
   }
 
   @JvmStatic
@@ -482,7 +490,9 @@ object RegistrationRepository {
     message: ProvisionMessage,
     registrationData: RegistrationData,
     aciIdentityKeyPair: IdentityKeyPair,
-    pniIdentityKeyPair: IdentityKeyPair
+    pniIdentityKeyPair: IdentityKeyPair,
+    aciPreKeyMetadataStore: PreKeyMetadataStore = SignalStore.account.aciPreKeys,
+    pniPreKeyMetadataStore: PreKeyMetadataStore = SignalStore.account.pniPreKeys
   ): NetworkResult<RegisterAsLinkedDeviceResponse> {
     val aci = message.aciBinary?.let { ACI.parseOrThrow(it) } ?: ACI.parseOrThrow(message.aci)
     val pni = message.pniBinary?.let { PNI.parseOrThrow(it) } ?: PNI.parseOrThrow(message.pni)
@@ -494,7 +504,7 @@ object RegistrationRepository {
 
     val accountAttributes = AccountAttributes(
       signalingKey = null,
-      registrationId = getRegistrationId(),
+      registrationId = registrationData.registrationId,
       fetchesMessages = registrationData.fcmToken == null,
       registrationLock = null,
       unidentifiedAccessKey = unidentifiedAccessKey,
@@ -502,12 +512,12 @@ object RegistrationRepository {
       capabilities = AppCapabilities.getCapabilities(false),
       discoverableByPhoneNumber = false,
       name = Base64.encodeWithPadding(encryptedDeviceName),
-      pniRegistrationId = getPniRegistrationId(),
+      pniRegistrationId = registrationData.pniRegistrationId,
       recoveryPassword = null
     )
 
-    val aciPreKeys = generateSignedAndLastResortPreKeys(aciIdentityKeyPair, SignalStore.account.aciPreKeys)
-    val pniPreKeys = generateSignedAndLastResortPreKeys(pniIdentityKeyPair, SignalStore.account.pniPreKeys)
+    val aciPreKeys = generateSignedAndLastResortPreKeys(aciIdentityKeyPair, aciPreKeyMetadataStore)
+    val pniPreKeys = generateSignedAndLastResortPreKeys(pniIdentityKeyPair, pniPreKeyMetadataStore)
 
     return AccountManagerFactory
       .getInstance()

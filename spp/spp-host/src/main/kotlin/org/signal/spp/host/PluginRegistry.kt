@@ -92,8 +92,7 @@ class PluginRegistry {
     slotInstanceId: String = "${pluginId}::$slot"
   ): Boolean {
     val plugin = _plugins.value[pluginId] ?: return false
-    val provide = plugin.manifest.provides[slot] ?: return false
-    if (provide.slot != slot) return false
+    if (plugin.manifest.provides.values.none { it.slot == slot }) return false
 
     _plugins.value = _plugins.value.mapValues { (id, p) ->
       if (id == pluginId) p.copy(uiSlots = p.uiSlots + (slot to descriptor)) else p

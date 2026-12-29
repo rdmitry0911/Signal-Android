@@ -71,16 +71,8 @@ object PluginSystem {
       discoveredPlugins.addAll(discovered)
       android.util.Log.i("PluginSystem", "Early discovery: ${discovered.size} plugin(s)")
 
-      // Check if migration between standard ↔ multi-account mode is needed
-      if (AccountMigrator.checkAndMigrate(context)) {
-        android.util.Log.i("PluginSystem", "Account migration performed, restart required")
-        // Cold restart to pick up new data paths
-        val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
-        if (intent != null) {
-          intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK)
-          context.startActivity(intent)
-        }
-        Runtime.getRuntime().exit(0)
+      if (!hasAccountManagerPlugin()) {
+        AccountMigrator.ensureDefaultProfile(context)
       }
 
       // If account manager plugin found and passphrase not yet created,
@@ -123,6 +115,7 @@ object PluginSystem {
           handlers = handlers,
           pluginId = pluginId,
           lookupApprovedMethods = lookupApprovedMethodsFor(pluginId),
+          onUiUpdated = { slot, descriptor -> registry.updateUiSlot(pluginId, slot, descriptor) },
           // SPP grant-model extension v4 §1.5.11: per-capability denial-reason
           // lookup wired to PluginRegistry.getGrantResult so any denied
           // optional capability produces a -32001 error with the deterministic
@@ -151,6 +144,7 @@ object PluginSystem {
         notifyOnWake(context, pluginId, "app_start")
         notifyPreMountProfile(context, pluginId)
         notifyProfileRemountComplete(context, pluginId)
+        LinkDeviceHandler.notifyPluginsOfPendingProfiles(context, connectionManager)
       },
       // SPP grant-model extension v4 §1.5.5: production wiring grants every
       // manifest-declared capability via DefaultGrantPolicy; localfixture
@@ -168,6 +162,10 @@ object PluginSystem {
     discoveredPlugins.clear()
     discoveredPlugins.addAll(discovered)
     Log.i(TAG, "Discovered ${discovered.size} plugin(s)")
+
+    if (hasAccountManagerPlugin()) {
+      AccountMigrator.adoptRegisteredAccount(context)
+    }
 
     for (plugin in discovered) {
       val pluginId = plugin.manifest.plugin.id
@@ -303,6 +301,7 @@ object PluginSystem {
           handlers = handlers,
           pluginId = pluginId,
           lookupApprovedMethods = lookupApprovedMethodsFor(pluginId),
+          onUiUpdated = { slot, descriptor -> registry.updateUiSlot(pluginId, slot, descriptor) },
           lookupDenialReason = { capability ->
             registry.getGrantResult(pluginId)?.deniedOptional
               ?.firstOrNull { it.capability == capability }?.denialReason
@@ -313,6 +312,7 @@ object PluginSystem {
         notifyOnWake(context, pluginId, "app_start")
         notifyPreMountProfile(context, pluginId)
         notifyProfileRemountComplete(context, pluginId)
+        LinkDeviceHandler.notifyPluginsOfPendingProfiles(context, connectionManager)
       },
       grantPolicy = grantPolicyForTest ?: DefaultGrantPolicy,
       onGrantPolicyEvaluated = { pluginId, result -> registry.setGrantResult(pluginId, result) }
@@ -381,6 +381,7 @@ object PluginSystem {
    */
   private fun notifyPreMountProfile(context: Context, pluginId: String) {
     val activeId = AccountContextManager.getActiveAccountId(context).orEmpty()
+    BackgroundNotifier.cancel(context, activeId)
     val params = buildJsonObject { put("profile_id", activeId) }
     CoroutineScope(Dispatchers.IO).launch {
       try {

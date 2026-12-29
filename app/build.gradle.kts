@@ -280,6 +280,9 @@ android {
     buildConfigField("String", "SIGNAL_SERVICE_STATUS_URL", "\"uptime.signal.org\"")
     buildConfigField("String", "SIGNAL_SVR2_URL", "\"https://svr2.signal.org\"")
     buildConfigField("String", "LOCAL_SIGNAL_SERVER_BASE_URL", "\"\"")
+    // True only for flavors that talk to a self-hosted Signal-Server. libsignal-net has its endpoints
+    // compiled in, so these builds use the OkHttp chat socket and must never reach Signal's servers.
+    buildConfigField("boolean", "SELF_HOSTED_SERVICE", "false")
     buildConfigField("String", "SIGNAL_SFU_URL", "\"https://sfu.voip.signal.org\"")
     buildConfigField("String", "SIGNAL_STAGING_SFU_URL", "\"https://sfu.staging.voip.signal.org\"")
     buildConfigField("String[]", "SIGNAL_SFU_INTERNAL_NAMES", "new String[]{\"Test\", \"Staging\", \"Development\"}")
@@ -570,6 +573,17 @@ android {
       buildConfigField("String", "SIGNAL_CDSI_URL", "\"http://10.0.2.2:8080\"")
       buildConfigField("String", "SIGNAL_SVR2_URL", "\"http://10.0.2.2:8080\"")
       buildConfigField("String", "LOCAL_SIGNAL_SERVER_BASE_URL", "\"http://10.0.2.2:8080\"")
+      buildConfigField("boolean", "SELF_HOSTED_SERVICE", "true")
+
+      // Everything else that would otherwise be inherited from the production defaults.
+      buildConfigField("String", "SIGNAL_SFU_URL", "\"http://10.0.2.2:8080\"")
+      buildConfigField("String", "SIGNAL_STAGING_SFU_URL", "\"http://10.0.2.2:8080\"")
+      buildConfigField("String[]", "SIGNAL_SFU_INTERNAL_NAMES", "new String[]{}")
+      buildConfigField("String[]", "SIGNAL_SFU_INTERNAL_URLS", "new String[]{}")
+      buildConfigField("String", "SIGNAL_SERVICE_STATUS_URL", "\"10.0.2.2\"")
+      buildConfigField("String", "CONTENT_PROXY_HOST", "\"10.0.2.2\"")
+      buildConfigField("int", "CONTENT_PROXY_PORT", "1")
+      buildConfigField("String", "BADGE_STATIC_ROOT", "\"http://10.0.2.2:8080/static/badges/\"")
 
       // SVR2 MRENCLAVE — mock placeholders for the test-server
       // profile. The fixture's SVR2 implementation accepts any
@@ -611,15 +625,9 @@ android {
       buildConfigField("String", "SIGNAL_CAPTCHA_URL", "\"http://10.0.2.2:8080/captchas/registration/generate.html\"")
       buildConfigField("String", "RECAPTCHA_PROOF_URL", "\"http://10.0.2.2:8080/captchas/challenge/generate.html\"")
 
-      // libsignal-net Environment — fixed at compile time in
-      // libsignal-client. STAGING is the closest fallback; the
-      // legacy HTTP REST routes (registration, link device) used by
-      // MP-003 are configured via SIGNAL_URL above and don't depend
-      // on the libsignal-net Environment. Newer libsignal-net flows
-      // (CDSI contact discovery, SVR2 password recovery) will need
-      // a libsignal-client patch in a future substrate slice if they
-      // are exercised; A1-A5 of this Android workstream do not
-      // require them.
+      // libsignal-net endpoints are compiled into libsignal-client, so this value only satisfies the
+      // constructor. SELF_HOSTED_SERVICE above keeps libsignal-net offline: the chat sockets use OkHttp
+      // against SIGNAL_URL, and CDSI / SVR / key transparency fail instead of reaching Signal's staging.
       buildConfigField("org.signal.libsignal.net.Network.Environment", "LIBSIGNAL_NET_ENV", "org.signal.libsignal.net.Network.Environment.STAGING")
       buildConfigField("int", "LIBSIGNAL_LOG_LEVEL", "org.signal.libsignal.protocol.logging.SignalProtocolLogger.DEBUG")
 

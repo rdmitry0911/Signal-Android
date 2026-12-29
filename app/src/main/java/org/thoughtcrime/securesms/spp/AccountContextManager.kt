@@ -5,6 +5,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.signal.core.util.logging.Log
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.security.MessageDigest
 
 /**
@@ -16,6 +18,7 @@ import java.security.MessageDigest
  *     databases/signal.db
  *     databases/signal-key-value.db
  *     pending/
+ *     standard_location    ← only when the databases are in the app's own directories
  *   files/active_account   ← text file with current aci-hash
  */
 object AccountContextManager {
@@ -50,6 +53,41 @@ object AccountContextManager {
   private fun activeAccountFile(context: Context): File =
     File(context.filesDir, "active_account")
 
+  /**
+   * The account that was registered before a plugin was installed keeps its data in the app's own
+   * directories. Such a profile is mounted without a redirect; nothing is moved or copied.
+   */
+  fun usesStandardLocation(context: Context, aciHash: String): Boolean =
+    standardLocationMarker(context, aciHash).exists()
+
+  fun setUsesStandardLocation(context: Context, aciHash: String) {
+    accountDir(context, aciHash).mkdirs()
+    writeDurably(standardLocationMarker(context, aciHash), ByteArray(0))
+  }
+
+  private fun standardLocationMarker(context: Context, aciHash: String): File =
+    File(accountDir(context, aciHash), "standard_location")
+
+  /** The data directory to mount, or null for the app's own directories. */
+  @JvmStatic
+  fun getMountDir(context: Context): File? {
+    val active = getActiveAccountId(context) ?: return null
+    return if (usesStandardLocation(context, active)) null else accountDir(context, active)
+  }
+
+  /** Replaces [file] so that a crash leaves either the old or the new content, never a part of it. */
+  fun writeDurably(file: File, bytes: ByteArray) {
+    val temp = File(file.parentFile, ".${file.name}.tmp")
+    FileOutputStream(temp).use {
+      it.write(bytes)
+      it.fd.sync()
+    }
+    if (!temp.renameTo(file)) {
+      temp.delete()
+      throw IOException("Failed to replace ${file.name}")
+    }
+  }
+
   // -- Active account --
 
   fun getActiveAccountId(context: Context): String? {
@@ -58,7 +96,7 @@ object AccountContextManager {
   }
 
   fun setActiveAccountId(context: Context, aciHash: String) {
-    activeAccountFile(context).writeText(aciHash)
+    writeDurably(activeAccountFile(context), aciHash.toByteArray())
     Log.i(TAG, "Active account set to $aciHash")
   }
 
@@ -107,7 +145,7 @@ object AccountContextManager {
     val dir = accountDir(context, hash)
     dir.mkdirs()
     val credFile = File(dir, "credentials.json")
-    credFile.writeText(json.encodeToString(AccountCredentials.serializer(), credentials))
+    writeDurably(credFile, json.encodeToString(AccountCredentials.serializer(), credentials).toByteArray())
     Log.i(TAG, "Saved credentials for ${credentials.e164} ($hash)")
   }
 
@@ -135,8 +173,6 @@ object AccountContextManager {
   fun pendingDir(context: Context, aciHash: String): File =
     File(accountDir(context, aciHash), "pending")
 
-  fun getPendingCount(context: Context, aciHash: String): Int {
-    val dir = pendingDir(context, aciHash)
-    return if (dir.exists()) dir.listFiles()?.size ?: 0 else 0
-  }
+  fun getPendingCount(context: Context, aciHash: String): Int =
+    PendingEnvelopeStore.getPendingFiles(context, aciHash).size
 }

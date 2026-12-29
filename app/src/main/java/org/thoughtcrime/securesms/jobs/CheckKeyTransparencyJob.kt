@@ -4,6 +4,7 @@ import org.signal.core.util.logging.Log
 import org.signal.libsignal.net.KeyTransparency
 import org.signal.libsignal.net.RequestResult
 import org.signal.libsignal.usernames.Username
+import org.thoughtcrime.securesms.BuildConfig
 import org.thoughtcrime.securesms.crypto.ProfileKeyUtil
 import org.thoughtcrime.securesms.database.SignalDatabase
 import org.thoughtcrime.securesms.database.model.KeyTransparencyStore
@@ -81,7 +82,10 @@ class CheckKeyTransparencyJob private constructor(
     }
 
     private fun canRunJob(): Boolean {
-      return if (!RemoteConfig.internalUser) {
+      return if (BuildConfig.SELF_HOSTED_SERVICE) {
+        Log.i(TAG, "The service has no key transparency. Exiting.")
+        false
+      } else if (!RemoteConfig.internalUser) {
         Log.i(TAG, "Remote config is not on. Exiting.")
         false
       } else if (!SignalStore.account.isRegistered) {

@@ -184,15 +184,19 @@ public class ApplicationContext extends Application implements AppForegroundObse
 
     super.onCreate();
 
+    if (BuildConfig.SELF_HOSTED_SERVICE) {
+      java.net.ProxySelector.setDefault(new org.thoughtcrime.securesms.net.SelfHostedProxySelector(BuildConfig.SIGNAL_URL));
+    }
+
     // Early plugin discovery — needed before registration check in PassphraseRequiredActivity.
     // Only discovers manifests via PackageManager, doesn't bind services yet.
     org.thoughtcrime.securesms.spp.PluginSystem.INSTANCE.earlyDiscover(this);
 
     // Multi-account: if an active account is set, redirect all data paths to its directory.
     // Must happen BEFORE any database/store initialization.
-    String activeAccountId = org.thoughtcrime.securesms.spp.AccountContextManager.INSTANCE.getActiveAccountId(this);
-    if (activeAccountId != null) {
-      activeAccountDir = org.thoughtcrime.securesms.spp.AccountContextManager.INSTANCE.accountDir(this, activeAccountId);
+    // The account that was registered before the plugin was installed stays in the standard directories.
+    activeAccountDir = org.thoughtcrime.securesms.spp.AccountContextManager.getMountDir(this);
+    if (activeAccountDir != null) {
       activeAccountDir.mkdirs();
       android.util.Log.i("ApplicationContext", "Multi-account mode: data dir = " + activeAccountDir.getAbsolutePath());
     }
@@ -217,6 +221,7 @@ public class ApplicationContext extends Application implements AppForegroundObse
               .addBlocking("event-bus", () -> EventBus.builder().logNoSubscriberMessages(false).installDefaultEventBus())
               .addBlocking("scrubber", () -> Scrubber.setIdentifierHmacKeyProvider(() -> SignalStore.svr().getMasterKey().deriveLoggingKey()))
               .addBlocking("first-launch", this::initializeFirstEverAppLaunch)
+              .addBlocking("linked-profile", () -> org.thoughtcrime.securesms.spp.PendingLinkedProfile.finishIfPending(this))
               .addBlocking("app-migrations", this::initializeApplicationMigrations)
               .addBlocking("lifecycle-observer", () -> AppForegroundObserver.addListener(this))
               .addBlocking("message-retriever", this::initializeMessageRetrieval)

@@ -4,10 +4,18 @@ import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.signal.spp.IPluginCallback
 import org.signal.spp.ISignalPluginHost
+import org.signal.spp.protocol.PluginMethods
 import org.signal.spp.protocol.PluginRequestDispatcher
 import org.signal.spp.protocol.SignalCapabilityGate
+import org.signal.spp.protocol.UiDescriptor
 
 /**
  * AIDL binder that plugins call for signal-namespace methods.
@@ -46,11 +54,14 @@ class PluginHostBinder(
   // error schema asserts. Defaults to a null-returning lookup which
   // preserves the legacy error shape for existing call sites.
   private val lookupDenialReason: (capability: String) -> String? = { null },
+  // The plugin has a new version of one of its own surfaces. Needs no capability.
+  private val onUiUpdated: ((slot: String, descriptor: UiDescriptor) -> Unit)? = null,
   private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO)
 ) : ISignalPluginHost.Stub() {
 
   companion object {
     private const val TAG = "PluginHostBinder"
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
     /**
      * JSON-RPC error code for capability denial. Mirrors
@@ -66,10 +77,19 @@ class PluginHostBinder(
     return PluginRequestDispatcher.dispatchBlocking(
       jsonRpcMessage = jsonRpcMessage,
       pluginId = pluginId,
-      approvedMethods = lookupApprovedMethods(),
-      handler = { method, params -> handlers.handle(method, params) },
+      approvedMethods = lookupApprovedMethods() + if (onUiUpdated != null) setOf(PluginMethods.UI_UPDATED) else emptySet(),
+      handler = { method, params ->
+        if (method == PluginMethods.UI_UPDATED) handleUiUpdated(params) else handlers.handle(method, params)
+      },
       denialReasonLookup = lookupDenialReason
     )
+  }
+
+  private fun handleUiUpdated(params: JsonElement?): JsonElement {
+    val fields = params!!.jsonObject
+    val slot = fields["slot"]?.jsonPrimitive?.contentOrNull ?: "navigation.tab"
+    onUiUpdated?.invoke(slot, json.decodeFromJsonElement(UiDescriptor.serializer(), fields.getValue("ui_descriptor")))
+    return JsonObject(emptyMap())
   }
 
   override fun sendAsync(jsonRpcMessage: String, callback: IPluginCallback?) {

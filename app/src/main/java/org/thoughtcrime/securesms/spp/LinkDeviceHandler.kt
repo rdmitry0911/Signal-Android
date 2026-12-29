@@ -11,10 +11,13 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import org.signal.core.models.ServiceId.ACI
+import org.signal.core.util.Util
 import org.signal.core.util.logging.Log
 import org.signal.libsignal.protocol.IdentityKey
 import org.signal.libsignal.protocol.IdentityKeyPair
 import org.signal.libsignal.protocol.ecc.ECPrivateKey
+import org.signal.libsignal.protocol.util.KeyHelper
 import org.signal.libsignal.zkgroup.profiles.ProfileKey
 import org.signal.spp.host.PluginConnectionManager
 import org.signal.spp.protocol.PluginMethods
@@ -29,6 +32,7 @@ import org.whispersystems.signalservice.api.provisioning.ProvisioningSocket
 import org.whispersystems.signalservice.internal.crypto.SecondaryProvisioningCipher
 import org.whispersystems.signalservice.internal.push.ProvisionMessage
 import java.io.Closeable
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration.Companion.seconds
 
@@ -43,8 +47,9 @@ import kotlin.time.Duration.Companion.seconds
  * 5. User scans QR on primary device
  * 6. ProvisioningSocket receives ProvisionMessage
  * 7. We call RegistrationRepository.registerAsLinkedDevice()
- * 8. Save credentials to AccountContextManager
+ * 8. Save the new profile in its own directory, see PendingLinkedProfile
  * 9. Notify plugin via plugin/onLinkDeviceComplete
+ * 10. The first mount of the profile moves the registration into its database
  */
 object LinkDeviceHandler {
 
@@ -83,7 +88,10 @@ object LinkDeviceHandler {
       handler = { id, throwable ->
         Log.w(TAG, "ProvisioningSocket [$id] failed", throwable)
         qrUrlDeferred.completeExceptionally(throwable)
-        notifyPluginLinkResult(connectionManager, status = "failed", error = throwable.message)
+        // A session that was replaced by a newer one is of no interest any more.
+        if (activeSession.get()?.qrUrlDeferred === qrUrlDeferred) {
+          notifyPluginLinkResult(connectionManager, status = "failed", error = throwable.message)
+        }
       }
     ) { socket ->
       // Step 1: Get provisioning URL (blocks until server assigns address)
@@ -98,53 +106,15 @@ object LinkDeviceHandler {
         val message = decryptResult.message
         Log.i(TAG, "Received provisioning message, registering as linked device...")
 
-        // ANDROID_UI_E2E_001 A4c.5 — detach the registration
-        // work to a fresh CoroutineScope. ProvisioningSocket's
-        // own scope cancels in `onClosing` after the server
-        // delivers `PUT /v1/message` and closes the WebSocket
-        // (normal close code 1000), so any long-running work
-        // started inside the original socket block — notably
-        // the new `registerAccountLocally` call which calls
-        // `AppDependencies.startNetwork()` and runs
-        // `RefreshOwnProfileJob` to a 30 s deadline — gets
-        // cancelled mid-flight as a `JobCancellationException`.
-        // Detaching to a new IO scope lets the registration
-        // chain finish (registerAsLinkedDevice +
-        // registerAccountLocally + AccountContextManager
-        // saveCredentials + notifyPluginLinkResult) regardless
-        // of socket-side teardown.
+        // Not in the scope of the socket: that one is cancelled as soon as the server closes the
+        // connection, which it does right after it delivered the message.
         CoroutineScope(Dispatchers.IO).launch {
           try {
-            registerLinkedDevice(context, deviceName, message)
-            // ANDROID_UI_E2E_001 A4c.5 — `registerLinkedDevice`
-            // calls both
-            // `RegistrationRepository.registerAsLinkedDevice`
-            // (the `PUT /v1/devices/link` write) and
-            // `RegistrationRepository.registerAccountLocally`
-            // (populates
-            // `SignalStore.account.{aci,pni,e164,registered}`
-            // and creates the self-recipient via
-            // `Recipient.trustedPush(...)`). After this
-            // returns, `Recipient.self()` and
-            // `signal/getProfile` resolve without throwing.
-            val aci = message.aci ?: ""
-            val aciHash = AccountContextManager.aciHash(aci)
+            val aciHash = registerLinkedDevice(context, deviceName, message)
 
-            // Save credentials for multi-account management
-            AccountContextManager.saveCredentials(
-              context,
-              AccountContextManager.AccountCredentials(
-                aci = aci,
-                pni = message.pni ?: "",
-                e164 = message.number ?: "",
-                password = SignalStore.account.servicePassword ?: "",
-                deviceId = SignalStore.account.deviceId,
-                displayName = message.number ?: ""
-              )
-            )
-
-            // Set as active account if first account
-            if (AccountContextManager.getActiveAccountId(context) == null) {
+            // With no registered account to keep open, the new one becomes the default.
+            val isFirstAccount = !SignalStore.account.isRegistered
+            if (isFirstAccount) {
               AccountContextManager.setActiveAccountId(context, aciHash)
             }
 
@@ -153,7 +123,8 @@ object LinkDeviceHandler {
               status = "linked",
               accountId = aciHash,
               e164 = message.number,
-              profileName = ""
+              profileName = "",
+              remountRequired = isFirstAccount
             )
           } catch (e: Exception) {
             Log.e(TAG, "Registration failed", e)
@@ -181,74 +152,48 @@ object LinkDeviceHandler {
   }
 
   /**
-   * Drive the secondary-side linked-device registration end-to-end.
+   * Registers the new device and stores the result for the first mount of the new profile, see
+   * [PendingLinkedProfile]. Nothing is written before the server accepted the device, and nothing is
+   * written to the profile that is mounted now.
    *
-   * 1. Decode the provisioning identity keys from the
-   *    `ProvisionMessage` the primary forwarded.
-   * 2. Build a `RegistrationData` with a fresh service password
-   *    and the FCM token (or `null` on emulator builds without
-   *    Google Play services).
-   * 3. Call `RegistrationRepository.registerAsLinkedDevice`
-   *    (`PUT /v1/devices/link`) to create the secondary device on
-   *    the server; this is the network write.
-   * 4. ANDROID_UI_E2E_001 A4c.5 — bridge the registration result
-   *    into local SignalStore + self-recipient creation by
-   *    calling `RegistrationRepository.registerAccountLocally`,
-   *    mirroring the canonical pattern in
-   *    `RegistrationViewModel.registerAsLinkedDeviceInternal`.
-   *    Pre-A4c.5, the SPP linked-device path skipped this call,
-   *    so `SignalStore.account.{aci,pni,e164,registered}` were
-   *    not populated and `Recipient.self()` threw. Plugins
-   *    calling `signal/getProfile` immediately after
-   *    `plugin/onLinkDeviceComplete` got the empty fallback —
-   *    the A4c.4 status-doc residual.
-   *
-   * Generic linked-device substrate. No multi-profile policy
-   * lands in this method.
+   * @return the id of the new profile
    */
   private suspend fun registerLinkedDevice(
     context: Context,
     deviceName: String,
     message: ProvisionMessage
-  ) {
+  ): String {
+    val aci = message.aciBinary?.let { ACI.parseOrThrow(it) } ?: ACI.parseOrThrow(message.aci)
+    if (SignalStore.account.isRegistered && SignalStore.account.aci == aci) {
+      throw IOException("This account is already open in this app.")
+    }
+
     val aciIdentityKeyPair = IdentityKeyPair(IdentityKey(message.aciIdentityKeyPublic!!.toByteArray()), ECPrivateKey(message.aciIdentityKeyPrivate!!.toByteArray()))
     val pniIdentityKeyPair = IdentityKeyPair(IdentityKey(message.pniIdentityKeyPublic!!.toByteArray()), ECPrivateKey(message.pniIdentityKeyPrivate!!.toByteArray()))
-
-    val fcmToken = FcmUtil.getToken(context).orElse(null)
-    val password = org.signal.core.util.Util.getSecret(18)
 
     val registrationData = RegistrationData(
       code = "",
       e164 = message.number!!,
-      password = password,
-      registrationId = SignalStore.account.registrationId,
+      password = Util.getSecret(18),
+      registrationId = KeyHelper.generateRegistrationId(false),
       profileKey = ProfileKey(message.profileKey!!.toByteArray()),
-      fcmToken = fcmToken,
-      pniRegistrationId = SignalStore.account.pniRegistrationId,
+      fcmToken = FcmUtil.getToken(context).orElse(null),
+      pniRegistrationId = KeyHelper.generateRegistrationId(false),
       recoveryPassword = null
     )
 
-    val result = RegistrationRepository.registerAsLinkedDevice(
+    val response = RegistrationRepository.registerAsLinkedDevice(
       context = context,
       deviceName = deviceName,
       message = message,
       registrationData = registrationData,
       aciIdentityKeyPair = aciIdentityKeyPair,
-      pniIdentityKeyPair = pniIdentityKeyPair
-    )
+      pniIdentityKeyPair = pniIdentityKeyPair,
+      aciPreKeyMetadataStore = PendingLinkedProfile.NewPreKeyIds(),
+      pniPreKeyMetadataStore = PendingLinkedProfile.NewPreKeyIds()
+    ).successOrThrow()
 
-    val response = result.successOrThrow()
-
-    // ANDROID_UI_E2E_001 A4c.5 — populate SignalStore.account +
-    // self-recipient via the canonical `registerAccountLocally`
-    // path. Without this, `Recipient.self()` throws on the
-    // secondary post-link and `signal/getProfile` returns the
-    // empty fallback. Pattern mirrors
-    // `RegistrationViewModel.registerAsLinkedDeviceInternal`
-    // (registration/ui/RegistrationViewModel.kt around line
-    // 1140–1159), which is the canonical caller for the regular
-    // (non-SPP) linked-device flow.
-    val localMetadata = LocalRegistrationMetadataUtil.createLocalRegistrationMetadata(
+    val metadata = LocalRegistrationMetadataUtil.createLocalRegistrationMetadata(
       localAciIdentityKeyPair = aciIdentityKeyPair,
       localPniIdentityKeyPair = pniIdentityKeyPair,
       registrationData = registrationData,
@@ -262,8 +207,22 @@ object LinkDeviceHandler {
         mediaRootBackupKey = message.mediaRootBackupKey
       )
     )
-    RegistrationRepository.registerAccountLocally(context, localMetadata)
-    Log.i(TAG, "registerAccountLocally completed; SignalStore.account populated, self-recipient created")
+    return PendingLinkedProfile.save(context, metadata, registrationData.registrationId, registrationData.pniRegistrationId)
+  }
+
+  /** Repeats the result of a linking whose notification may not have reached the plugin. */
+  fun notifyPluginsOfPendingProfiles(context: Context, connectionManager: PluginConnectionManager) {
+    CoroutineScope(Dispatchers.IO).launch {
+      for (account in PendingLinkedProfile.list(context)) {
+        notifyPluginLinkResult(
+          connectionManager,
+          status = "linked",
+          accountId = AccountContextManager.aciHash(account.aci),
+          e164 = account.e164,
+          profileName = ""
+        )
+      }
+    }
   }
 
   private fun notifyPluginLinkResult(
@@ -272,7 +231,8 @@ object LinkDeviceHandler {
     accountId: String? = null,
     e164: String? = null,
     profileName: String? = null,
-    error: String? = null
+    error: String? = null,
+    remountRequired: Boolean = false
   ) {
     val params = buildJsonObject {
       put("status", status)
@@ -280,6 +240,7 @@ object LinkDeviceHandler {
       e164?.let { put("e164", it) }
       profileName?.let { put("profile_name", it) }
       error?.let { put("error", it) }
+      if (remountRequired) put("remount_required", true)
     }
 
     // Notify all connected plugins

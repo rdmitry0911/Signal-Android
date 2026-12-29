@@ -1,0 +1,174 @@
+/*
+ * Copyright 2026 Signal Messenger, LLC
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+
+package org.thoughtcrime.securesms.spp
+
+import android.content.Context
+import okio.ByteString.Companion.decodeBase64
+import okio.ByteString.Companion.toByteString
+import org.json.JSONObject
+import org.signal.core.util.logging.Log
+import org.thoughtcrime.securesms.crypto.KeyStoreHelper
+import org.thoughtcrime.securesms.crypto.storage.PreKeyMetadataStore
+import org.thoughtcrime.securesms.database.model.databaseprotos.LocalRegistrationMetadata
+import org.thoughtcrime.securesms.database.model.databaseprotos.RestoreDecisionState
+import org.thoughtcrime.securesms.dependencies.AppDependencies
+import org.thoughtcrime.securesms.jobs.PreKeysSyncJob
+import org.thoughtcrime.securesms.jobs.RefreshOwnProfileJob
+import org.thoughtcrime.securesms.jobs.RotateCertificateJob
+import org.thoughtcrime.securesms.keyvalue.NewAccount
+import org.thoughtcrime.securesms.keyvalue.SignalStore
+import org.thoughtcrime.securesms.registration.data.RegistrationRepository
+import org.thoughtcrime.securesms.service.RotateSignedPreKeyListener
+import java.io.File
+import java.security.SecureRandom
+
+/**
+ * The registration of a newly linked profile. The database of a profile can only be opened while the
+ * profile is mounted, so the keys wait in a sealed file in its directory. The first mount moves them
+ * into the profile's own database, before anything else uses it. Until then the profile that is
+ * mounted now is not touched.
+ */
+object PendingLinkedProfile {
+
+  private val TAG = Log.tag(PendingLinkedProfile::class)
+
+  private const val FILE_NAME = "pending_registration"
+  private const val MAX_ATTEMPTS = 3
+
+  private fun file(context: Context, aciHash: String) = File(AccountContextManager.accountDir(context, aciHash), FILE_NAME)
+
+  /**
+   * Makes the linked profile available. The keys are written first: once the credentials are visible,
+   * the profile is complete.
+   */
+  fun save(context: Context, metadata: LocalRegistrationMetadata, registrationId: Int, pniRegistrationId: Int): String {
+    val aciHash = AccountContextManager.aciHash(metadata.aci)
+    AccountContextManager.createAccountDir(context, metadata.aci)
+
+    val json = JSONObject()
+      .put("metadata", metadata.encode().toByteString().base64())
+      .put("registration_id", registrationId)
+      .put("pni_registration_id", pniRegistrationId)
+    val sealed = KeyStoreHelper.seal(json.toString().toByteArray()).serialize()
+    AccountContextManager.writeDurably(file(context, aciHash), sealed.toByteArray())
+
+    saveCredentials(context, metadata)
+    return aciHash
+  }
+
+  private fun saveCredentials(context: Context, metadata: LocalRegistrationMetadata) {
+    AccountContextManager.saveCredentials(
+      context,
+      AccountContextManager.AccountCredentials(
+        aci = metadata.aci,
+        pni = metadata.pni,
+        e164 = metadata.e164,
+        password = metadata.servicePassword,
+        deviceId = metadata.linkedDeviceInfo?.deviceId ?: 1,
+        displayName = metadata.e164
+      )
+    )
+  }
+
+  /** Profiles that were linked, but not opened yet. Completes one whose linking was interrupted by a crash. */
+  fun list(context: Context): List<AccountContextManager.AccountCredentials> {
+    val dirs = File(context.filesDir, "accounts").listFiles()?.filter { File(it, FILE_NAME).exists() } ?: emptyList()
+    return dirs.mapNotNull { dir ->
+      try {
+        if (AccountContextManager.getCredentials(context, dir.name) == null) {
+          Log.w(TAG, "Completing the interrupted linking of ${dir.name}")
+          saveCredentials(context, read(context, dir.name).metadata)
+        }
+        AccountContextManager.getCredentials(context, dir.name)
+      } catch (e: Exception) {
+        Log.w(TAG, "Failed to read the registration of ${dir.name}", e)
+        null
+      }
+    }
+  }
+
+  private class Registration(val metadata: LocalRegistrationMetadata, val registrationId: Int, val pniRegistrationId: Int)
+
+  private fun read(context: Context, aciHash: String): Registration {
+    val sealed = KeyStoreHelper.SealedData.fromString(file(context, aciHash).readText())
+    val json = JSONObject(String(KeyStoreHelper.unseal(sealed)))
+    return Registration(
+      metadata = LocalRegistrationMetadata.ADAPTER.decode(json.getString("metadata").decodeBase64()!!),
+      registrationId = json.getInt("registration_id"),
+      pniRegistrationId = json.getInt("pni_registration_id")
+    )
+  }
+
+  /**
+   * Called on every start, after the stores of the mounted profile are open and before jobs, migrations
+   * and message retrieval. Repeats the whole step if an earlier attempt was interrupted.
+   */
+  @JvmStatic
+  fun finishIfPending(context: Context) {
+    val aciHash = AccountContextManager.getActiveAccountId(context) ?: return
+    val file = file(context, aciHash)
+    if (!file.exists()) return
+
+    val attemptsFile = File(file.parentFile, "$FILE_NAME.attempts")
+    val attempt = (attemptsFile.takeIf { it.exists() }?.readText()?.toIntOrNull() ?: 0) + 1
+    if (attempt > MAX_ATTEMPTS) {
+      Log.w(TAG, "Giving up on the registration of $aciHash")
+      file.renameTo(File(file.parentFile, "$FILE_NAME.failed"))
+      attemptsFile.delete()
+      return
+    }
+    AccountContextManager.writeDurably(attemptsFile, attempt.toString().toByteArray())
+
+    try {
+      finish(context, read(context, aciHash))
+    } catch (e: Exception) {
+      Log.w(TAG, "Failed to finish the registration of $aciHash, attempt $attempt", e)
+      return
+    }
+
+    file.delete()
+    attemptsFile.delete()
+    Log.i(TAG, "Linked profile $aciHash is registered")
+  }
+
+  private fun finish(context: Context, registration: Registration) {
+    if (SignalStore.account.aci == null) {
+      // The part of AppInitialization.onFirstEverAppLaunch() that is stored per profile.
+      AppDependencies.megaphoneRepository.onFirstEverAppLaunch()
+      SignalStore.onFirstEverAppLaunch()
+    }
+
+    SignalStore.account.registrationId = registration.registrationId
+    SignalStore.account.pniRegistrationId = registration.pniRegistrationId
+    RegistrationRepository.persistRegistration(context, registration.metadata)
+    SignalStore.account.isMultiDevice = true
+
+    SignalStore.registration.restoreDecisionState = RestoreDecisionState.NewAccount
+    SignalStore.onboarding.clearAll()
+    SignalStore.registration.markRegistrationComplete()
+
+    PreKeysSyncJob.enqueue()
+    AppDependencies.jobManager.add(RefreshOwnProfileJob())
+    AppDependencies.jobManager.add(RotateCertificateJob())
+    RotateSignedPreKeyListener.schedule(context)
+
+    SignalStore.blockUntilAllWritesFinished()
+  }
+
+  /** Key ids for a profile whose own store is not open. */
+  class NewPreKeyIds : PreKeyMetadataStore {
+    override var nextSignedPreKeyId: Int = randomId()
+    override var activeSignedPreKeyId: Int = -1
+    override var isSignedPreKeyRegistered: Boolean = false
+    override var lastSignedPreKeyRotationTime: Long = 0
+    override var nextEcOneTimePreKeyId: Int = randomId()
+    override var nextKyberPreKeyId: Int = randomId()
+    override var lastResortKyberPreKeyId: Int = -1
+    override var lastResortKyberPreKeyRotationTime: Long = 0
+
+    private fun randomId(): Int = SecureRandom().nextInt(org.signal.libsignal.protocol.util.Medium.MAX_VALUE)
+  }
+}

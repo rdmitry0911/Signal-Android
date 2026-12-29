@@ -701,7 +701,7 @@ class MainActivity : PassphraseRequiredActivity(), VoiceNoteMediaControllerOwner
                     // policy here.
                     org.signal.spp.ui.PluginTabScreen(
                       modifier = Modifier.fillMaxSize(),
-                      onPluginClick = { pluginId ->
+                      onPluginClick = { pluginId, slot ->
                         val pluginName = org.thoughtcrime.securesms.spp.PluginSystem
                           .discoveredPlugins
                           .firstOrNull { it.manifest.plugin.id == pluginId }
@@ -710,7 +710,8 @@ class MainActivity : PassphraseRequiredActivity(), VoiceNoteMediaControllerOwner
                         mainNavigationViewModel.goTo(
                           MainNavigationDetailLocation.Plugins.PluginUi(
                             pluginId = pluginId,
-                            pluginName = pluginName
+                            pluginName = pluginName,
+                            slot = slot
                           )
                         )
                         mainNavigationViewModel.setFocusedPane(ThreePaneScaffoldRole.Primary)
