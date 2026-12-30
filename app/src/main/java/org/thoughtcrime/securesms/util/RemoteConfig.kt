@@ -57,6 +57,14 @@ object RemoteConfig {
 
   private val FETCH_INTERVAL = 2.hours
 
+  private const val LIBSIGNAL_PREFIX = "android.libsignal."
+
+  /**
+   * The options that make libsignal send unauthenticated requests over HTTP/2, to a host that is used for nothing else.
+   * Also matches the variants with a suffix, like ".beta".
+   */
+  private val LIBSIGNAL_HTTP2_OPTIONS = listOf("useH2ForUnauthChat", "grpc.")
+
   @VisibleForTesting
   val REMOTE_VALUES: MutableMap<String, Any> = TreeMap()
 
@@ -307,11 +315,24 @@ object RemoteConfig {
     }
   }
 
-  private fun computeLibsignalConfigs(config: Map<String, Any?>): Map<String, String> {
-    return config
-      .filterKeys { it.startsWith("android.libsignal.") }
-      .mapNotNull { (key, value) ->
-        val newKey = key.removePrefix("android.libsignal.")
+  /**
+   * @param allowHttp2 False if [LIBSIGNAL_HTTP2_OPTIONS] have to stay off whatever the server says. What is stored is not
+   * changed, so this also covers options that were stored by an earlier version.
+   */
+  @VisibleForTesting
+  fun computeLibsignalConfigs(config: Map<String, Any?>, allowHttp2: Boolean = BuildConfig.BUILD_DISTRIBUTION_TYPE != "rinq"): Map<String, String> {
+    val (dropped, passed) = config
+      .filterKeys { it.startsWith(LIBSIGNAL_PREFIX) }
+      .mapKeys { (key, _) -> key.removePrefix(LIBSIGNAL_PREFIX) }
+      .entries
+      .partition { (key, _) -> !allowHttp2 && LIBSIGNAL_HTTP2_OPTIONS.any { key.startsWith(it) } }
+
+    if (dropped.isNotEmpty()) {
+      Log.w(TAG, "[libsignal] Not used in this build: ${dropped.map { it.key }}")
+    }
+
+    return passed
+      .mapNotNull { (newKey, value) ->
         when (value) {
           is String -> newKey to value
 

@@ -53,6 +53,9 @@ class RegisterLinkDeviceQrViewModel : ViewModel() {
   fun restartProvisioningSocket() {
     shutdown()
 
+    // Otherwise a failure of the new socket is taken for one of an old socket, and is not shown.
+    store.update { it.copy(currentSocketId = null) }
+
     startNewSocket()
 
     startNewSocketJob = viewModelScope.launch(Dispatchers.IO) {
@@ -157,7 +160,8 @@ class RegisterLinkDeviceQrViewModel : ViewModel() {
 
   fun setRegisterAsLinkedDeviceError(result: RegisterLinkDeviceResult) {
     store.update {
-      it.copy(registrationErrorResult = result)
+      // The message is good for one attempt only. The next one starts with a new code.
+      it.copy(isRegistering = false, provisionMessage = null, registrationErrorResult = result)
     }
   }
 

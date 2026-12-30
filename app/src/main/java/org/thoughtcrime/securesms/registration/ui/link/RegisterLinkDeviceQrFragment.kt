@@ -63,6 +63,7 @@ import org.signal.core.ui.compose.Previews
 import org.signal.core.ui.compose.SignalIcons
 import org.signal.core.ui.compose.horizontalGutters
 import org.signal.core.ui.compose.theme.SignalTheme
+import org.signal.core.util.logging.Log
 import org.thoughtcrime.securesms.R
 import org.thoughtcrime.securesms.components.settings.app.usernamelinks.QrCode
 import org.thoughtcrime.securesms.keyvalue.SignalStore
@@ -73,6 +74,10 @@ import org.thoughtcrime.securesms.registration.ui.shared.RegistrationScreen
  * Crude show QR code on link device to allow linking from primary device.
  */
 class RegisterLinkDeviceQrFragment : ComposeFragment() {
+
+  companion object {
+    private val TAG = Log.tag(RegisterLinkDeviceQrFragment::class)
+  }
 
   private val sharedViewModel by activityViewModels<RegistrationViewModel>()
   private val viewModel: RegisterLinkDeviceQrViewModel by viewModels()
@@ -102,7 +107,10 @@ class RegisterLinkDeviceQrFragment : ComposeFragment() {
 
               when (result) {
                 RegisterLinkDeviceResult.Success -> Unit
-                else -> viewModel.setRegisterAsLinkedDeviceError(result)
+                else -> {
+                  Log.w(TAG, "Failed to link: $result")
+                  viewModel.setRegisterAsLinkedDeviceError(result)
+                }
               }
             }
           }
@@ -267,26 +275,27 @@ private fun RegisterLinkDeviceQrScreen(
       Dialogs.IndeterminateProgressDialog()
     } else if (state.showProvisioningError) {
       Dialogs.SimpleMessageDialog(
-        message = "failed provision",
+        message = stringResource(R.string.DeviceProvisioningActivity_content_progress_key_error),
         onDismiss = onErrorDismiss,
-        dismiss = stringResource(android.R.string.ok)
+        dismiss = stringResource(R.string.RestoreViaQr_retry)
       )
     } else if (state.registrationErrorResult != null) {
       val message = when (state.registrationErrorResult) {
-        RegisterLinkDeviceResult.IncorrectVerification -> "incorrect verification"
+        RegisterLinkDeviceResult.IncorrectVerification -> stringResource(R.string.DeviceProvisioningActivity_content_progress_key_error)
         RegisterLinkDeviceResult.InvalidRequest -> "invalid request"
-        RegisterLinkDeviceResult.MaxLinkedDevices -> "max linked devices reached"
+        RegisterLinkDeviceResult.MaxLinkedDevices -> stringResource(R.string.DeviceProvisioningActivity_sorry_you_have_too_many_devices_linked_already)
         RegisterLinkDeviceResult.MissingCapability -> "missing capability, must update"
-        is RegisterLinkDeviceResult.NetworkException -> "network exception ${state.registrationErrorResult.t.message}"
-        is RegisterLinkDeviceResult.RateLimited -> "rate limited ${state.registrationErrorResult.retryAfter}"
-        is RegisterLinkDeviceResult.UnexpectedException -> "unexpected exception ${state.registrationErrorResult.t.message}"
+        is RegisterLinkDeviceResult.NetworkException -> stringResource(R.string.RegistrationActivity_unable_to_connect_to_service)
+        is RegisterLinkDeviceResult.RateLimited -> stringResource(R.string.RegistrationActivity_you_have_made_too_many_attempts_please_try_again_later)
+        is RegisterLinkDeviceResult.UnexpectedException -> stringResource(R.string.RegistrationActivity_error_connecting_to_service)
         RegisterLinkDeviceResult.Success -> throw IllegalStateException()
       }
 
+      val expired = SignalStore.misc.isClientDeprecated
       Dialogs.SimpleMessageDialog(
-        message = if (SignalStore.misc.isClientDeprecated) stringResource(R.string.ExpiredBuildReminder_this_version_of_signal_has_expired) else message,
+        message = if (expired) stringResource(R.string.ExpiredBuildReminder_this_version_of_signal_has_expired) else message,
         onDismiss = onErrorDismiss,
-        dismiss = stringResource(android.R.string.ok)
+        dismiss = stringResource(if (expired) android.R.string.ok else R.string.RestoreViaQr_retry)
       )
     }
   }
