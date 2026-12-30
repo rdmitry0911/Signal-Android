@@ -19,6 +19,7 @@ import org.signal.core.util.logging.Log
 import org.signal.libsignal.protocol.IdentityKeyPair
 import org.thoughtcrime.securesms.components.settings.app.usernamelinks.QrCodeData
 import org.thoughtcrime.securesms.dependencies.AppDependencies
+import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.whispersystems.signalservice.api.provisioning.ProvisioningSocket
 import org.whispersystems.signalservice.internal.crypto.SecondaryProvisioningCipher
 import org.whispersystems.signalservice.internal.push.ProvisionMessage
@@ -95,7 +96,7 @@ class RegisterLinkDeviceQrViewModel : ViewModel() {
           if (it.currentSocketId == null || it.currentSocketId == id) {
             Log.w(TAG, "Current socket [$id] has failed, stopping automatic connects", t)
             shutdown()
-            it.copy(currentSocketId = null, qrState = QrState.Failed)
+            it.copy(currentSocketId = null, qrState = if (SignalStore.misc.isClientDeprecated) QrState.Expired else QrState.Failed)
           } else {
             Log.i(TAG, "Old socket [$id] failed, ignoring")
             it
@@ -173,6 +174,9 @@ class RegisterLinkDeviceQrViewModel : ViewModel() {
     data object Loading : QrState
     data class Loaded(val qrData: QrCodeData) : QrState
     data object Failed : QrState
+
+    /** The server does not accept this version any more. */
+    data object Expired : QrState
     data object Scanned : QrState
   }
 }

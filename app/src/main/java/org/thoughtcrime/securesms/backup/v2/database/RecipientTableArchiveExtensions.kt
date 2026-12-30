@@ -131,10 +131,13 @@ fun RecipientTable.restoreSelfFromBackup(accountData: AccountData, selfId: Recip
     put(RecipientTable.UNREGISTERED_TIMESTAMP, 0)
     put(RecipientTable.EXTRAS, RecipientExtras().encode())
 
-    try {
-      put(RecipientTable.PROFILE_KEY, Base64.encodeWithPadding(accountData.profileKey.toByteArray()).nullIfBlank())
-    } catch (e: InvalidInputException) {
-      Log.w(TAG, "Missing profile key during restore")
+    // A linked device got the current key from the primary device. The one in the backup can be older.
+    if (!SignalStore.account.isLinkedDevice) {
+      try {
+        put(RecipientTable.PROFILE_KEY, Base64.encodeWithPadding(accountData.profileKey.toByteArray()).nullIfBlank())
+      } catch (e: InvalidInputException) {
+        Log.w(TAG, "Missing profile key during restore")
+      }
     }
 
     put(RecipientTable.USERNAME, accountData.username)

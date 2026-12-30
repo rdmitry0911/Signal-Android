@@ -143,6 +143,8 @@ class AccountValues internal constructor(store: KeyValueStore, context: Context)
     }
 
   fun rotateAccountEntropyPool(aep: AccountEntropyPool) {
+    if (onlyThePrimaryDeviceMay("change the AEP")) return
+
     AEP_LOCK.withLock {
       Log.i(TAG, "Rotating Account Entropy Pool (AEP)...", Throwable(), true)
       store
@@ -164,6 +166,8 @@ class AccountValues internal constructor(store: KeyValueStore, context: Context)
   }
 
   fun restoreAccountEntropyPool(aep: AccountEntropyPool) {
+    if (onlyThePrimaryDeviceMay("change the AEP")) return
+
     AEP_LOCK.withLock {
       Log.i(TAG, "Restoring AEP from registration source", Throwable())
       store
@@ -175,6 +179,8 @@ class AccountValues internal constructor(store: KeyValueStore, context: Context)
   }
 
   fun resetAccountEntropyPool() {
+    if (onlyThePrimaryDeviceMay("change the AEP")) return
+
     AEP_LOCK.withLock {
       Log.i(TAG, "Resetting Account Entropy Pool (AEP)", Throwable())
       store
@@ -183,6 +189,14 @@ class AccountValues internal constructor(store: KeyValueStore, context: Context)
         .putBoolean(KEY_RESTORED_ACCOUNT_ENTROPY_KEY, false)
         .commit()
     }
+  }
+
+  /** A linked device gets the keys of the account from the primary device and never makes or changes them itself. */
+  private fun onlyThePrimaryDeviceMay(what: String): Boolean {
+    if (isLinkedDevice) {
+      Log.w(TAG, "Only the primary device may $what. Skipping.", Throwable())
+    }
+    return isLinkedDevice
   }
 
   @get:JvmName("restoredAccountEntropyPool")
@@ -316,6 +330,8 @@ class AccountValues internal constructor(store: KeyValueStore, context: Context)
 
   /** Set an identity key pair for the PNI identity via change number. */
   fun setPniIdentityKeyAfterChangeNumber(key: IdentityKeyPair) {
+    if (onlyThePrimaryDeviceMay("change the number")) return
+
     synchronized(this) {
       Log.i(TAG, "Setting a new PNI identity key pair.")
 
@@ -355,6 +371,8 @@ class AccountValues internal constructor(store: KeyValueStore, context: Context)
    * Only to be used as part of Quick Restore, DO NOT USE OTHERWISE.
    */
   fun resetAciAndPniIdentityKeysAfterFailedRestore() {
+    if (onlyThePrimaryDeviceMay("reset the identity keys")) return
+
     synchronized(this) {
       Log.i(TAG, "Resetting ACI and PNI identity keys after failed quick registration and restore")
 
@@ -545,10 +563,12 @@ class AccountValues internal constructor(store: KeyValueStore, context: Context)
   private fun clearLocalCredentials() {
     putString(KEY_SERVICE_PASSWORD, Util.getSecret(18))
 
-    val newProfileKey = ProfileKeyUtil.createNew()
-    val self = Recipient.self()
+    if (isPrimaryDevice) {
+      val newProfileKey = ProfileKeyUtil.createNew()
+      val self = Recipient.self()
 
-    SignalDatabase.recipients.setProfileKey(self.id, newProfileKey)
+      SignalDatabase.recipients.setProfileKey(self.id, newProfileKey)
+    }
     AppDependencies.groupsV2Authorization.clear()
   }
 

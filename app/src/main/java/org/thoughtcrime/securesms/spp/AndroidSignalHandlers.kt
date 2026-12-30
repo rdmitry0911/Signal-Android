@@ -1476,6 +1476,13 @@ class AndroidSignalHandlers internal constructor(
       return registerAccountJson.encodeToJsonElement(SppRegisterAccountResult.serializer(), validationFailure)
     }
 
+    if (org.thoughtcrime.securesms.BuildConfig.LINKED_DEVICE_ONLY) {
+      return registerAccountJson.encodeToJsonElement(
+        SppRegisterAccountResult.serializer(),
+        buildBlockedRegisterAccountResult(request, "linked_device_only")
+      )
+    }
+
     if (
       request.server.kind == SppRegistrationServerKind.OFFICIAL_SIGNAL_SERVICE &&
       request.authorization.mode == SppRegistrationAuthorizationMode.NONE

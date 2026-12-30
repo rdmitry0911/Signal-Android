@@ -10,6 +10,7 @@ import com.google.firebase.FirebaseApp;
 import com.google.firebase.messaging.FirebaseMessaging;
 
 import org.signal.core.util.logging.Log;
+import org.thoughtcrime.securesms.BuildConfig;
 
 import java.util.Optional;
 import java.util.concurrent.ExecutionException;
@@ -23,6 +24,10 @@ public final class FcmUtil {
    */
   @WorkerThread
   public static Optional<String> getToken(Context context) {
+    if (!BuildConfig.PUSH_ENABLED) {
+      return Optional.empty();
+    }
+
     String token = null;
 
     // Must be called manually if running outside of main process

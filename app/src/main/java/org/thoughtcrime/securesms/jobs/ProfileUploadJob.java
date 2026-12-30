@@ -42,13 +42,8 @@ public final class ProfileUploadJob extends BaseJob {
       return;
     }
 
-    if (SignalStore.account().isLinkedDevice() && !SignalStore.registration().hasDownloadedProfile()) {
-      Log.w(TAG, "Attempting to upload profile before downloading, forcing download first");
-      AppDependencies.getJobManager()
-                     .startChain(new RefreshOwnProfileJob())
-                     .then(new ProfileUploadJob())
-                     .enqueue();
-
+    if (SignalStore.account().isLinkedDevice()) {
+      Log.i(TAG, "Only the primary device uploads the whole profile. Skipping.");
       return;
     }
 

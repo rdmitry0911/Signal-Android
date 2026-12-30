@@ -20,7 +20,9 @@ import org.signal.libsignal.sgxsession.SgxCommunicationFailureException
 import org.signal.libsignal.svr.DataMissingException
 import org.signal.libsignal.svr.InvalidSvrBDataException
 import org.signal.libsignal.svr.RestoreFailedException
+import org.whispersystems.signalservice.api.LinkedDeviceRequests
 import org.whispersystems.signalservice.api.NetworkResult
+import org.whispersystems.signalservice.api.push.exceptions.NonSuccessfulResponseCodeException
 import org.whispersystems.signalservice.internal.push.AuthCredentials
 import java.io.IOException
 import java.util.concurrent.ExecutionException
@@ -53,6 +55,8 @@ class SvrBApi(private val network: Network) {
    * in the success case via the sealed result class.
    */
   fun store(auth: AuthCredentials, backupKey: MessageBackupKey, previousSecretData: ByteArray): StoreResult {
+    if (LinkedDeviceRequests.refusesSecureValueRecovery()) return StoreResult.SvrError(NonSuccessfulResponseCodeException(LinkedDeviceRequests.REFUSED))
+
     return try {
       val result = network
         .svrB(auth.username(), auth.password())
@@ -85,6 +89,8 @@ class SvrBApi(private val network: Network) {
    * in the success case via the sealed result class.
    */
   fun restore(auth: AuthCredentials, backupKey: MessageBackupKey, forwardSecrecyMetadata: ByteArray): RestoreResult {
+    if (LinkedDeviceRequests.refusesSecureValueRecovery()) return RestoreResult.SvrError(NonSuccessfulResponseCodeException(LinkedDeviceRequests.REFUSED))
+
     return try {
       val result = network
         .svrB(auth.username(), auth.password())

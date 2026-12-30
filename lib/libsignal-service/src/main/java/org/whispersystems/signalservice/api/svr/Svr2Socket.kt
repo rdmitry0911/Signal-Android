@@ -11,6 +11,7 @@ import org.signal.libsignal.attest.AttestationDataException
 import org.signal.libsignal.protocol.logging.Log
 import org.signal.libsignal.sgxsession.SgxCommunicationFailureException
 import org.signal.libsignal.svr2.Svr2Client
+import org.whispersystems.signalservice.api.LinkedDeviceRequests
 import org.whispersystems.signalservice.api.buildOkHttpClient
 import org.whispersystems.signalservice.api.chooseUrl
 import org.whispersystems.signalservice.api.push.exceptions.NonSuccessfulResponseCodeException
@@ -33,10 +34,12 @@ internal class Svr2Socket(
   private val mrEnclave: String
 ) {
   private val svr2Url: SignalSvr2Url = configuration.signalSvr2Urls.chooseUrl()
-  private val okhttp: OkHttpClient = svr2Url.buildOkHttpClient(configuration)
+  private val okhttp: OkHttpClient by lazy { svr2Url.buildOkHttpClient(configuration) }
 
   @Throws(IOException::class)
   fun makeRequest(authorization: AuthCredentials, clientRequest: Svr2Request): Svr2Response {
+    if (LinkedDeviceRequests.refusesSecureValueRecovery()) throw NonSuccessfulResponseCodeException(LinkedDeviceRequests.REFUSED)
+
     val openRequest: Request.Builder = Request.Builder()
       .url("${svr2Url.url}/v1/$mrEnclave")
       .addHeader("Authorization", authorization.asBasic())

@@ -128,6 +128,12 @@ object UsernameRepository {
   @WorkerThread
   @JvmStatic
   fun reclaimUsernameIfNecessary(): UsernameReclaimResult {
+    if (SignalStore.account.isLinkedDevice) {
+      Log.i(TAG, "[reclaimUsernameIfNecessary] Only the primary device reclaims the username. Skipping.")
+      SignalStore.misc.needsUsernameRestore = false
+      return UsernameReclaimResult.SUCCESS
+    }
+
     if (!SignalStore.misc.needsUsernameRestore) {
       Log.d(TAG, "[reclaimUsernameIfNecessary] No need to restore username. Skipping.")
       return UsernameReclaimResult.SUCCESS
@@ -178,6 +184,11 @@ object UsernameRepository {
    * Creates or rotates the username link for the local user.
    */
   fun createOrResetUsernameLink(): Single<UsernameLinkResetResult> {
+    if (SignalStore.account.isLinkedDevice) {
+      Log.w(TAG, "[createOrResetUsernameLink] Only the primary device may change the link.")
+      return Single.just(UsernameLinkResetResult.UnexpectedError)
+    }
+
     if (!NetworkUtil.isConnected(AppDependencies.application)) {
       Log.w(TAG, "[createOrResetUsernameLink] No network! Not making any changes.")
       return Single.just(UsernameLinkResetResult.NetworkUnavailable)

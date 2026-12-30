@@ -167,7 +167,7 @@ object AccountDataArchiveProcessor {
     SignalDatabase.recipients.restoreSelfFromBackup(accountData, selfId)
 
     SignalStore.account.setRegistered(true)
-    if (accountData.svrPin.isNotBlank()) {
+    if (accountData.svrPin.isNotBlank() && SignalStore.account.isPrimaryDevice) {
       SignalStore.svr.setPin(accountData.svrPin)
     }
 

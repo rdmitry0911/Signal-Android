@@ -248,7 +248,8 @@ class StorageSyncJob private constructor(parameters: Parameters, private var loc
   @Throws(IOException::class, RetryLaterException::class, InvalidKeyException::class)
   private fun performSync(storageServiceKey: StorageKey): Boolean {
     val stopwatch = Stopwatch("StorageSync")
-    val db = SignalDatabase.rawDatabase
+    // Not the raw database: what waits for the end of the transaction, such as refreshing the recipients in memory, would never run.
+    val db = SignalDatabase.writableDatabase
     val repository = StorageServiceRepository(SignalNetwork.storageService)
 
     val localManifest = SignalStore.storageService.manifest
@@ -358,6 +359,13 @@ class StorageSyncJob private constructor(parameters: Parameters, private var loc
     }
 
     Log.i(TAG, "We are up-to-date with the remote storage state.")
+
+    if (SignalStore.account.isLinkedDevice) {
+      Log.i(TAG, "Linked device. Only the primary device writes.")
+      SignalStore.svr.masterKeyForInitialDataRestore = null // as after a write: the primary may change its key later
+      stopwatch.stop(TAG)
+      return false
+    }
 
     if (remoteManifest.recordIkm == null) {
       Log.w(TAG, "The SSRE2 capability is supported, but no recordIkm is set! Force pushing.")

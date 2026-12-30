@@ -243,6 +243,7 @@ object BackupRepository {
    * Saves the AEP to the local storage and kicks off a backup upload.
    */
   suspend fun commitAEPKeyRotation(stagedKeyRotations: StagedBackupKeyRotations) {
+    check(SignalStore.account.isPrimaryDevice) { "Only the primary device may change the backup keys" }
     haltAllJobs()
     resetInitializedStateAndAuthCredentials()
     SignalStore.account.rotateAccountEntropyPool(stagedKeyRotations.aep)
@@ -1319,7 +1320,9 @@ object BackupRepository {
       }
 
       val mediaRootBackupKey = MediaRootBackupKey(header.mediaRootBackupKey.toByteArray())
-      SignalStore.backup.mediaRootBackupKey = mediaRootBackupKey
+      if (SignalStore.account.isPrimaryDevice) {
+        SignalStore.backup.mediaRootBackupKey = mediaRootBackupKey
+      }
 
       // Add back self after clearing data
       val selfId: RecipientId = SignalDatabase.recipients.getAndPossiblyMerge(selfData.aci, selfData.pni, selfData.e164, pniVerified = true, changeSelf = true)

@@ -117,6 +117,7 @@ import org.thoughtcrime.securesms.util.TextSecurePreferences;
 import org.signal.core.util.Util;
 import org.thoughtcrime.securesms.util.VersionTracker;
 import org.thoughtcrime.securesms.util.dynamiclanguage.DynamicLanguageContextWrapper;
+import org.whispersystems.signalservice.api.LinkedDeviceRequests;
 import org.whispersystems.signalservice.api.websocket.SignalWebSocket;
 
 import java.io.InterruptedIOException;
@@ -210,6 +211,7 @@ public class ApplicationContext extends Application implements AppForegroundObse
                 Logger.setTarget(SqlCipherLogTarget.INSTANCE);
               })
               .addBlocking("signal-store", () -> SignalStore.init(this))
+              .addBlocking("linked-device-requests", () -> LinkedDeviceRequests.setApplies(() -> BuildConfig.LINKED_DEVICE_ONLY || SignalStore.account().isLinkedDevice()))
               .addBlocking("logging", () -> {
                 initializeLogging();
                 Log.i(TAG, "onCreate()");

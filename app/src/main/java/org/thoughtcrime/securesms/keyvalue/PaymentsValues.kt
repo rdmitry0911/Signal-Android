@@ -112,7 +112,7 @@ class PaymentsValues internal constructor(store: KeyValueStore) : SignalStoreVal
    */
   val paymentsAvailability: PaymentsAvailability
     get() {
-      if (!SignalStore.account.isRegistered) {
+      if (!SignalStore.account.isRegistered || SignalStore.account.isLinkedDevice) {
         return PaymentsAvailability.NOT_IN_REGION
       }
       return if (RemoteConfig.payments) {
@@ -139,6 +139,10 @@ class PaymentsValues internal constructor(store: KeyValueStore) : SignalStoreVal
   @WorkerThread
   fun setMobileCoinPaymentsEnabled(isMobileCoinPaymentsEnabled: Boolean) {
     if (mobileCoinPaymentsEnabled() == isMobileCoinPaymentsEnabled) {
+      return
+    }
+    if (SignalStore.account.isLinkedDevice) {
+      Log.w(TAG, "Only the primary device may switch payments on or off. Skipping.")
       return
     }
     if (isMobileCoinPaymentsEnabled) {
@@ -325,6 +329,11 @@ class PaymentsValues internal constructor(store: KeyValueStore) : SignalStoreVal
 
   @WorkerThread
   fun restoreWallet(mnemonic: String): WalletRestoreResult {
+    if (SignalStore.account.isLinkedDevice) {
+      Log.w(TAG, "Only the primary device may change the wallet. Skipping.")
+      return WalletRestoreResult.MNEMONIC_ERROR
+    }
+
     val entropyFromMnemonic: ByteArray = try {
       Mnemonics.bip39EntropyFromMnemonic(mnemonic)
     } catch (e: BadMnemonicException) {

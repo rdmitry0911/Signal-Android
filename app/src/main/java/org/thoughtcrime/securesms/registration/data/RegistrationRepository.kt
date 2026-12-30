@@ -31,6 +31,7 @@ import org.signal.libsignal.protocol.IdentityKeyPair
 import org.signal.libsignal.protocol.util.KeyHelper
 import org.signal.libsignal.zkgroup.profiles.ProfileKey
 import org.thoughtcrime.securesms.AppCapabilities
+import org.thoughtcrime.securesms.BuildConfig
 import org.thoughtcrime.securesms.crypto.PreKeyUtil
 import org.thoughtcrime.securesms.crypto.ProfileKeyUtil
 import org.thoughtcrime.securesms.crypto.SenderKeyUtil
@@ -424,6 +425,10 @@ object RegistrationRepository {
    */
   suspend fun registerAccount(context: Context, sessionId: String?, registrationData: RegistrationData, pin: String? = null, masterKeyProducer: MasterKeyProducer? = null): RegisterAccountResult = withContext(Dispatchers.IO) {
     Log.v(TAG, "registerAccount()")
+    if (BuildConfig.LINKED_DEVICE_ONLY) {
+      return@withContext RegisterAccountResult.UnknownError(IllegalStateException("This build can only be a linked device."))
+    }
+
     val api: RegistrationApi = AccountManagerFactory.getInstance().createUnauthenticated(context, registrationData.e164, SignalServiceAddress.DEFAULT_DEVICE_ID, registrationData.password).registrationApi
 
     val universalUnidentifiedAccess: Boolean = TextSecurePreferences.isUniversalUnidentifiedAccess(context)

@@ -2,6 +2,7 @@ package org.whispersystems.signalservice.internal.websocket;
 
 
 
+import org.whispersystems.signalservice.api.LinkedDeviceRequests;
 import org.whispersystems.signalservice.api.util.Preconditions;
 
 import java.util.HashMap;
@@ -24,6 +25,11 @@ public class WebsocketResponse {
     this.body         = body;
     this.headers      = headerMap;
     this.unidentified = unidentified;
+  }
+
+  /** For a request that {@link LinkedDeviceRequests} did not let out. */
+  public static WebsocketResponse refused() {
+    return new WebsocketResponse(LinkedDeviceRequests.REFUSED, "", new HashMap<>(), false);
   }
 
   public int getStatus() {

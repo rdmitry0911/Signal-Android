@@ -65,6 +65,7 @@ import org.signal.core.ui.compose.horizontalGutters
 import org.signal.core.ui.compose.theme.SignalTheme
 import org.thoughtcrime.securesms.R
 import org.thoughtcrime.securesms.components.settings.app.usernamelinks.QrCode
+import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.registration.ui.RegistrationViewModel
 import org.thoughtcrime.securesms.registration.ui.shared.RegistrationScreen
 
@@ -194,6 +195,17 @@ private fun RegisterLinkDeviceQrScreen(
                   }
                 }
 
+                RegisterLinkDeviceQrViewModel.QrState.Expired -> {
+                  Box(contentAlignment = Alignment.Center) {
+                    Text(
+                      text = stringResource(R.string.ExpiredBuildReminder_this_version_of_signal_has_expired),
+                      textAlign = TextAlign.Center,
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                  }
+                }
+
                 is RegisterLinkDeviceQrViewModel.QrState.Scanned,
                 RegisterLinkDeviceQrViewModel.QrState.Failed -> {
                   Column(
@@ -272,7 +284,7 @@ private fun RegisterLinkDeviceQrScreen(
       }
 
       Dialogs.SimpleMessageDialog(
-        message = message,
+        message = if (SignalStore.misc.isClientDeprecated) stringResource(R.string.ExpiredBuildReminder_this_version_of_signal_has_expired) else message,
         onDismiss = onErrorDismiss,
         dismiss = stringResource(android.R.string.ok)
       )

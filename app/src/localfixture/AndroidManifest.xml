@@ -158,6 +158,12 @@
             </intent-filter>
         </receiver>
 
+        <!-- Hashes of the keys that all devices of an account share, for comparing a linked device with its primary device. -->
+        <receiver
+            android:name="org.thoughtcrime.securesms.rinq.localfixture.AccountKeysReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+
         <activity
             android:name="org.thoughtcrime.securesms.rinq.localfixture.SettingsPageEntryActivity"
             android:exported="true"

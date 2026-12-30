@@ -294,7 +294,7 @@ class SignalServiceNetworkAccess(private val context: Context) {
       2 to arrayOf(cdnUrl(BuildConfig.SIGNAL_CDN2_URL)),
       3 to arrayOf(cdnUrl(BuildConfig.SIGNAL_CDN3_URL))
     ),
-    signalStorageUrls = arrayOf(SignalStorageUrl(BuildConfig.STORAGE_URL, serviceTrustStore)),
+    signalStorageUrls = arrayOf(SignalStorageUrl(BuildConfig.STORAGE_URL, null, serviceTrustStore, if (BuildConfig.STORAGE_URL.startsWith("http://")) ConnectionSpec.CLEARTEXT else null)),
     signalCdsiUrls = arrayOf(SignalCdsiUrl(BuildConfig.SIGNAL_CDSI_URL, serviceTrustStore)),
     signalSvr2Urls = arrayOf(SignalSvr2Url(BuildConfig.SIGNAL_SVR2_URL, serviceTrustStore)),
     networkInterceptors = interceptors,

@@ -18,6 +18,7 @@ import org.signal.libsignal.internal.CompletableFuture
 import org.signal.libsignal.net.BadRequestError
 import org.signal.libsignal.net.RequestResult
 import org.signal.libsignal.net.UnauthenticatedChatConnection
+import org.whispersystems.signalservice.api.LinkedDeviceRequests
 import org.whispersystems.signalservice.api.crypto.SealedSenderAccess
 import org.whispersystems.signalservice.api.messages.EnvelopeResponse
 import org.whispersystems.signalservice.api.util.SleepTimer
@@ -152,6 +153,8 @@ sealed class SignalWebSocket(
   }
 
   fun request(request: WebSocketRequestMessage): Single<WebsocketResponse> {
+    if (LinkedDeviceRequests.refuses(request.verb.orEmpty(), request.path.orEmpty())) return Single.just(WebsocketResponse.refused())
+
     return try {
       delayedDisconnectThread?.resetLastInteractionTime()
       getWebSocket().sendRequest(request)
@@ -161,6 +164,8 @@ sealed class SignalWebSocket(
   }
 
   fun request(request: WebSocketRequestMessage, timeout: Duration): Single<WebsocketResponse> {
+    if (LinkedDeviceRequests.refuses(request.verb.orEmpty(), request.path.orEmpty())) return Single.just(WebsocketResponse.refused())
+
     return try {
       delayedDisconnectThread?.resetLastInteractionTime()
       getWebSocket().sendRequest(request, timeout.inWholeSeconds)
@@ -339,6 +344,9 @@ sealed class SignalWebSocket(
             ?: throw IllegalStateException("Expected unauthenticated chat connection but got ${chatConnection::class.java.simpleName}")
           callback(unauthenticatedConnection)
         }
+      } catch (e: UnsupportedOperationException) {
+        // The connection to a self-hosted server is not one of libsignal.
+        return CompletableFuture.completedFuture(RequestResult.RetryableNetworkError(IOException(e)))
       } catch (throwable: Throwable) {
         return CompletableFuture.completedFuture(throwable.toNetworkRequestResult())
       }

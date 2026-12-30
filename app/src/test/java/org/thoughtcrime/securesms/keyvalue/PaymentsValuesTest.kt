@@ -36,6 +36,7 @@ class PaymentsValuesTest {
     every { SignalStore.payments } returns paymentValues
 
     every { SignalStore.account.isRegistered } returns true
+    every { SignalStore.account.isLinkedDevice } returns false
   }
 
   @After
@@ -46,6 +47,17 @@ class PaymentsValuesTest {
   @Test
   fun `when unregistered, expect NOT_IN_REGION`() {
     every { SignalStore.account.isRegistered } returns false
+
+    assertEquals(PaymentsAvailability.NOT_IN_REGION, SignalStore.payments.paymentsAvailability)
+  }
+
+  @Test
+  fun `on a linked device, expect NOT_IN_REGION`() {
+    every { SignalStore.account.isLinkedDevice } returns true
+    every { SignalStore.account.e164 } returns "+15551234567"
+    every { paymentValues.mobileCoinPaymentsEnabled() } returns true
+    every { RemoteConfig.payments } returns true
+    every { RemoteConfig.paymentsCountryBlocklist } returns ""
 
     assertEquals(PaymentsAvailability.NOT_IN_REGION, SignalStore.payments.paymentsAvailability)
   }

@@ -14,6 +14,7 @@ import assertk.assertions.isFalse
 import assertk.assertions.isNotNull
 import assertk.assertions.isTrue
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
@@ -28,6 +29,7 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
 import okio.ByteString.Companion.encodeUtf8
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -36,6 +38,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.signal.core.models.ServiceId
 import org.signal.spp.protocol.SignalMethods
+import org.thoughtcrime.securesms.BuildConfig
 import org.thoughtcrime.securesms.database.model.databaseprotos.RestoreDecisionState
 import org.thoughtcrime.securesms.keyvalue.intendToRestore
 import org.thoughtcrime.securesms.profiles.ProfileName
@@ -94,6 +97,26 @@ class AndroidSignalHandlersBatchTest {
 
   private fun call(method: String, params: JsonObject? = null): JsonObject = runBlocking {
     handlers.handle(method, params).jsonObject
+  }
+
+  @Test
+  fun `a build that can only be linked does not register a number for a plugin`() {
+    assumeTrue(BuildConfig.LINKED_DEVICE_ONLY)
+    val asked = java.util.concurrent.atomic.AtomicInteger()
+    java.net.ServerSocket(0).use { server ->
+      kotlin.concurrent.thread(isDaemon = true) { runCatching { while (true) server.accept().use { asked.incrementAndGet() } } }
+      val result = call(
+        SignalMethods.REGISTER_ACCOUNT,
+        Json.parseToJsonElement(
+          """
+          {"identity": {"kind": "domain_name", "value": "example.org"}, "clientRuntimeId": "test", "authorization": {"mode": "none"},
+           "server": {"kind": "local_signal_server", "baseUrl": "http://127.0.0.1:${server.localPort}", "trustRoot": {"mode": "local_fixture_dev"}}}
+          """
+        ).jsonObject
+      )
+      assertThat(result["failureReason"]?.jsonPrimitive?.content).isEqualTo("linked_device_only")
+    }
+    assertThat(asked.get()).isEqualTo(0)
   }
 
   @Test

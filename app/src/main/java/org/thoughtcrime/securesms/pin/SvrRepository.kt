@@ -240,6 +240,11 @@ object SvrRepository {
   @WorkerThread
   @JvmStatic
   fun setPin(userPin: String, keyboardType: PinKeyboardType): BackupResponse {
+    if (SignalStore.account.isLinkedDevice) {
+      Log.w(TAG, "[setPin] Only the primary device may set the PIN.", true)
+      return BackupResponse.ApplicationError(IllegalStateException("linked device"))
+    }
+
     return operationLock.withLock {
       val masterKey: MasterKey = SignalStore.svr.masterKey
 
@@ -367,6 +372,11 @@ object SvrRepository {
   @JvmStatic
   @WorkerThread
   fun optOutOfPin(rotateAep: Boolean) {
+    if (SignalStore.account.isLinkedDevice) {
+      Log.w(TAG, "[optOutOfPin] Only the primary device may disable the PIN.", true)
+      return
+    }
+
     operationLock.withLock {
       SignalStore.svr.optOut()
 

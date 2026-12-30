@@ -300,6 +300,12 @@ public final class ProfileUtil {
    */
   public static void uploadProfile(@NonNull Context context) throws IOException {
     Log.d(TAG, "uploadProfile()");
+    if (SignalStore.account().isLinkedDevice()) {
+      // The local copy may be incomplete: a photo that is not downloaded yet would be removed from the account.
+      Log.i(TAG, "Only the primary device uploads the whole profile. Skipping.");
+      return;
+    }
+
     try (StreamDetails avatar = AvatarHelper.getSelfProfileAvatarStream(context)) {
       uploadProfileWithAvatar(avatar);
     }

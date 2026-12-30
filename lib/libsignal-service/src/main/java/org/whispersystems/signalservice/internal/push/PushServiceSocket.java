@@ -23,6 +23,7 @@ import org.signal.storageservice.storage.protos.groups.ExternalGroupCredential;
 import org.signal.storageservice.storage.protos.groups.GroupJoinInfo;
 import org.signal.storageservice.storage.protos.groups.GroupResponse;
 import org.signal.storageservice.storage.protos.groups.Member;
+import org.whispersystems.signalservice.api.LinkedDeviceRequests;
 import org.whispersystems.signalservice.api.NetworkResult;
 import org.whispersystems.signalservice.api.account.AccountAttributes;
 import org.whispersystems.signalservice.api.account.PreKeyCollection;
@@ -1333,6 +1334,10 @@ public class PushServiceSocket {
                                       boolean doNotAddAuthenticationOrUnidentifiedAccessKey)
       throws NonSuccessfulResponseCodeException, PushNetworkException, MalformedResponseException
   {
+    if (LinkedDeviceRequests.refuses(method, urlFragment)) {
+      throw new NonSuccessfulResponseCodeException(LinkedDeviceRequests.REFUSED);
+    }
+
     Response response = null;
     try {
       response = getServiceConnection(urlFragment, method, body, headers, sealedSenderAccess, doNotAddAuthenticationOrUnidentifiedAccessKey);
@@ -1509,6 +1514,10 @@ public class PushServiceSocket {
   private Response makeStorageRequest(String authorization, String path, String method, RequestBody body, Map<String, String> headers, ResponseCodeHandler responseCodeHandler)
       throws PushNetworkException, NonSuccessfulResponseCodeException
   {
+    if (LinkedDeviceRequests.refuses(method, path)) {
+      throw new NonSuccessfulResponseCodeException(LinkedDeviceRequests.REFUSED);
+    }
+
     ConnectionHolder connectionHolder = getRandom(storageClients, random);
     OkHttpClient     okHttpClient     = connectionHolder.getClient()
                                                         .newBuilder()

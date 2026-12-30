@@ -283,6 +283,10 @@ android {
     // True only for flavors that talk to a self-hosted Signal-Server. libsignal-net has its endpoints
     // compiled in, so these builds use the OkHttp chat socket and must never reach Signal's servers.
     buildConfigField("boolean", "SELF_HOSTED_SERVICE", "false")
+    // True for builds that can only be a linked device. Registering a number would log out the phone that has it.
+    buildConfigField("boolean", "LINKED_DEVICE_ONLY", "false")
+    // False for builds that Google's push service does not know. They keep a connection to the server instead.
+    buildConfigField("boolean", "PUSH_ENABLED", "true")
     buildConfigField("String", "SIGNAL_SFU_URL", "\"https://sfu.voip.signal.org\"")
     buildConfigField("String", "SIGNAL_STAGING_SFU_URL", "\"https://sfu.staging.voip.signal.org\"")
     buildConfigField("String[]", "SIGNAL_SFU_INTERNAL_NAMES", "new String[]{\"Test\", \"Staging\", \"Development\"}")
@@ -494,7 +498,7 @@ android {
     create("rinq") {
       dimension = "distribution"
       applicationIdSuffix = ".rinq"
-      buildConfigField("boolean", "MANAGES_APP_UPDATES", "true")
+      buildConfigField("boolean", "MANAGES_APP_UPDATES", "false")
       buildConfigField("String", "APK_UPDATE_MANIFEST_URL", "null")
       buildConfigField("String", "BUILD_DISTRIBUTION_TYPE", "\"rinq\"")
       buildConfigField("boolean", "LINK_DEVICE_UX_ENABLED", "true")
@@ -574,6 +578,12 @@ android {
       buildConfigField("String", "SIGNAL_SVR2_URL", "\"http://10.0.2.2:8080\"")
       buildConfigField("String", "LOCAL_SIGNAL_SERVER_BASE_URL", "\"http://10.0.2.2:8080\"")
       buildConfigField("boolean", "SELF_HOSTED_SERVICE", "true")
+
+      // -Prinq.linkedDeviceOnly=true: behave like rinqRelease, to test that against the self-hosted server.
+      if (providers.gradleProperty("rinq.linkedDeviceOnly").orNull == "true") {
+        buildConfigField("boolean", "LINKED_DEVICE_ONLY", "true")
+        buildConfigField("boolean", "PUSH_ENABLED", "false")
+      }
 
       // Everything else that would otherwise be inherited from the production defaults.
       buildConfigField("String", "SIGNAL_SFU_URL", "\"http://10.0.2.2:8080\"")
@@ -664,6 +674,9 @@ android {
       // ProductFlavor#signingConfig still applies only to this flavor's
       // variants — other flavors' release variants are unaffected.
       signingConfig = signingConfigs.getByName("release")
+
+      buildConfigField("boolean", "LINKED_DEVICE_ONLY", "true")
+      buildConfigField("boolean", "PUSH_ENABLED", "false")
 
       buildConfigField("String", "BUILD_ENVIRONMENT_TYPE", "\"RinqRelease\"")
       buildConfigField("String", "MOBILE_COIN_ENVIRONMENT", "\"mainnet\"")

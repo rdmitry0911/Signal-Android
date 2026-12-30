@@ -77,6 +77,17 @@ class AccountApi(private val authWebSocket: SignalWebSocket.AuthenticatedWebSock
   }
 
   /**
+   * Set the capabilities of this device only.
+   *
+   * PUT /v1/devices/capabilities
+   * - 204: Success
+   */
+  fun setDeviceCapabilities(capabilities: AccountAttributes.Capabilities): NetworkResult<Unit> {
+    val request = WebSocketRequestMessage.put("/v1/devices/capabilities", capabilities)
+    return NetworkResult.fromWebSocketRequest(authWebSocket, request)
+  }
+
+  /**
    * PUT /v1/accounts/registration_lock
    * - 204: Success
    */

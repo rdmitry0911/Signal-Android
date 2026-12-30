@@ -95,6 +95,17 @@ public class RefreshAttributesJob extends BaseJob {
       return;
     }
 
+    if (SignalStore.account().isLinkedDevice()) {
+      // The attributes belong to the whole account: from here they would remove the registration lock and
+      // change who finds the account by its number. A linked device reports only its own capabilities.
+      AccountAttributes.Capabilities ownCapabilities = AppCapabilities.getCapabilities(SignalStore.svr().hasPin() && !SignalStore.svr().hasOptedOut());
+      Log.i(TAG, "Linked device. Only updating its capabilities: " + ownCapabilities);
+      NetworkResultUtil.toBasicLegacy(SignalNetwork.account().setDeviceCapabilities(ownCapabilities));
+
+      hasRefreshedThisAppCycle = true;
+      return;
+    }
+
     int       registrationId              = SignalStore.account().getRegistrationId();
     boolean   fetchesMessages             = !SignalStore.account().isFcmEnabled() || SignalStore.internal().isWebsocketModeForced();
     byte[]    unidentifiedAccessKey       = UnidentifiedAccess.deriveAccessKeyFrom(ProfileKeyUtil.getSelfProfileKey());

@@ -53,7 +53,11 @@ class WelcomeFragment : LoggingFragment(R.layout.fragment_registration_welcome_v
     binding.welcomeTransferOrRestore.setOnClickListener { onRestoreOrTransferClicked() }
     binding.welcomeTransferOrRestore.visible = !sharedViewModel.isReregister
 
-    if (BuildConfig.LINK_DEVICE_UX_ENABLED) {
+    if (BuildConfig.LINKED_DEVICE_ONLY) {
+      binding.welcomeContinueButton.setText(R.string.LinkDeviceFragment__link_a_new_device)
+      binding.welcomeContinueButton.setOnClickListener { onLinkDeviceClicked() }
+      binding.welcomeTransferOrRestore.visible = false
+    } else if (BuildConfig.LINK_DEVICE_UX_ENABLED) {
       binding.image.setOnLongClickListener {
         MaterialAlertDialogBuilder(requireContext())
           .setMessage("Link device?")

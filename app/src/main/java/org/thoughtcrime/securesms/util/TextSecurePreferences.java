@@ -876,9 +876,12 @@ public class TextSecurePreferences {
   }
 
   private static void clearLocalCredentials(Context context) {
-    ProfileKey newProfileKey = ProfileKeyUtil.createNew();
-    Recipient  self          = Recipient.self();
-    SignalDatabase.recipients().setProfileKey(self.getId(), newProfileKey);
+    // The profile key of a linked device is that of the primary device. If the connection comes back, it is needed again.
+    if (!SignalStore.account().isLinkedDevice()) {
+      ProfileKey newProfileKey = ProfileKeyUtil.createNew();
+      Recipient  self          = Recipient.self();
+      SignalDatabase.recipients().setProfileKey(self.getId(), newProfileKey);
+    }
 
     AppDependencies.getGroupsV2Authorization().clear();
   }
