@@ -1,34 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from the rinq brand kit. Do not edit. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="128dp"
     android:height="128dp"
     android:viewportWidth="296"
     android:viewportHeight="296">
-  <!-- Rinq ring symbol — dark for light backgrounds -->
   <path
-      android:fillColor="#00000000"
-      android:strokeColor="#FF0A192F"
-      android:strokeWidth="14.8"
-      android:strokeLineCap="round"
-      android:pathData="M199.8,118.4 A59.2,59.2 0,1,0 118.4,177.6"/>
-  <path
-      android:fillColor="#00000000"
-      android:strokeColor="#FF0A192F"
-      android:strokeWidth="10.36"
+      android:strokeColor="#0A192F"
+      android:strokeWidth="10.5"
       android:strokeLineCap="round"
       android:strokeLineJoin="round"
-      android:pathData="M118.4,177.6 L143.36,160.32 L126.08,143.04"/>
+      android:pathData="M206.725,150.977A58.8,58.8 0,1 0,110.125 192.977"/>
   <path
-      android:fillColor="#FF0A192F"
-      android:pathData="M199.8,118.4 m-14.8,0 a14.8,14.8 0,1,1 29.6,0 a14.8,14.8 0,1,1 -29.6,0"/>
+      android:strokeColor="#0A192F"
+      android:strokeWidth="7.35"
+      android:strokeLineCap="round"
+      android:strokeLineJoin="round"
+      android:pathData="M110.125,192.977L135.325,176.177L118.525,159.377"/>
   <path
-      android:fillColor="#FFFFFFFF"
-      android:pathData="M199.8,118.4 m-5.92,0 a5.92,5.92 0,1,1 11.84,0 a5.92,5.92 0,1,1 -11.84,0"/>
+      android:fillColor="#0A192F"
+      android:pathData="M196.225,150.977a10.5,10.5 0,1 0,21 0a10.5,10.5 0,1 0,-21 0z"/>
   <path
-      android:fillColor="#FF0A192F"
-      android:alpha="0.5"
-      android:pathData="M154.88,59.2 m-11.84,0 a11.84,11.84 0,1,1 23.68,0 a11.84,11.84 0,1,1 -23.68,0"/>
+      android:fillColor="#F0FDFA"
+      android:pathData="M202.525,150.977a4.2,4.2 0,1 0,8.4 0a4.2,4.2 0,1 0,-8.4 0z"/>
   <path
-      android:fillColor="#FF0A192F"
-      android:alpha="0.35"
-      android:pathData="M103.6,110.48 m-10.36,0 a10.36,10.36 0,1,1 20.72,0 a10.36,10.36 0,1,1 -20.72,0"/>
+      android:fillColor="#0A192F"
+      android:fillAlpha="0.4"
+      android:pathData="M139.525,92.177a8.4,8.4 0,1 0,16.8 0a8.4,8.4 0,1 0,-16.8 0z"/>
+  <path
+      android:fillColor="#0A192F"
+      android:fillAlpha="0.25"
+      android:pathData="M85.975,138.377a7.35,7.35 0,1 0,14.7 0a7.35,7.35 0,1 0,-14.7 0z"/>
 </vector>

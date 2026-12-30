@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from the rinq brand kit. Do not edit. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="128dp"
+    android:height="128dp"
+    android:viewportWidth="128"
+    android:viewportHeight="128">
+  <path
+      android:strokeColor="#64FFDA"
+      android:strokeWidth="9"
+      android:strokeLineCap="round"
+      android:strokeLineJoin="round"
+      android:pathData="M114.335,66.551A50.4,50.4 0,1 0,31.535 102.551"/>
+  <path
+      android:strokeColor="#64FFDA"
+      android:strokeWidth="6.3"
+      android:strokeLineCap="round"
+      android:strokeLineJoin="round"
+      android:pathData="M31.535,102.551L53.135,88.151L38.735,73.751"/>
+  <path
+      android:fillColor="#64FFDA"
+      android:pathData="M105.335,66.551a9,9 0,1 0,18 0a9,9 0,1 0,-18 0z"/>
+  <path
+      android:fillColor="#0A192F"
+      android:pathData="M110.735,66.551a3.6,3.6 0,1 0,7.2 0a3.6,3.6 0,1 0,-7.2 0z"/>
+  <path
+      android:fillColor="#64FFDA"
+      android:fillAlpha="0.5"
+      android:pathData="M56.735,16.151a7.2,7.2 0,1 0,14.4 0a7.2,7.2 0,1 0,-14.4 0z"/>
+  <path
+      android:fillColor="#64FFDA"
+      android:fillAlpha="0.35"
+      android:pathData="M10.835,55.751a6.3,6.3 0,1 0,12.6 0a6.3,6.3 0,1 0,-12.6 0z"/>
+</vector>

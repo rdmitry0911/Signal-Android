@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from the rinq brand kit. Do not edit. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="64dp"
+    android:height="64dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+  <path
+      android:fillColor="#64FFDA"
+      android:pathData="M0,32a32,32 0,1 0,64 0a32,32 0,1 0,-64 0z"/>
+  <path
+      android:strokeColor="#0A192F"
+      android:strokeWidth="3.2"
+      android:strokeLineCap="round"
+      android:strokeLineJoin="round"
+      android:pathData="M49.897,32.907A17.92,17.92 0,1 0,20.457 45.707"/>
+  <path
+      android:strokeColor="#0A192F"
+      android:strokeWidth="2.24"
+      android:strokeLineCap="round"
+      android:strokeLineJoin="round"
+      android:pathData="M20.457,45.707L28.137,40.587L23.017,35.467"/>
+  <path
+      android:fillColor="#0A192F"
+      android:pathData="M46.697,32.907a3.2,3.2 0,1 0,6.4 0a3.2,3.2 0,1 0,-6.4 0z"/>
+  <path
+      android:fillColor="#64FFDA"
+      android:pathData="M48.617,32.907a1.28,1.28 0,1 0,2.56 0a1.28,1.28 0,1 0,-2.56 0z"/>
+  <path
+      android:fillColor="#0A192F"
+      android:fillAlpha="0.5"
+      android:pathData="M29.417,14.987a2.56,2.56 0,1 0,5.12 0a2.56,2.56 0,1 0,-5.12 0z"/>
+  <path
+      android:fillColor="#0A192F"
+      android:fillAlpha="0.35"
+      android:pathData="M13.097,29.067a2.24,2.24 0,1 0,4.48 0a2.24,2.24 0,1 0,-4.48 0z"/>
+</vector>

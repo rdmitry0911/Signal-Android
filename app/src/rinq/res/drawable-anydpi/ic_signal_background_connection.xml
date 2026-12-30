@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from the rinq brand kit. Do not edit. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+  <path
+      android:strokeColor="#FFFFFF"
+      android:strokeWidth="1.675"
+      android:strokeLineCap="round"
+      android:strokeLineJoin="round"
+      android:pathData="M20.468,11.575A9.38,9.38 0,1 0,5.058 18.275"/>
+  <path
+      android:strokeColor="#FFFFFF"
+      android:strokeWidth="1.173"
+      android:strokeLineCap="round"
+      android:strokeLineJoin="round"
+      android:pathData="M5.058,18.275L9.078,15.595L6.398,12.915"/>
+  <path
+      android:fillColor="#FFFFFF"
+      android:pathData="M18.793,11.575a1.675,1.675 0,1 0,3.35 0a1.675,1.675 0,1 0,-3.35 0z"/>
+  <path
+      android:fillColor="#FFFFFF"
+      android:fillAlpha="0.5"
+      android:pathData="M9.748,2.195a1.34,1.34 0,1 0,2.68 0a1.34,1.34 0,1 0,-2.68 0z"/>
+  <path
+      android:fillColor="#FFFFFF"
+      android:fillAlpha="0.35"
+      android:pathData="M1.205,9.565a1.173,1.173 0,1 0,2.345 0a1.173,1.173 0,1 0,-2.345 0z"/>
+  <path
+      android:strokeColor="#FFFFFF"
+      android:strokeWidth="1.508"
+      android:strokeLineCap="round"
+      android:strokeLineJoin="round"
+      android:pathData="M15.443,22.965L15.443,15.595"/>
+  <path
+      android:strokeColor="#FFFFFF"
+      android:strokeWidth="1.508"
+      android:strokeLineCap="round"
+      android:strokeLineJoin="round"
+      android:pathData="M13.433,17.605L15.443,15.595L17.453,17.605"/>
+  <path
+      android:strokeColor="#FFFFFF"
+      android:strokeWidth="1.508"
+      android:strokeLineCap="round"
+      android:strokeLineJoin="round"
+      android:pathData="M20.468,15.595L20.468,22.965"/>
+  <path
+      android:strokeColor="#FFFFFF"
+      android:strokeWidth="1.508"
+      android:strokeLineCap="round"
+      android:strokeLineJoin="round"
+      android:pathData="M18.458,20.955L20.468,22.965L22.478,20.955"/>
+</vector>
