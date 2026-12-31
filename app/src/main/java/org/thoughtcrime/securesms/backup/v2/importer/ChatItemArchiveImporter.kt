@@ -19,6 +19,7 @@ import org.signal.core.util.orNull
 import org.signal.core.util.requireLong
 import org.signal.core.util.toInt
 import org.signal.core.util.update
+import org.thoughtcrime.securesms.attachments.ArchivedAttachment
 import org.thoughtcrime.securesms.attachments.Attachment
 import org.thoughtcrime.securesms.attachments.PointerAttachment
 import org.thoughtcrime.securesms.attachments.TombstoneAttachment
@@ -462,7 +463,7 @@ class ChatItemArchiveImporter(
       if (longTextAttachment != null) {
         followUps += { messageRowId ->
           val ids = SignalDatabase.attachments.insertAttachmentsForMessage(messageRowId, listOf(longTextAttachment), emptyList())
-          ids.values.firstOrNull()?.let { attachmentId ->
+          ids.values.firstOrNull()?.takeUnless { longTextAttachment.isInLocalBackup() }?.let { attachmentId ->
             SignalDatabase.attachments.setTransferState(messageRowId, attachmentId, AttachmentTable.TRANSFER_PROGRESS_DONE)
           }
         }
@@ -499,7 +500,7 @@ class ChatItemArchiveImporter(
             emptyMap()
           }
 
-          if (longTextAttachment != null) {
+          if (longTextAttachment != null && !longTextAttachment.isInLocalBackup()) {
             attachmentMap[longTextAttachment]?.let { attachmentId ->
               SignalDatabase.attachments.setTransferState(messageRowId, attachmentId, AttachmentTable.TRANSFER_PROGRESS_DONE)
             }
@@ -573,6 +574,9 @@ class ChatItemArchiveImporter(
 
     return MessageInsert(contentValues, followUp)
   }
+
+  /** The file still has to be restored from the backup, so the attachment is not done yet. */
+  private fun Attachment.isInLocalBackup(): Boolean = (this as? ArchivedAttachment)?.localBackupKey != null
 
   /**
    * Text that we import from the [StandardMessage.text] field may be too long to put in a database column, needing to instead be broken into a separate

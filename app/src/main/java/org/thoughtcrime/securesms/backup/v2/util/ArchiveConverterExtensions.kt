@@ -182,7 +182,8 @@ fun DatabaseAttachment.toLocatorInfo(backupMode: BackupMode): FilePointer.Locato
     AttachmentType.INVALID -> Unit
   }
 
-  if (backupMode.isLocalBackup && this.dataHash != null && this.metadata?.localBackupKey != null && attachmentType != AttachmentType.TRANSIT) {
+  // Only a file that is here can be in the backup.
+  if (backupMode.isLocalBackup && this.hasData && this.dataHash != null && this.metadata?.localBackupKey != null && attachmentType != AttachmentType.TRANSIT) {
     if (locatorBuilder.plaintextHash == null) {
       locatorBuilder.plaintextHash = Base64.decode(this.dataHash).toByteString()
     }
