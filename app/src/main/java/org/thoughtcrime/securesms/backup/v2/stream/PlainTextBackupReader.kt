@@ -67,7 +67,7 @@ class PlainTextBackupReader(val dataStream: InputStream, val length: Long) : Bac
       val length = inputStream.readVarInt32().also { if (it < 0) return null }
       val frameBytes: ByteArray = inputStream.readNBytesOrThrow(length)
 
-      return Frame.ADAPTER.decode(frameBytes)
+      return FrameDecoder.decode(frameBytes)
     } catch (e: EOFException) {
       return null
     }

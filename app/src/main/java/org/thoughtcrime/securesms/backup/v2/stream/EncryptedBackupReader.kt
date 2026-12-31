@@ -205,7 +205,7 @@ class EncryptedBackupReader private constructor(
       val length = stream.readVarInt32().also { if (it < 0) return null }
       val frameBytes: ByteArray = stream.readNBytesOrThrow(length)
 
-      return Frame.ADAPTER.decode(frameBytes)
+      return FrameDecoder.decode(frameBytes)
     } catch (e: EOFException) {
       return null
     }
