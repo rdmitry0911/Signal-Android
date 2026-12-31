@@ -90,8 +90,9 @@ sealed class UiComponent {
   @Serializable @SerialName("spacer")
   data class Spacer(val size: Int? = null) : UiComponent()
 
+  /** A dot with a label, or a bar if [progress] is set, in percent. The label says all that the bar shows. */
   @Serializable @SerialName("indicator")
-  data class Indicator(val color: String, val label: String? = null) : UiComponent()
+  data class Indicator(val color: String, val label: String? = null, val progress: Int? = null) : UiComponent()
 }
 
 @Serializable

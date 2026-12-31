@@ -32,9 +32,10 @@ internal object PluginCopy {
    * Stops when the coroutine is cancelled.
    *
    * @param size if known. Neither more nor less is copied then.
+   * @param onCopied gets the number of bytes of each part
    * @return the number of bytes
    */
-  suspend fun copy(context: Context, input: InputStream, output: OutputStream, size: Long? = null): Long {
+  suspend fun copy(context: Context, input: InputStream, output: OutputStream, size: Long? = null, onCopied: (Int) -> Unit = {}): Long {
     requireSpace(context, size ?: 0)
     val buffer = ByteArray(CHUNK_SIZE)
     var position = 0L
@@ -48,6 +49,7 @@ internal object PluginCopy {
       }
       output.write(buffer, 0, read)
       position += read
+      onCopied(read)
     }
     return position
   }

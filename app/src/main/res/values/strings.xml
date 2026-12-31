@@ -6782,7 +6782,7 @@
     <!-- Title of a dialog shown when an installed plugin asks for a backup of all messages -->
     <string name="PluginBackup__title">Create a backup of this account?</string>
     <!-- Text of a dialog shown when an installed plugin asks for a backup of all messages. The placeholder is the name of the plugin -->
-    <string name="PluginBackup__body">%1$s will get all your messages and the key that opens the backup. Continue only if you have just started a backup there.</string>
+    <string name="PluginBackup__body">%1$s will get all your messages and the key that opens the backup. The backup will be signed in the name of this account. Continue only if you have just started a backup there.</string>
     <!-- Button that allows an installed plugin to get a backup of all messages -->
     <string name="PluginBackup__confirm">Create backup</string>
     <!-- Title of a list of phone numbers, shown after the user started to import a backup in a plugin -->

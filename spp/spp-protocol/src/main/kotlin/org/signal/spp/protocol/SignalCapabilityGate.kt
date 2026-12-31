@@ -40,6 +40,10 @@ object SignalCapabilityGate {
     data class Deny(val pluginId: String, val method: String, val message: String) : Decision()
   }
 
+  /** The capability that allows [method]: the method itself, unless it only completes another one. */
+  fun capabilityFor(method: String): String =
+    if (method == SignalMethods.SIGN_BACKUP_STATEMENT) SignalMethods.EXPORT_LOCAL_BACKUP else method
+
   /**
    * Evaluate whether [pluginId] is allowed to call [method]
    * given its [approvedMethods] capability set (typically
@@ -56,7 +60,7 @@ object SignalCapabilityGate {
     method: String,
     approvedMethods: Set<String>
   ): Decision {
-    return if (method in approvedMethods) {
+    return if (capabilityFor(method) in approvedMethods) {
       Decision.Allow
     } else {
       Decision.Deny(

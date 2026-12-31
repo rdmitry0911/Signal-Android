@@ -33,6 +33,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import okio.ByteString.Companion.toByteString
 import org.junit.After
@@ -153,7 +154,7 @@ class PluginBackupFilesTest {
     for (name in stored) File(root, "work/SignalBackups/files/${name.take(2)}/$name").apply { parentFile!!.mkdirs() }.writeText("media $name")
   }
 
-  private fun stage() = runBlocking { StagedBackup.stage(context, PROFILE, SNAPSHOT, plugin) }
+  private fun stage(owner: String? = null) = runBlocking { StagedBackup.stage(context, PROFILE, SNAPSHOT, plugin, owner) }
 
   private fun copied() = copy.walk().filter { it.isFile }.map { it.relativeTo(copy).path }.toList()
 
@@ -175,9 +176,58 @@ class PluginBackupFilesTest {
 
   @Test
   fun `the backup of another account is refused and deleted at once`() {
-    seedBackup(owner = ACI.from(UUID.randomUUID()))
-    assertFailure { stage() }.messageContains("It belongs to another account. This device is linked without the old messages.")
+    val other = ACI.from(UUID.randomUUID())
+    seedBackup(owner = other)
+    val opened = mutableListOf<String>()
+    onOpen = { opened += it }
+    assertFailure { stage(other.toString()) }.messageContains("It belongs to another account. This device is linked without the old messages.")
     assertThat(copy.exists()).isFalse()
+    assertThat(opened).isEqualTo(listOf("$SNAPSHOT/metadata"))
+  }
+
+  @Test
+  fun `a backup from before a change of the recovery key says so`() {
+    seedBackup()
+    every { PendingLinkedProfile.backupKey(any(), PROFILE) } returns (AccountEntropyPool("b".repeat(64)).deriveMessageBackupKey() to aci)
+    assertFailure { stage(aci.toString()) }.messageContains("The recovery key of this account was changed after the backup was made")
+    assertFailure { stage() }.messageContains("It belongs to another account, or the recovery key of this account was changed")
+    assertThat(copy.exists()).isFalse()
+  }
+
+  @Test
+  fun `the plugin cannot make a backup fit by naming the account`() {
+    seedBackup(owner = ACI.from(UUID.randomUUID()))
+    assertFailure { stage(aci.toString()) }.messageContains("was not imported")
+    seedBackup()
+    assertFailure { stage(UUID.randomUUID().toString()) }.messageContains("It belongs to another account.")
+    stage(aci.toString().uppercase())
+    assertThat(StagedBackup.isReady(context, PROFILE)).isTrue()
+  }
+
+  @Test
+  fun `the list of an export has every file as it was handed over`() {
+    val snapshot = "signal-backup-2027-01-01-00-00-00"
+    val backups = File(context.cacheDir, "export/SignalBackups")
+    val files = mapOf("$snapshot/metadata" to "metadata", "$snapshot/main.bin" to "main", "$snapshot/files" to "files", "files/aa/${MEDIA[0]}" to "one", "files/0b/${"0b".repeat(32)}" to "")
+    for ((path, text) in files) File(backups, path).apply { parentFile!!.mkdirs() }.writeText(text)
+    val reports = mutableListOf<JsonObject>()
+
+    val contents = runBlocking { PluginBackups(context) { _, _ -> true }.handOver(backups, "/work/SignalBackups", plugin, HostProgress("signal/exportLocalBackup") { reports += it }) }
+
+    // The same as in the plugin and in the desktop app.
+    assertThat(contents.text()).isEqualTo(
+      """
+      e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  SignalBackups/files/0b/${"0b".repeat(32)}
+      7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed  SignalBackups/files/aa/${"aa".repeat(32)}
+      3d7db37d08f9140fd09f12b9621cd0954b6d56a9d2f357fb2c7f5d62636d2fd1  SignalBackups/$snapshot/files
+      0d6e4079e36703ebd37c00722f5891d28b0e2811dc114b129215123adcce3605  SignalBackups/$snapshot/main
+      45447b7afbd5e544f7d0f1df0fccd26014d9850130abd3f020b89ff96b82079f  SignalBackups/$snapshot/metadata
+
+      """.trimIndent()
+    )
+    assertThat(contents.sha256()).isEqualTo("3507ecf96d546b48181acb97a6e5b871b8986dbce532e9c07154f2c343106b77")
+    assertThat(File(root, "work/SignalBackups/$snapshot/main").readText()).isEqualTo("main")
+    assertThat(reports.last().toString()).isEqualTo("""{"method":"signal/exportLocalBackup","done":40,"total":40}""")
   }
 
   @Test

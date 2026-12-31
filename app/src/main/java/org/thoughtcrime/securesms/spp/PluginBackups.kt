@@ -6,6 +6,7 @@
 package org.thoughtcrime.securesms.spp
 
 import android.content.Context
+import androidx.annotation.VisibleForTesting
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
@@ -15,10 +16,14 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
+import org.greenrobot.eventbus.EventBus
+import org.greenrobot.eventbus.Subscribe
 import org.signal.core.util.Stopwatch
 import org.signal.core.util.logging.Log
+import org.signal.spp.protocol.SignalMethods
 import org.thoughtcrime.securesms.R
 import org.thoughtcrime.securesms.backup.v2.BackupRepository
+import org.thoughtcrime.securesms.backup.v2.LocalBackupV2Event
 import org.thoughtcrime.securesms.backup.v2.local.ArchiveFileSystem
 import org.thoughtcrime.securesms.backup.v2.local.LocalArchiver
 import org.thoughtcrime.securesms.database.SignalDatabase
@@ -27,7 +32,10 @@ import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.notifications.NotificationChannels
 import org.thoughtcrime.securesms.service.GenericForegroundService
 import java.io.File
+import java.security.DigestInputStream
+import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -37,16 +45,24 @@ import org.signal.core.util.Result as SignalResult
  * Local backups for a plugin, made and read by Signal's own backup code. What happens to a backup is the
  * plugin's business.
  *
- *   signal/exportLocalBackup { directory } -> { snapshot_directory, backup_key }
+ *   signal/exportLocalBackup { directory } -> { snapshot_directory, backup_key, account: { aci, identity_key } }
  *     `directory` is an empty directory in the state directory of the plugin. The user confirms every
  *     export, because the answer has the key of the backup.
- *   signal/importLocalBackup { directory } -> { staged: true }
+ *   signal/signBackupStatement { statement } -> { signature }
+ *     Signs one statement about the last export with the identity key of the account, see [PluginExport].
+ *   signal/importLocalBackup { directory, account?: { aci } } -> { staged: true }
  *     `directory` is a `snapshot_directory`. The user chooses one of the accounts that are linked, but
- *     were not opened yet, and Signal imports the backup when the user opens that account.
+ *     were not opened yet, and Signal imports the backup when the user opens that account. `account` is
+ *     the owner of the backup as far as the plugin knows it.
  *
  * @param takeClick true if the user has clicked something in the plugin, not longer ago than this
+ * @param notifyProgress sends `plugin/onHostProgress` to the plugin
  */
-internal class PluginBackups(private val context: Context, private val takeClick: (pluginId: String, maxAge: Duration) -> Boolean) {
+internal class PluginBackups(
+  private val context: Context,
+  private val notifyProgress: (pluginId: String, params: JsonObject) -> Unit = { _, _ -> },
+  private val takeClick: (pluginId: String, maxAge: Duration) -> Boolean
+) {
 
   companion object {
     private val TAG = Log.tag(PluginBackups::class)
@@ -68,21 +84,30 @@ internal class PluginBackups(private val context: Context, private val takeClick
 
   private val isBusy = AtomicBoolean()
 
+  /** Until it is signed, or until the next export. Not kept when the app is closed. */
+  @VisibleForTesting
+  val lastExport = AtomicReference<PluginExport?>()
+
   suspend fun export(plugin: CallingPlugin, params: JsonObject): JsonElement = withDirectory(params) { directory ->
+    lastExport.set(null)
     check(SignalStore.account.isRegistered) { "no account is linked here" }
     check(!PendingLinkedProfile.isWaitingForImport()) { "Signal is not ready yet with this account" }
     // The key would be made up otherwise: only the phone has it.
     check(!SignalStore.account.isLinkedDevice || SignalStore.account.restoredAccountEntropyPoolFromPrimary) { "this account has no backup key yet" }
-    PluginQuestion.ask(context, PluginQuestion.ConfirmExport(plugin.name), takeClick(plugin.id, 10.seconds)) ?: throw IllegalStateException("you did not allow the backup")
+    val progress = progress(plugin, SignalMethods.EXPORT_LOCAL_BACKUP)
+    ask(PluginQuestion.ConfirmExport(plugin.name), plugin, 10.seconds, progress) ?: throw IllegalStateException("you did not allow the backup")
 
     val dir = exportDir(context)
     try {
       inForeground {
-        val snapshot = write(dir)
-        PluginCopy.withoutPaths { handOver(File(dir, ArchiveFileSystem.MAIN_DIRECTORY_NAME), directory, plugin) }
+        val snapshot = write(dir, progress)
+        val contents = PluginCopy.withoutPaths { handOver(File(dir, ArchiveFileSystem.MAIN_DIRECTORY_NAME), directory, plugin, progress) }
+        val account = currentAccount()
+        lastExport.set(PluginExport(plugin.id, account, snapshot, contents.sha256()))
         buildJsonObject {
           put("snapshot_directory", "$directory/$snapshot")
           put("backup_key", SignalStore.account.accountEntropyPool.value)
+          put("account", account)
         }
       }
     } finally {
@@ -90,15 +115,39 @@ internal class PluginBackups(private val context: Context, private val takeClick
     }
   }
 
+  /** The user has agreed to this together with the export. A statement that is refused does not use up the signature. */
+  fun sign(plugin: CallingPlugin, params: JsonObject): JsonElement {
+    val statement = (params["statement"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+    requireNotNull(statement) { "statement: not a text" }
+    val export = lastExport.get()?.takeIf { it.pluginId == plugin.id }
+    check(export != null && SignalStore.account.isRegistered) { "there is no new backup to sign" }
+    val signature = export.sign(statement, currentAccount(), SignalStore.account.aciIdentityKey)
+    check(lastExport.compareAndSet(export, null)) { "there is no new backup to sign" }
+    Log.i(TAG, "Signed the statement of ${plugin.id} about its backup")
+    return buildJsonObject { put("signature", signature) }
+  }
+
+  private fun currentAccount(): JsonObject = PluginExport.account(SignalStore.account.requireAci(), SignalStore.account.aciIdentityKey)
+
+  private fun progress(plugin: CallingPlugin, method: String) = HostProgress(method) { notifyProgress(plugin.id, it) }
+
+  private suspend fun <T : Any> ask(question: PluginQuestion<T>, plugin: CallingPlugin, maxAge: Duration, progress: HostProgress): T? {
+    val isClicked = takeClick(plugin.id, maxAge)
+    if (isClicked) progress.waitForUser()
+    return PluginQuestion.ask(context, question, isClicked)?.also { progress.work() }
+  }
+
   suspend fun import(plugin: CallingPlugin, params: JsonObject): JsonElement = withDirectory(params) { directory ->
     val waiting = PendingLinkedProfile.list(context).associate { AccountContextManager.aciHash(it.aci) to it.e164 }
     check(waiting.isNotEmpty()) { "No account is waiting for a backup. Link the account again, and import the backup before you open it." }
     // Longer: after the click the plugin first checks the whole backup.
-    val profileId = PluginQuestion.ask(context, PluginQuestion.ChooseAccount(waiting), takeClick(plugin.id, 10.minutes))
+    val progress = progress(plugin, SignalMethods.IMPORT_LOCAL_BACKUP)
+    val profileId = ask(PluginQuestion.ChooseAccount(waiting), plugin, 10.minutes, progress)
       ?: throw IllegalStateException("You did not choose an account. Nothing was imported.")
 
+    val owner = ((params["account"] as? JsonObject)?.get("aci") as? JsonPrimitive)?.contentOrNull
     inForeground {
-      PluginCopy.withoutPaths { StagedBackup.stage(context, profileId, directory, plugin) }
+      PluginCopy.withoutPaths { StagedBackup.stage(context, profileId, directory, plugin, owner) { progress.report(it, null) } }
     }
     buildJsonObject { put("staged", true) }
   }
@@ -115,7 +164,7 @@ internal class PluginBackups(private val context: Context, private val takeClick
   }
 
   /** @return the name of the snapshot */
-  private suspend fun write(dir: File): String {
+  private suspend fun write(dir: File, progress: HostProgress): String {
     val coroutine = currentCoroutineContext()
     val media = SignalDatabase.attachments.getLocalArchivableAttachments().sumOf { it.size }
     // The copy of the database for the export, and the messages in the backup.
@@ -126,28 +175,58 @@ internal class PluginBackups(private val context: Context, private val takeClick
     val archive = ArchiveFileSystem.fromFile(context, dir)
     val snapshot = archive.createSnapshot() ?: throw IllegalStateException("the backup could not be created")
     SignalDatabase.attachmentMetadata.insertNewKeysForExistingAttachments()
+    val events = ExportEvents { done, total -> progress.report((media * (done.toDouble() / total)).toLong(), 2 * media) }
+    EventBus.getDefault().register(events)
     val result = try {
       LocalArchiver.export(snapshot, archive.filesFileSystem, Stopwatch("plugin-backup"), cancellationSignal = { !coroutine.isActive })
     } catch (e: Exception) {
       Log.w(TAG, "The export failed", e)
       null
+    } finally {
+      EventBus.getDefault().unregister(events)
     }
     coroutine.ensureActive()
     check(result is SignalResult.Success && snapshot.finalize()) { "the backup could not be created" }
     return archive.listSnapshots().single().name
   }
 
-  /** Copies the backup to the plugin. Each file goes as soon as it is copied, so that all of it takes the space only once. */
-  private suspend fun handOver(backups: File, directory: String, plugin: CallingPlugin) {
-    for (file in backups.walkTopDown().filter { it.isFile }) {
+  /** The media is most of an export. [onProgress] gets the number of files, and is called by several threads. */
+  class ExportEvents(private val onProgress: (done: Long, total: Long) -> Unit) {
+    @Subscribe
+    fun onEvent(event: LocalBackupV2Event) {
+      if (event.type == LocalBackupV2Event.Type.PROGRESS_ATTACHMENT && event.estimatedTotalCount > 0) onProgress(event.count, event.estimatedTotalCount)
+    }
+  }
+
+  /**
+   * Copies the backup to the plugin. Each file goes as soon as it is copied, so that all of it takes the space only once.
+   *
+   * @return what was handed over, as it was read here: the plugin can change its copy at once
+   */
+  @VisibleForTesting
+  suspend fun handOver(backups: File, directory: String, plugin: CallingPlugin, progress: HostProgress): BackupContents {
+    val contents = BackupContents()
+    val files = backups.walkTopDown().filter { it.isFile }.toList()
+    // Everything is written twice: by Signal, which is done, and now for the plugin.
+    val size = files.sumOf { it.length() }
+    var copied = 0L
+    for (file in files) {
       check(TEMPORARY_NAME.matches(file.name)) { "the backup could not be created" }
       // Some versions of Android add this to files without a type.
       val path = file.relativeTo(backups).path.removeSuffix(".bin")
-      file.inputStream().use { input ->
-        plugin.files.create("$directory/$path").use { PluginCopy.copy(context, input, it, file.length()) }
+      val digest = MessageDigest.getInstance("SHA-256")
+      DigestInputStream(file.inputStream(), digest).use { input ->
+        plugin.files.create("$directory/$path").use {
+          PluginCopy.copy(context, input, it, file.length()) { part ->
+            copied += part
+            progress.report(size + copied, 2 * size)
+          }
+        }
       }
+      contents.add("${ArchiveFileSystem.MAIN_DIRECTORY_NAME}/$path", digest.digest())
       file.delete()
     }
+    return contents
   }
 
   /** So that the system does not stop the app when the user goes elsewhere meanwhile. */

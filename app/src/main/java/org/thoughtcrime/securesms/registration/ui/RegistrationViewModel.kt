@@ -15,7 +15,9 @@ import com.google.i18n.phonenumbers.PhoneNumberUtil
 import com.google.i18n.phonenumbers.Phonenumber
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
@@ -41,6 +43,7 @@ import org.thoughtcrime.securesms.backup.v2.RestoreTimestampResult
 import org.thoughtcrime.securesms.database.model.databaseprotos.LinkedDeviceInfo
 import org.thoughtcrime.securesms.database.model.databaseprotos.RestoreDecisionState
 import org.thoughtcrime.securesms.dependencies.AppDependencies
+import org.thoughtcrime.securesms.jobs.LinkedDeviceSyncRequestJob
 import org.thoughtcrime.securesms.jobs.ReclaimUsernameAndLinkJob
 import org.thoughtcrime.securesms.keyvalue.NewAccount
 import org.thoughtcrime.securesms.keyvalue.SignalStore
@@ -88,13 +91,10 @@ import org.thoughtcrime.securesms.util.TextSecurePreferences
 import org.thoughtcrime.securesms.util.dualsim.MccMncProducer
 import org.whispersystems.signalservice.api.NetworkResult
 import org.whispersystems.signalservice.api.SvrNoDataException
-import org.whispersystems.signalservice.api.messages.multidevice.RequestMessage
-import org.whispersystems.signalservice.api.messages.multidevice.SignalServiceSyncMessage
 import org.whispersystems.signalservice.api.svr.Svr3Credentials
 import org.whispersystems.signalservice.api.websocket.WebSocketUnavailableException
 import org.whispersystems.signalservice.internal.push.AuthCredentials
 import org.whispersystems.signalservice.internal.push.ProvisionMessage
-import org.whispersystems.signalservice.internal.push.SyncMessage
 import java.io.IOException
 import java.net.ProtocolException
 import java.nio.charset.StandardCharsets
@@ -1179,26 +1179,23 @@ class RegistrationViewModel : ViewModel() {
 
     if (message.ephemeralBackupKey != null) {
       Log.i(TAG, "Primary has given Linked device an ephemeral backup key, waiting for backup...")
-      val result = RegistrationRepository.waitForLinkAndSyncBackupDetails()
-      if (result != null) {
-        BackupRepository.restoreLinkAndSyncBackup(result, MessageBackupKey(message.ephemeralBackupKey!!.toByteArray()))
-      } else {
-        Log.w(TAG, "Unable to get transfer archive data, continuing with linking process")
+      try {
+        val result = RegistrationRepository.waitForLinkAndSyncBackupDetails()
+        if (result != null) {
+          BackupRepository.restoreLinkAndSyncBackup(result, MessageBackupKey(message.ephemeralBackupKey!!.toByteArray()))
+        } else {
+          Log.w(TAG, "Unable to get transfer archive data, continuing with linking process")
+        }
+      } catch (e: Exception) {
+        currentCoroutineContext().ensureActive()
+        Log.w(TAG, "Unable to restore the transfer archive, continuing with linking process", e)
       }
 
       // TODO [linked-device] Reapply opt-out, backup restore sets pin, may want to have a different opt out mechanism for linked devices
     }
 
-    for (type in SyncMessage.Request.Type.entries) {
-      if (type == SyncMessage.Request.Type.UNKNOWN) {
-        continue
-      }
-
-      Log.i(TAG, "Sending sync request for $type")
-      AppDependencies.signalServiceMessageSender.sendSyncMessage(
-        SignalServiceSyncMessage.forRequest(RequestMessage(SyncMessage.Request(type = type)))
-      )
-    }
+    // The account is linked by now, so a lost connection must not end this.
+    AppDependencies.jobManager.add(LinkedDeviceSyncRequestJob())
 
     SignalStore.registration.restoreDecisionState = RestoreDecisionState.NewAccount
     SignalStore.onboarding.clearAll()

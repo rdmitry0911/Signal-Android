@@ -56,6 +56,13 @@ class SignalCapabilityGateTest {
   }
 
   @Test
+  fun signingABackupNeedsThePermissionToExportOne() {
+    fun decide(vararg approved: String) = SignalCapabilityGate.evaluate("org.test.plugin", "signal/signBackupStatement", approved.toSet())
+    assertEquals(SignalCapabilityGate.Decision.Allow, decide("signal/exportLocalBackup"))
+    assertTrue(decide("signal/importLocalBackup", "signal/signBackupStatement") is SignalCapabilityGate.Decision.Deny)
+  }
+
+  @Test
   fun emptyApprovedSetDeniesAnyMethod() {
     val decision = SignalCapabilityGate.evaluate(
       pluginId = "org.test.plugin.empty",

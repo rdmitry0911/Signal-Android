@@ -33,6 +33,8 @@ import org.json.JSONObject
 import org.signal.core.util.logging.Log
 import org.signal.spp.host.PluginConnectionManager
 import org.signal.spp.host.SignalHandlers
+import org.signal.spp.protocol.PluginMethods
+import org.signal.spp.protocol.SignalCapabilityGate
 import org.signal.spp.protocol.SignalMethods
 import org.thoughtcrime.securesms.crypto.ReentrantSessionLock
 import org.thoughtcrime.securesms.database.SignalDatabase
@@ -113,18 +115,23 @@ class AndroidSignalHandlers internal constructor(
 
   private val registerAccountJson = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
-  private val backups = PluginBackups(appContext) { pluginId, maxAge -> connectionManager?.takeClick(pluginId, maxAge) == true }
+  private val backups = PluginBackups(
+    context = appContext,
+    notifyProgress = { pluginId, params -> connectionManager?.notifyPlugin(pluginId, PluginMethods.ON_HOST_PROGRESS, params) },
+    takeClick = { pluginId, maxAge -> connectionManager?.takeClick(pluginId, maxAge) == true }
+  )
   private val files = PluginFiles(appContext) { pluginId -> connectionManager?.takeClick(pluginId) == true }
 
   override suspend fun handle(pluginId: String, method: String, params: JsonElement?): JsonElement {
     val work: suspend (CallingPlugin, JsonObject) -> JsonElement = when (method) {
       SignalMethods.EXPORT_LOCAL_BACKUP -> backups::export
+      SignalMethods.SIGN_BACKUP_STATEMENT -> { plugin, statement -> backups.sign(plugin, statement) }
       SignalMethods.IMPORT_LOCAL_BACKUP -> backups::import
       SignalMethods.OPEN_FILE -> files::open
       SignalMethods.SAVE_FILE -> files::save
       else -> return handle(method, params)
     }
-    val plugin = PluginSystem.callingPlugin(appContext, pluginId, method)
+    val plugin = PluginSystem.callingPlugin(appContext, pluginId, SignalCapabilityGate.capabilityFor(method))
     return connectionManager!!.whileAlive(pluginId) { work(plugin, params as? JsonObject ?: JsonObject(emptyMap())) }
   }
 

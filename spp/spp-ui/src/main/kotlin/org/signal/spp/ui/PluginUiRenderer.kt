@@ -17,6 +17,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -29,6 +30,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -193,7 +196,21 @@ private fun RenderComponent(component: UiComponent, inputs: MutableMap<String, S
     }
 
     is UiComponent.Indicator -> {
-      Text("● ${component.label ?: ""}", color = parseColor(component.color))
+      val progress = component.progress
+      if (progress == null) {
+        Text("● ${component.label ?: ""}", color = parseColor(component.color))
+      } else {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(component.label ?: "", style = MaterialTheme.typography.bodyMedium)
+          LinearProgressIndicator(
+            progress = { progress.coerceIn(0, 100) / 100f },
+            // Gray is ordinary work.
+            color = if (component.color == "gray") MaterialTheme.colorScheme.primary else parseColor(component.color),
+            // The label is read instead.
+            modifier = Modifier.fillMaxWidth().clearAndSetSemantics { testTag = "progress" }
+          )
+        }
+      }
     }
   }
 }

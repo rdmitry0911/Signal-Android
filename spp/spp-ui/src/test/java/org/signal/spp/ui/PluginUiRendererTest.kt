@@ -16,6 +16,7 @@ import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTextInput
 import java.io.ByteArrayOutputStream
@@ -97,6 +98,29 @@ class PluginUiRendererTest {
     }
 
     composeTestRule.onNodeWithText("Small").assertIsDisplayed()
+  }
+
+  @Test
+  fun `an indicator with progress is a bar, and its label is read`() {
+    composeTestRule.setContent {
+      MaterialTheme {
+        PluginUiRenderer(
+          descriptor = UiDescriptor(
+            root = UiComponent.Vstack(
+              children = listOf(
+                UiComponent.Indicator(color = "gray", label = "Step 1 of 4, 40%", progress = 40),
+                UiComponent.Indicator(color = "green", label = "Ready")
+              )
+            )
+          ),
+          onAction = {}
+        )
+      }
+    }
+
+    composeTestRule.onNodeWithText("Step 1 of 4, 40%").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("progress").assertIsDisplayed()
+    composeTestRule.onNodeWithText("● Ready").assertIsDisplayed()
   }
 
   private fun makePngDataUri(): String {

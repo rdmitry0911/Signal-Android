@@ -96,6 +96,7 @@ object SignalMethods {
 
   // Backups of the open account, and files that the user chooses.
   const val EXPORT_LOCAL_BACKUP = "signal/exportLocalBackup"
+  const val SIGN_BACKUP_STATEMENT = "signal/signBackupStatement"
   const val IMPORT_LOCAL_BACKUP = "signal/importLocalBackup"
   const val OPEN_FILE = "signal/openFile"
   const val SAVE_FILE = "signal/saveFile"
@@ -145,4 +146,7 @@ object PluginMethods {
   // Residual production wake triggers (push / call_push / resume / network_online)
   // are deferred to follow-on closures.
   const val ON_WAKE = "plugin/onWake"
+
+  // How far a long call of the plugin is.
+  const val ON_HOST_PROGRESS = "plugin/onHostProgress"
 }

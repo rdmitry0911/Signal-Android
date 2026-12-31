@@ -158,6 +158,11 @@ class RegisterLinkDeviceQrViewModel : ViewModel() {
     restartProvisioningSocket()
   }
 
+  /** The progress stays until the next screen opens. */
+  fun setRegisteredAsLinkedDevice() {
+    store.update { it.copy(provisionMessage = null) }
+  }
+
   fun setRegisterAsLinkedDeviceError(result: RegisterLinkDeviceResult) {
     store.update {
       // The message is good for one attempt only. The next one starts with a new code.

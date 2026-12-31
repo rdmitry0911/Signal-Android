@@ -51,6 +51,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.fragment.findNavController
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
@@ -102,11 +103,12 @@ class RegisterLinkDeviceQrFragment : ComposeFragment() {
           .mapNotNull { it.provisionMessage }
           .distinctUntilChanged()
           .collect { message ->
-            withContext(Dispatchers.IO) {
+            // The phone shows the device as soon as the server has it. Leaving the app now must not leave half of an account here.
+            withContext(Dispatchers.IO + NonCancellable) {
               val result = sharedViewModel.registerAsLinkedDevice(requireContext().applicationContext, message)
 
               when (result) {
-                RegisterLinkDeviceResult.Success -> Unit
+                RegisterLinkDeviceResult.Success -> viewModel.setRegisteredAsLinkedDevice()
                 else -> {
                   Log.w(TAG, "Failed to link: $result")
                   viewModel.setRegisterAsLinkedDeviceError(result)

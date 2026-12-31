@@ -92,12 +92,13 @@ object PluginRequestDispatcher {
       )
       when (decision) {
         is SignalCapabilityGate.Decision.Deny -> {
-          val reason = denialReasonLookup(request.method)
+          val capability = SignalCapabilityGate.capabilityFor(request.method)
+          val reason = denialReasonLookup(capability)
           val response = if (reason != null) {
             SignalCapabilityGate.denialResponseWithData(
               id = request.id,
               deny = decision,
-              requiredCapability = request.method,
+              requiredCapability = capability,
               reason = reason
             )
           } else {

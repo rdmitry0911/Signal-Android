@@ -53,9 +53,11 @@ object StagedBackup {
    * Copies a backup from the plugin for the profile [profileId]. An earlier copy is replaced.
    *
    * @param directory the snapshot in the state directory of the plugin; its media is in `files` next to it
+   * @param owner the ACI of the account that the backup belongs to, if the plugin knows it
+   * @param onCopied gets the number of bytes copied so far
    * @throws IllegalStateException with a message for the user
    */
-  suspend fun stage(context: Context, profileId: String, directory: String, plugin: CallingPlugin) {
+  suspend fun stage(context: Context, profileId: String, directory: String, plugin: CallingPlugin, owner: String? = null, onCopied: (Long) -> Unit = {}) {
     val (key, aci) = PendingLinkedProfile.backupKey(context, profileId)
     val dir = dir(context, profileId)
     val backups = File(dir, ArchiveFileSystem.MAIN_DIRECTORY_NAME)
@@ -63,10 +65,14 @@ object StagedBackup {
     val media = File(backups, "files")
     discard(context, profileId)
 
+    var copied = 0L
     suspend fun copy(from: String, to: File, isDurable: Boolean, maxSize: Long = Long.MAX_VALUE) = plugin.files.read(from).use { source ->
       check(source.size <= maxSize) { "this is not a backup" }
       FileOutputStream(to).use {
-        PluginCopy.copy(context, source.stream(), it, source.size)
+        PluginCopy.copy(context, source.stream(), it, source.size) { part ->
+          copied += part
+          onCopied(copied)
+        }
         if (isDurable) it.fd.sync()
       }
     }
@@ -74,7 +80,7 @@ object StagedBackup {
     try {
       snapshot.mkdirs()
       copy("$directory/${SnapshotFileSystem.METADATA_NAME}", File(snapshot, SnapshotFileSystem.METADATA_NAME), isDurable = true, maxSize = MAX_METADATA_SIZE)
-      requireSameAccount(File(snapshot, SnapshotFileSystem.METADATA_NAME), key, aci)
+      requireSameAccount(File(snapshot, SnapshotFileSystem.METADATA_NAME), key, aci, owner)
       copy("$directory/${SnapshotFileSystem.MAIN_NAME}", File(snapshot, SnapshotFileSystem.MAIN_NAME), isDurable = true)
       val list = File(snapshot, SnapshotFileSystem.FILES_NAME)
       copy("$directory/${SnapshotFileSystem.FILES_NAME}", list, isDurable = true)
@@ -107,14 +113,23 @@ object StagedBackup {
     deleteUnusedLater(context)
   }
 
-  private fun requireSameAccount(file: File, key: MessageBackupKey, aci: ACI) {
+  /** The metadata decides. It does not say why it does not fit; for that there is [owner]. */
+  private fun requireSameAccount(file: File, key: MessageBackupKey, aci: ACI, owner: String?) {
     val metadata = try {
       Metadata.ADAPTER.decode(file.readBytes())
     } catch (_: Exception) {
       throw IllegalStateException("this is not a backup")
     }
     check(LocalArchiver.isSupported(metadata)) { "This backup was made by a newer version of Signal. Update Signal first." }
-    check(LocalArchiver.belongsTo(metadata, key, aci)) { "The backup was not imported. It belongs to another account. This device is linked without the old messages." }
+    val isOther = owner != null && !owner.equals(aci.toString(), ignoreCase = true)
+    check(!isOther && LocalArchiver.belongsTo(metadata, key, aci)) {
+      val reason = when {
+        isOther -> "It belongs to another account."
+        owner != null -> "The recovery key of this account was changed after the backup was made, so the backup cannot be opened with the new one."
+        else -> "It belongs to another account, or the recovery key of this account was changed after the backup was made."
+      }
+      "The backup was not imported. $reason This device is linked without the old messages."
+    }
   }
 
   /** True if the profile that is opened for the first time now has a backup to import. */
