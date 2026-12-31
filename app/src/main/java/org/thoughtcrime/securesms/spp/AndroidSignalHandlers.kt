@@ -2,9 +2,6 @@ package org.thoughtcrime.securesms.spp
 
 import android.content.Context
 import androidx.annotation.VisibleForTesting
-import java.io.File
-import java.io.FileOutputStream
-import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -27,8 +24,6 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.security.MessageDigest
-import java.util.UUID
 import org.json.JSONObject
 import org.signal.core.util.logging.Log
 import org.signal.spp.host.PluginConnectionManager
@@ -42,9 +37,9 @@ import org.thoughtcrime.securesms.dependencies.AppDependencies
 import org.thoughtcrime.securesms.groups.GroupsV2ProcessingLock
 import org.thoughtcrime.securesms.jobs.PushProcessMessageJob
 import org.thoughtcrime.securesms.keyvalue.SignalStore
+import org.thoughtcrime.securesms.messages.MessageContentProcessor
 import org.thoughtcrime.securesms.messages.MessageDecryptor
 import org.thoughtcrime.securesms.messages.MessageDecryptor.FollowUpOperation
-import org.thoughtcrime.securesms.messages.MessageContentProcessor
 import org.thoughtcrime.securesms.messages.ReusedBatchCache
 import org.thoughtcrime.securesms.messages.protocol.BufferedProtocolStore
 import org.thoughtcrime.securesms.recipients.Recipient
@@ -52,6 +47,12 @@ import org.thoughtcrime.securesms.util.SignalLocalMetrics
 import org.thoughtcrime.securesms.util.asChain
 import org.whispersystems.signalservice.api.push.SignalServiceAddress
 import org.whispersystems.signalservice.internal.push.Envelope
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.UUID
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * Android implementation of signal method handlers.
@@ -67,6 +68,9 @@ class AndroidSignalHandlers internal constructor(
 
   companion object {
     private val TAG = Log.tag(AndroidSignalHandlers::class)
+
+    /** Like for the messages of the server, which also may touch any group. */
+    private val GROUPS_LOCK_TIMEOUT = 30.seconds
 
     /**
      * MP-004 v4 — reflection-based access to the hidden `android.os.SystemProperties`
@@ -199,7 +203,8 @@ class AndroidSignalHandlers internal constructor(
     // evidence reflects honest donor-handler behaviour (per contract v4 §3
     // donor-side injection requirement).
     if (org.thoughtcrime.securesms.BuildConfig.DEBUG &&
-        debugSystemProperty("debug.rinq.forceImportFailOnce") == "true") {
+      debugSystemProperty("debug.rinq.forceImportFailOnce") == "true"
+    ) {
       clearDebugSystemProperty("debug.rinq.forceImportFailOnce")
       Log.i(TAG, "AndroidSignalHandlers: importPendingProfileEvents DEBUG-FORCED error-envelope for profile_id=$profileId")
       return buildJsonObject {
@@ -395,11 +400,12 @@ class AndroidSignalHandlers internal constructor(
     // The age of a call is counted from here: one that is long over must not ring now.
     val deliveredAt = maxOf(System.currentTimeMillis(), envelope.serverTimestamp ?: 0)
     val batchCache = ReusedBatchCache()
+    val pniBefore = SignalStore.account.pni
 
-    val (decrypted, followUps) = GroupsV2ProcessingLock.acquireGroupProcessingLock().use {
+    val (decrypted, followUps) = GroupsV2ProcessingLock.acquireAllGroupsProcessingLock(GROUPS_LOCK_TIMEOUT).use {
       ReentrantSessionLock.INSTANCE.acquire().use {
         SignalDatabase.runInTransaction {
-          fun processNormally() = AppDependencies.incomingMessageObserver.processEnvelope(BufferedProtocolStore.create(), envelope, deliveredAt, batchCache).orEmpty()
+          fun processNormally() = AppDependencies.incomingMessageObserver.processEnvelope(BufferedProtocolStore.create(), envelope, deliveredAt, batchCache)?.followUpOperations.orEmpty()
 
           if (envelope.type == Envelope.Type.SERVER_DELIVERY_RECEIPT) {
             return@runInTransaction true to processNormally()
@@ -424,6 +430,11 @@ class AndroidSignalHandlers internal constructor(
 
     batchCache.flushAndClear()
     AppDependencies.jobManager.addAllChains(followUps.mapNotNull { it.run() })
+    if (SignalStore.account.pni != pniBefore) {
+      // The number was changed on the phone. The connection still has the old identity.
+      AppDependencies.resetNetwork()
+      AppDependencies.startNetwork()
+    }
     return decrypted
   }
 
@@ -565,7 +576,8 @@ class AndroidSignalHandlers internal constructor(
     // Verifier failure-branches sub-case 1 drives this via
     // `adb shell setprop debug.rinq.forceSetDefaultFailOnce true`.
     if (org.thoughtcrime.securesms.BuildConfig.DEBUG &&
-        debugSystemProperty("debug.rinq.forceSetDefaultFailOnce") == "true") {
+      debugSystemProperty("debug.rinq.forceSetDefaultFailOnce") == "true"
+    ) {
       clearDebugSystemProperty("debug.rinq.forceSetDefaultFailOnce")
       Log.i(TAG, "AndroidSignalHandlers: setDefaultProfile DEBUG-FORCED ok=false for profile_id=$target")
       return buildJsonObject { put("ok", false) }
@@ -615,8 +627,11 @@ class AndroidSignalHandlers internal constructor(
       failNextRemountProfileForTest = false
     }
     if (org.thoughtcrime.securesms.BuildConfig.DEBUG &&
-        (debugSystemProperty("debug.rinq.forceRemountInitiationFailOnce") == "true" ||
-         forceRemountFailViaField)) {
+      (
+        debugSystemProperty("debug.rinq.forceRemountInitiationFailOnce") == "true" ||
+          forceRemountFailViaField
+        )
+    ) {
       clearDebugSystemProperty("debug.rinq.forceRemountInitiationFailOnce")
       Log.i(TAG, "AndroidSignalHandlers: remountProfile DEBUG-FORCED initiated=false for target_profile_id=$target")
       return buildJsonObject {
@@ -675,10 +690,13 @@ class AndroidSignalHandlers internal constructor(
   // -- MP-001 Profile List handlers --
 
   private fun jsonError(code: Int, messageText: String): JsonElement = buildJsonObject {
-    put("error", buildJsonObject {
-      put("code", code)
-      put("message", messageText)
-    })
+    put(
+      "error",
+      buildJsonObject {
+        put("code", code)
+        put("message", messageText)
+      }
+    )
   }
 
   private fun handleGetDefaultProfile(): JsonElement {
@@ -725,21 +743,26 @@ class AndroidSignalHandlers internal constructor(
     Log.i(TAG, "AndroidSignalHandlers: listProfiles count=${accounts.size}")
 
     return buildJsonObject {
-      put("profiles", buildJsonArray {
-        for (account in accounts) {
-          val hash = AccountContextManager.aciHash(account.aci)
-          add(buildJsonObject {
-            put("profile_id", hash)
-            put("aci", account.aci)
-            put("e164", account.e164)
-            put("display_name", account.displayName)
-            put("is_active", hash == activeId)
-            put("pending_count", AccountContextManager.getPendingCount(appContext, hash))
-            // The account of the app itself is deleted in its own settings.
-            put("can_delete", !AccountContextManager.usesStandardLocation(appContext, hash))
-          })
+      put(
+        "profiles",
+        buildJsonArray {
+          for (account in accounts) {
+            val hash = AccountContextManager.aciHash(account.aci)
+            add(
+              buildJsonObject {
+                put("profile_id", hash)
+                put("aci", account.aci)
+                put("e164", account.e164)
+                put("display_name", account.displayName)
+                put("is_active", hash == activeId)
+                put("pending_count", AccountContextManager.getPendingCount(appContext, hash))
+                // The account of the app itself is deleted in its own settings.
+                put("can_delete", !AccountContextManager.usesStandardLocation(appContext, hash))
+              }
+            )
+          }
         }
-      })
+      )
     }
   }
 
@@ -848,19 +871,24 @@ class AndroidSignalHandlers internal constructor(
     val activeId = AccountContextManager.getActiveAccountId(appContext)
 
     return buildJsonObject {
-      put("accounts", buildJsonArray {
-        for (account in accounts) {
-          add(buildJsonObject {
-            val hash = AccountContextManager.aciHash(account.aci)
-            put("account_id", hash)
-            put("aci", account.aci)
-            put("e164", account.e164)
-            put("display_name", account.displayName)
-            put("is_active", hash == activeId)
-            put("pending_count", AccountContextManager.getPendingCount(appContext, hash))
-          })
+      put(
+        "accounts",
+        buildJsonArray {
+          for (account in accounts) {
+            add(
+              buildJsonObject {
+                val hash = AccountContextManager.aciHash(account.aci)
+                put("account_id", hash)
+                put("aci", account.aci)
+                put("e164", account.e164)
+                put("display_name", account.displayName)
+                put("is_active", hash == activeId)
+                put("pending_count", AccountContextManager.getPendingCount(appContext, hash))
+              }
+            )
+          }
         }
-      })
+      )
     }
   }
 
@@ -1042,14 +1070,17 @@ class AndroidSignalHandlers internal constructor(
     return buildJsonObject {
       put("profile_id", profileId)
       put("credentials_ok", true)
-      put("credentials", buildJsonObject {
-        put("aci", creds.aci)
-        put("e164", creds.e164)
-        put("device_id", creds.deviceId)
-        // password intentionally omitted from logs and response surface; plugin
-        // does not need it for wake-drain orchestration (donor uses it
-        // internally when production transport-receiver follow-ons ship).
-      })
+      put(
+        "credentials",
+        buildJsonObject {
+          put("aci", creds.aci)
+          put("e164", creds.e164)
+          put("device_id", creds.deviceId)
+          // password intentionally omitted from logs and response surface; plugin
+          // does not need it for wake-drain orchestration (donor uses it
+          // internally when production transport-receiver follow-ons ship).
+        }
+      )
     }
   }
 
@@ -1373,11 +1404,13 @@ class AndroidSignalHandlers internal constructor(
 
     val eventsArray = buildJsonArray {
       for (e in events) {
-        add(buildJsonObject {
-          put("type", e.type)
-          put("event_id", e.eventId)
-          put("header", e.header)
-        })
+        add(
+          buildJsonObject {
+            put("type", e.type)
+            put("event_id", e.eventId)
+            put("header", e.header)
+          }
+        )
       }
     }
     val eventsLog = events.joinToString(",") { e ->
@@ -1789,8 +1822,11 @@ class AndroidSignalHandlers internal constructor(
     // Branch 1 (createProfile failure). Release builds compile out the entire
     // block.
     if (org.thoughtcrime.securesms.BuildConfig.DEBUG &&
-        (failNextCreateProfileForTest ||
-         debugSystemProperty("debug.rinq.forceCreateProfileFailOnce") == "true")) {
+      (
+        failNextCreateProfileForTest ||
+          debugSystemProperty("debug.rinq.forceCreateProfileFailOnce") == "true"
+        )
+    ) {
       failNextCreateProfileForTest = false
       clearDebugSystemProperty("debug.rinq.forceCreateProfileFailOnce")
       Log.i(TAG, "AndroidSignalHandlers: createProfile DEBUG-FORCED error-envelope")

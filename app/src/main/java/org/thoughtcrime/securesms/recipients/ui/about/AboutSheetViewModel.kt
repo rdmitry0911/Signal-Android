@@ -14,12 +14,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import org.signal.core.models.recipients.RecipientId
 import org.signal.core.util.orNull
 import org.thoughtcrime.securesms.groups.GroupId
 import org.thoughtcrime.securesms.groups.memberlabel.MemberLabel
 import org.thoughtcrime.securesms.recipients.Recipient
-import org.thoughtcrime.securesms.recipients.RecipientId
-import org.thoughtcrime.securesms.util.RemoteConfig
 
 class AboutSheetViewModel(
   recipientId: RecipientId,
@@ -56,7 +55,7 @@ class AboutSheetViewModel(
   init {
     disposables.addAll(recipientDisposable, groupsInCommonDisposable, verifiedDisposable)
 
-    if (groupId != null && RemoteConfig.sendMemberLabels) {
+    if (groupId != null) {
       observeMemberLabel(groupId)
     }
   }

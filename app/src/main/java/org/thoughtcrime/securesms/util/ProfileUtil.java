@@ -15,11 +15,13 @@ import org.signal.libsignal.protocol.InvalidKeyException;
 import org.signal.libsignal.zkgroup.InvalidInputException;
 import org.signal.libsignal.zkgroup.profiles.ExpiringProfileKeyCredential;
 import org.signal.libsignal.zkgroup.profiles.ProfileKey;
-import org.thoughtcrime.securesms.badges.models.Badge;
+import org.signal.core.models.badges.Badge;
+import org.signal.remoteconfig.RemoteConfig;
 import org.thoughtcrime.securesms.crypto.ProfileKeyUtil;
 import org.thoughtcrime.securesms.crypto.SealedSenderAccessUtil;
 import org.thoughtcrime.securesms.database.RecipientTable;
 import org.thoughtcrime.securesms.database.SignalDatabase;
+import org.thoughtcrime.securesms.database.model.IdentityStoreRecord;
 import org.thoughtcrime.securesms.dependencies.AppDependencies;
 import org.thoughtcrime.securesms.jobmanager.Job;
 import org.thoughtcrime.securesms.jobs.GroupV2UpdateSelfProfileKeyJob;
@@ -33,14 +35,16 @@ import org.thoughtcrime.securesms.payments.MobileCoinPublicAddress;
 import org.thoughtcrime.securesms.payments.MobileCoinPublicAddressProfileUtil;
 import org.thoughtcrime.securesms.payments.PaymentsAddressException;
 import org.thoughtcrime.securesms.profiles.AvatarHelper;
+import org.thoughtcrime.securesms.profiles.ProfileAvatarUrl;
 import org.thoughtcrime.securesms.profiles.ProfileName;
+import org.thoughtcrime.securesms.profiles.ProfileUploadRepository;
 import org.thoughtcrime.securesms.recipients.Recipient;
 import org.thoughtcrime.securesms.recipients.RecipientUtil;
-import org.whispersystems.signalservice.api.NetworkResult;
+import org.signal.network.NetworkResult;
+import org.signal.network.crypto.SealedSenderAccess;
 import org.whispersystems.signalservice.api.NetworkResultUtil;
-import org.whispersystems.signalservice.api.crypto.InvalidCiphertextException;
+import org.signal.core.util.crypto.InvalidCiphertextException;
 import org.whispersystems.signalservice.api.crypto.ProfileCipher;
-import org.whispersystems.signalservice.api.crypto.SealedSenderAccess;
 import org.whispersystems.signalservice.api.profiles.AvatarUploadParams;
 import org.whispersystems.signalservice.api.profiles.ProfileAndCredential;
 import org.whispersystems.signalservice.api.profiles.SignalServiceProfile;
@@ -68,14 +72,21 @@ public final class ProfileUtil {
 
   private static final String TAG = Log.tag(ProfileUtil.class);
 
+  private static final String SELF_PROFILE_KEY_CHANGE_DEDUPE_KEY = "ProfileUtil.handleSelfProfileKeyChange";
+
   private ProfileUtil() {
   }
 
   /**
-   * Should be called after a change to our own profile key as been persisted to the database.
+   * Should be called after a change to our own profile key has been persisted to the database.
    */
   @WorkerThread
   public static void handleSelfProfileKeyChange() {
+    SignalDatabase.runPostSuccessfulTransaction(SELF_PROFILE_KEY_CHANGE_DEDUPE_KEY, ProfileUtil::scheduleSelfProfileKeyChangeJobs);
+  }
+
+  @WorkerThread
+  private static void scheduleSelfProfileKeyChangeJobs() {
     if (SignalStore.account().isLinkedDevice()) {
       Log.i(TAG, "Linked devices shouldn't rotate self profile key after initial link");
       return;
@@ -91,7 +102,7 @@ public final class ProfileUtil {
 
     AppDependencies.getJobManager()
                    .startChain(new RefreshAttributesJob())
-                   .then(new ProfileUploadJob())
+                   .then(ProfileUploadJob.create())
                    .then(new MultiDeviceProfileKeyUpdateJob())
                    .then(gv2UpdateJobs)
                    .enqueue();
@@ -146,7 +157,7 @@ public final class ProfileUtil {
                                                                                                 boolean allowUnidentifiedAccess)
   {
     ProfileService       profileService     = AppDependencies.getProfileService();
-    SealedSenderAccess   sealedSenderAccess = allowUnidentifiedAccess ? SealedSenderAccessUtil.getSealedSenderAccessFor(recipient, false) : SealedSenderAccess.NONE;
+    SealedSenderAccess   sealedSenderAccess = allowUnidentifiedAccess ? SealedSenderAccessUtil.getSealedSenderAccessForProfileFetch(recipient, false) : SealedSenderAccess.NONE;
     Optional<ProfileKey> profileKey         = ProfileKeyUtil.profileKeyOptional(recipient.getProfileKey());
 
     return Single.fromCallable(() -> toSignalServiceAddress(context, recipient))
@@ -207,11 +218,18 @@ public final class ProfileUtil {
     }
 
     try {
-      IdentityKey             identityKey             = new IdentityKey(Base64.decode(profileAndCredential.getProfile().getIdentityKey()), 0);
+      IdentityKey remoteIdentityKey = new IdentityKey(Base64.decode(profileAndCredential.getProfile().getIdentityKey()), 0);
+      IdentityKey localIdentityKey  = getLocalIdentityKey(recipient);
+
+      if (localIdentityKey != null && !localIdentityKey.equals(remoteIdentityKey)) {
+        Log.w(TAG, "Server-provided identity key does not match locally-stored identity key for " + recipient.getId());
+        throw new PaymentsAddressException(PaymentsAddressException.Code.IDENTITY_MISMATCH);
+      }
+
       ProfileCipher           profileCipher           = new ProfileCipher(profileKey);
       byte[]                  decrypted               = profileCipher.decryptWithLength(encryptedPaymentsAddress);
       PaymentAddress          paymentAddress          = PaymentAddress.ADAPTER.decode(decrypted);
-      byte[]                  bytes                   = MobileCoinPublicAddressProfileUtil.verifyPaymentsAddress(paymentAddress, identityKey);
+      byte[]                  bytes                   = MobileCoinPublicAddressProfileUtil.verifyPaymentsAddress(paymentAddress, localIdentityKey != null ? localIdentityKey : remoteIdentityKey);
       MobileCoinPublicAddress mobileCoinPublicAddress = MobileCoinPublicAddress.fromBytes(bytes);
 
       if (mobileCoinPublicAddress == null) {
@@ -226,6 +244,15 @@ public final class ProfileUtil {
       Log.w(TAG, "Could not verify payments address due to bad identity key " + recipient.getId(), e);
       throw new PaymentsAddressException(PaymentsAddressException.Code.INVALID_ADDRESS_SIGNATURE);
     }
+  }
+
+  private static @Nullable IdentityKey getLocalIdentityKey(@NonNull Recipient recipient) {
+    if (!recipient.getHasServiceId()) {
+      return null;
+    }
+
+    IdentityStoreRecord record = SignalDatabase.identities().getIdentityStoreRecord(recipient.requireServiceId());
+    return record != null ? record.getIdentityKey() : null;
   }
 
   private static ProfileKey getProfileKey(@NonNull Recipient recipient) throws IOException {
@@ -366,6 +393,11 @@ public final class ProfileUtil {
                                     @NonNull List<Badge> badges)
       throws IOException
   {
+    if (RemoteConfig.profilesV2()) {
+      ProfileUploadRepository.uploadSync(AppDependencies.getApplication(), profileName, about, aboutEmoji, paymentsAddress, avatar, badges);
+      return;
+    }
+
     List<String> badgeIds = badges.stream()
                                   .filter(Badge::getVisible)
                                   .map(Badge::getId)
@@ -384,7 +416,7 @@ public final class ProfileUtil {
     }
 
     ProfileKey            profileKey = ProfileKeyUtil.getSelfProfileKey();
-    NetworkResult<String> result     = SignalNetwork.profile().setVersionedProfile(SignalStore.account().requireAci(),
+    NetworkResult<String> result     = SignalNetwork.profileApi().setVersionedProfile(SignalStore.account().requireAci(),
                                                                                    profileKey,
                                                                                    profileName.serialize(),
                                                                                    about,
@@ -398,12 +430,12 @@ public final class ProfileUtil {
 
     SignalStore.registration().setHasUploadedProfile(true);
     if (!avatar.keepTheSame) {
-      SignalDatabase.recipients().setProfileAvatar(Recipient.self().getId(), avatarPath, false);
+      SignalDatabase.recipients().setProfileAvatar(Recipient.self().getId(), ProfileAvatarUrl.fromPath(avatarPath), false);
     }
     AppDependencies.getJobManager().add(new RefreshOwnProfileJob());
   }
 
-  private static @Nullable PaymentAddress getSelfPaymentsAddressProtobuf() {
+  public static @Nullable PaymentAddress getSelfPaymentsAddressProtobuf() {
     if (!SignalStore.payments().mobileCoinPaymentsEnabled()) {
       return null;
     } else {

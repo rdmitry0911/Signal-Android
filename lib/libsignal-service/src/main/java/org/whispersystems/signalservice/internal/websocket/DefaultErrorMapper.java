@@ -1,17 +1,20 @@
 package org.whispersystems.signalservice.internal.websocket;
 
+import org.signal.network.websocket.WebsocketResponse;
+
 
 
 import org.whispersystems.signalservice.api.push.exceptions.AuthorizationFailedException;
 import org.whispersystems.signalservice.api.push.exceptions.DeprecatedVersionException;
 import org.whispersystems.signalservice.api.push.exceptions.ExpectationFailedException;
-import org.whispersystems.signalservice.api.push.exceptions.MalformedResponseException;
-import org.whispersystems.signalservice.api.push.exceptions.NonSuccessfulResponseCodeException;
+import org.signal.network.exceptions.MalformedResponseException;
+import org.signal.network.exceptions.NonSuccessfulResponseCodeException;
 import org.whispersystems.signalservice.api.push.exceptions.NotFoundException;
 import org.whispersystems.signalservice.api.push.exceptions.ProofRequiredException;
 import org.whispersystems.signalservice.api.push.exceptions.RateLimitException;
 import org.whispersystems.signalservice.api.push.exceptions.ServerRejectedException;
 import org.whispersystems.signalservice.internal.push.DeviceLimit;
+import org.whispersystems.signalservice.internal.push.RegistrationLockFailure;
 import org.whispersystems.signalservice.internal.push.DeviceLimitExceededException;
 import org.whispersystems.signalservice.internal.push.LockedException;
 import org.whispersystems.signalservice.internal.push.MismatchedDevices;
@@ -20,7 +23,7 @@ import org.whispersystems.signalservice.internal.push.PushServiceSocket;
 import org.whispersystems.signalservice.internal.push.StaleDevices;
 import org.whispersystems.signalservice.internal.push.exceptions.MismatchedDevicesException;
 import org.whispersystems.signalservice.internal.push.exceptions.StaleDevicesException;
-import org.whispersystems.signalservice.internal.util.JsonUtil;
+import org.signal.network.util.JsonUtil;
 import org.whispersystems.signalservice.internal.util.Util;
 
 import java.util.Collections;
@@ -108,17 +111,17 @@ public final class DefaultErrorMapper implements ErrorMapper {
       case 417:
         return new ExpectationFailedException();
       case 423:
-        PushServiceSocket.RegistrationLockFailure accountLockFailure;
+        RegistrationLockFailure accountLockFailure;
         try {
-          accountLockFailure = JsonUtil.fromJsonResponse(body, PushServiceSocket.RegistrationLockFailure.class);
+          accountLockFailure = JsonUtil.fromJsonResponse(body, RegistrationLockFailure.class);
         } catch (MalformedResponseException e) {
           return e;
         }
 
-        return new LockedException(accountLockFailure.length,
-                                   accountLockFailure.timeRemaining,
-                                   accountLockFailure.svr2Credentials,
-                                   accountLockFailure.svr3Credentials);
+        return new LockedException(accountLockFailure.getLength(),
+                                   accountLockFailure.getTimeRemaining(),
+                                   accountLockFailure.getSvr2Credentials(),
+                                   accountLockFailure.getSvr3Credentials());
       case 428:
         ProofRequiredResponse proofRequiredResponse;
         try {

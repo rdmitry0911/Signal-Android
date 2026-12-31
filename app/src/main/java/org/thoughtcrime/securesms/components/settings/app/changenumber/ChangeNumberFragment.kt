@@ -23,32 +23,55 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import androidx.navigation.fragment.findNavController
+import org.signal.appsettings.routes.navigateBack
 import org.signal.core.ui.compose.Buttons
 import org.signal.core.ui.compose.ComposeFragment
 import org.signal.core.ui.compose.DayNightPreviews
 import org.signal.core.ui.compose.Previews
 import org.signal.core.ui.compose.Scaffolds
+import org.signal.remoteconfig.RemoteConfig
 import org.thoughtcrime.securesms.R
+import org.thoughtcrime.securesms.components.settings.app.appSettingsRouter
+import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.util.navigation.safeNavigate
+import kotlin.time.Duration.Companion.milliseconds
+import org.signal.appsettings.R as AppSettingsR
+import org.signal.core.ui.R as CoreUiR
 
 class ChangeNumberFragment : ComposeFragment() {
+
+  private val appSettingsRouter by appSettingsRouter()
 
   @Composable
   override fun FragmentContent() {
     val navController: NavController = remember { findNavController() }
     ChangeNumberScreen(
       onNavigationIconClick = {
-        navController.popBackStack()
+        (appSettingsRouter::onEvent).navigateBack()
       },
       onContinueClick = {
-        navController.safeNavigate(ChangeNumberFragmentDirections.actionChangePhoneNumberFragmentToEnterPhoneNumberChangeFragment())
+        val remainingWaitSeconds = remainingPostRegistrationWaitSeconds()
+        if (remainingWaitSeconds > 0) {
+          ChangeNumberPostRegistrationWaitSheet.show(parentFragmentManager, remainingWaitSeconds)
+        } else {
+          navController.safeNavigate(ChangeNumberFragmentDirections.actionChangePhoneNumberFragmentToEnterPhoneNumberChangeFragment())
+        }
       }
     )
+  }
+
+  private fun remainingPostRegistrationWaitSeconds(): Long {
+    val registeredAt = SignalStore.account.registeredAtTimestamp
+    if (registeredAt <= 0) {
+      return 0
+    }
+    val waitingPeriodSeconds = RemoteConfig.changeNumberPostRegistrationWaitingPeriodSeconds
+    val elapsedSeconds = (System.currentTimeMillis() - registeredAt).milliseconds.inWholeSeconds
+    return (waitingPeriodSeconds - elapsedSeconds).coerceAtLeast(0)
   }
 }
 
@@ -61,7 +84,7 @@ fun ChangeNumberScreen(
     title = "",
     onNavigationClick = onNavigationIconClick,
     navigationIcon = ImageVector.vectorResource(id = R.drawable.ic_arrow_left_24),
-    navigationContentDescription = stringResource(id = R.string.Material3SearchToolbar__close)
+    navigationContentDescription = stringResource(id = CoreUiR.string.CloseButton__content_description)
   ) {
     val scrollState = rememberScrollState()
     Column(
@@ -73,17 +96,16 @@ fun ChangeNumberScreen(
         .padding(horizontal = 32.dp)
     ) {
       Image(
-        painter = painterResource(id = R.drawable.change_number_hero_image),
+        painter = painterResource(id = R.drawable.change_number),
         contentDescription = null,
         modifier = Modifier
           .padding(top = 20.dp)
       )
 
       Text(
-        text = stringResource(id = R.string.AccountSettingsFragment__change_phone_number),
+        text = stringResource(id = AppSettingsR.string.AccountSettingsFragment__change_phone_number),
         style = MaterialTheme.typography.headlineMedium,
         textAlign = TextAlign.Center,
-        fontWeight = FontWeight.Bold,
         modifier = Modifier.padding(top = 24.dp)
       )
 

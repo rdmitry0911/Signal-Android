@@ -43,6 +43,7 @@ interface CallScreenMediator {
   fun enableRingGroup(canRing: Boolean)
   fun showSpeakerViewHint()
   fun hideSpeakerViewHint()
+  fun showScreenShareHint()
   fun showVideoTooltip(): Dismissible
   fun showCameraTooltip(): Dismissible
   fun onCallStateUpdate(callControlsChange: CallControlsChange)
@@ -53,6 +54,8 @@ interface CallScreenMediator {
   fun showWifiToCellularPopupWindow()
   fun showRemoteMuteToast(message: String)
   fun hideMissingPermissionsNotice()
+
+  fun showDialog(callScreenDialogType: CallScreenDialogType)
 
   fun setStatusFromGroupCallState(context: Context, groupCallState: WebRtcViewModel.GroupCallState) {
     when (groupCallState) {

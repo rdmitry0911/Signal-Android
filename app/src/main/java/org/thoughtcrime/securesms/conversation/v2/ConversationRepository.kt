@@ -24,11 +24,18 @@ import io.reactivex.rxjava3.core.Maybe
 import io.reactivex.rxjava3.core.Single
 import io.reactivex.rxjava3.core.SingleEmitter
 import io.reactivex.rxjava3.schedulers.Schedulers
+import kotlinx.coroutines.withContext
+import org.signal.core.models.database.StickerRecord
+import org.signal.core.models.recipients.RecipientId
+import org.signal.core.util.DrawableUtil
 import org.signal.core.util.StreamUtil
 import org.signal.core.util.Util
 import org.signal.core.util.concurrent.MaybeCompat
+import org.signal.core.util.concurrent.SignalDispatchers
 import org.signal.core.util.concurrent.SignalExecutors
 import org.signal.core.util.dp
+import org.signal.core.util.groups.GroupNotAMemberException
+import org.signal.core.util.logTime
 import org.signal.core.util.logging.Log
 import org.signal.paging.PagedData
 import org.signal.paging.PagingConfig
@@ -36,9 +43,9 @@ import org.thoughtcrime.securesms.R
 import org.thoughtcrime.securesms.ShortcutLauncherActivity
 import org.thoughtcrime.securesms.attachments.TombstoneAttachment
 import org.thoughtcrime.securesms.avatar.fallback.FallbackAvatarDrawable
-import org.thoughtcrime.securesms.components.emoji.EmojiStrings
 import org.thoughtcrime.securesms.contactshare.Contact
-import org.thoughtcrime.securesms.contactshare.ContactUtil
+import org.thoughtcrime.securesms.contactshare.quoteText
+import org.thoughtcrime.securesms.contactshare.resolveOrCreateSignalRecipient
 import org.thoughtcrime.securesms.conversation.ConversationMessage
 import org.thoughtcrime.securesms.conversation.mutiselect.MultiselectPart
 import org.thoughtcrime.securesms.conversation.v2.RequestReviewState.GroupReviewState
@@ -61,7 +68,6 @@ import org.thoughtcrime.securesms.database.model.MessageId
 import org.thoughtcrime.securesms.database.model.MessageRecord
 import org.thoughtcrime.securesms.database.model.MmsMessageRecord
 import org.thoughtcrime.securesms.database.model.ReactionRecord
-import org.thoughtcrime.securesms.database.model.StickerRecord
 import org.thoughtcrime.securesms.database.model.databaseprotos.BodyRangeList
 import org.thoughtcrime.securesms.database.model.databaseprotos.MessageExtras
 import org.thoughtcrime.securesms.database.model.databaseprotos.PinnedMessage
@@ -69,7 +75,9 @@ import org.thoughtcrime.securesms.database.model.databaseprotos.PollTerminate
 import org.thoughtcrime.securesms.dependencies.AppDependencies
 import org.thoughtcrime.securesms.dependencies.AppDependencies.databaseObserver
 import org.thoughtcrime.securesms.dependencies.AppDependencies.expiringMessageManager
-import org.thoughtcrime.securesms.groups.GroupNotAMemberException
+import org.thoughtcrime.securesms.groups.ui.GroupChangeFailureReason
+import org.thoughtcrime.securesms.groups.v2.GroupAddMembersResult
+import org.thoughtcrime.securesms.groups.v2.GroupManagementRepository
 import org.thoughtcrime.securesms.jobs.GroupSendJobHelper
 import org.thoughtcrime.securesms.jobs.MultiDeviceViewOnceOpenJob
 import org.thoughtcrime.securesms.jobs.UnpinMessageJob
@@ -85,28 +93,28 @@ import org.thoughtcrime.securesms.mms.Slide
 import org.thoughtcrime.securesms.mms.SlideDeck
 import org.thoughtcrime.securesms.polls.Poll
 import org.thoughtcrime.securesms.profiles.spoofing.ReviewRecipient
-import org.thoughtcrime.securesms.providers.BlobProvider
 import org.thoughtcrime.securesms.recipients.Recipient
-import org.thoughtcrime.securesms.recipients.RecipientId
 import org.thoughtcrime.securesms.recipients.RecipientUtil
 import org.thoughtcrime.securesms.sms.MessageSender
 import org.thoughtcrime.securesms.sms.MessageSender.PreUploadResult
 import org.thoughtcrime.securesms.transport.UndeliverableMessageException
-import org.thoughtcrime.securesms.util.DrawableUtil
+import org.thoughtcrime.securesms.util.AdaptiveBitmapMetrics
 import org.thoughtcrime.securesms.util.GroupUtil
 import org.thoughtcrime.securesms.util.MediaUtil
+import org.thoughtcrime.securesms.util.MessageConstraintsUtil
 import org.thoughtcrime.securesms.util.MessageUtil
 import org.thoughtcrime.securesms.util.SignalLocalMetrics
-import org.thoughtcrime.securesms.util.hasLinkPreview
 import org.thoughtcrime.securesms.util.hasSharedContact
 import org.thoughtcrime.securesms.util.hasTextSlide
 import org.thoughtcrime.securesms.util.isViewOnceMessage
 import org.thoughtcrime.securesms.util.requireTextSlide
+import org.thoughtcrime.securesms.util.shouldDisplayLinkPreview
 import org.whispersystems.signalservice.api.crypto.ContentHint
 import org.whispersystems.signalservice.api.messages.SendMessageResult
 import org.whispersystems.signalservice.api.messages.SignalServiceDataMessage
 import org.whispersystems.signalservice.api.messages.SignalServiceDataMessage.Companion.newBuilder
 import java.io.IOException
+import java.time.ZoneId
 import kotlin.jvm.optionals.getOrNull
 import kotlin.math.max
 import kotlin.time.Duration
@@ -155,13 +163,14 @@ class ConversationRepository(
         metadata.threadSize
       )
       val config = PagingConfig.Builder().setPageSize(25)
-        .setBufferPages(2)
+        .setBufferPages(3)
         .setStartIndex(max(metadata.getStartPosition(), 0))
         .build()
 
       ConversationThreadState(
         items = PagedData.createForObservable(dataSource, config),
-        meta = metadata
+        meta = metadata,
+        sharedContactMessages = dataSource.sharedContactMessages
       )
     }.subscribeOn(Schedulers.io())
   }
@@ -221,6 +230,13 @@ class ConversationRepository(
       if (threadRecipient.isPushV2Group && threadRecipient.groupId.getOrNull()?.isV2 != true) {
         Log.w(TAG, "Missing group id")
         emitter.tryOnError(Exception("Poll terminate failed"))
+        return@create
+      }
+
+      if (threadRecipient.isPushV2Group && !SignalDatabase.groups.isActive(threadRecipient.requireGroupId())) {
+        Log.w(TAG, "Cannot end poll in terminated or inactive group")
+        emitter.tryOnError(Exception("Poll terminate failed"))
+        return@create
       }
 
       val message = OutgoingMessage.pollTerminateMessage(
@@ -265,7 +281,7 @@ class ConversationRepository(
           Log.i(TAG, "Some recipients skipped when sending end poll. Resending to $filterRecipientIds")
           MessageSender.resendGroupMessage(applicationContext, messageRecord, filterRecipientIds)
         } else {
-          SignalDatabase.messages.markAsSent(messageId, true)
+          SignalDatabase.messages.markAsSent(messageId)
         }
         emitter.onComplete()
       } else {
@@ -373,7 +389,7 @@ class ConversationRepository(
           Log.i(TAG, "Some recipients skipped when sending pin message. Resending to $filterRecipientIds")
           MessageSender.resendGroupMessage(applicationContext, messageRecord, filterRecipientIds)
         } else {
-          SignalDatabase.messages.markAsSent(insertResult.messageId, true)
+          SignalDatabase.messages.markAsSent(insertResult.messageId)
         }
         emitter.onComplete()
       } else {
@@ -429,6 +445,50 @@ class ConversationRepository(
         emitter.tryOnError(Exception("Unpin message failed"))
       }
     }.subscribeOn(Schedulers.io())
+  }
+
+  fun setMessageStarred(messageId: Long, starred: Boolean): Completable {
+    return setMessagesStarred(setOf(messageId), starred)
+  }
+
+  fun setMessagesStarred(messageIds: Set<Long>, starred: Boolean): Completable {
+    return Completable.fromAction {
+      SignalDatabase.messages.setStarred(messageIds, starred)
+    }.subscribeOn(Schedulers.io())
+  }
+
+  /**
+   * Restores a minimal placeholder for each already-deleted outgoing message and sends a remote delete for it.
+   */
+  suspend fun deleteLocallyDeletedMessagesForEveryone(messages: List<LocallyDeletedMessage>) {
+    withContext(SignalDispatchers.Default) {
+      val currentTime = System.currentTimeMillis()
+
+      for (message in messages) {
+        if (!MessageConstraintsUtil.isValidRemoteDeleteSend(message.dateSent, currentTime)) {
+          Log.w(TAG, "Message ${message.messageId} is no longer eligible for a remote delete. Skipping.")
+          continue
+        }
+
+        val restored = SignalDatabase.messages.restoreDeletedOutgoingMessage(
+          messageId = message.messageId,
+          threadId = SignalDatabase.threads.getOrCreateThreadIdFor(Recipient.resolved(message.threadRecipientId)),
+          toRecipientId = message.threadRecipientId,
+          dateSent = message.dateSent,
+          dateReceived = message.dateReceived,
+          type = message.type,
+          expiresIn = message.expiresIn,
+          expireStarted = message.expireStarted,
+          expireTimerVersion = message.expireTimerVersion
+        )
+
+        if (restored) {
+          MessageSender.sendRemoteDelete(message.messageId)
+        } else {
+          Log.w(TAG, "Failed to restore message ${message.messageId} for a remote delete.")
+        }
+      }
+    }
   }
 
   private fun applyUniversalExpireTimerIfNecessary(context: Context, recipient: Recipient, outgoingMessage: OutgoingMessage, threadId: Long): OutgoingMessage {
@@ -527,10 +587,56 @@ class ConversationRepository(
     oldConversationRepository.markGiftBadgeRevealed(messageId)
   }
 
+  /** Without a profile key for the subject this invites rather than adds, see [GroupAddMembersResult.Success.newMembersInvited]. */
+  fun addSharedContactToGroup(contact: Contact, groupRecipient: Recipient): Single<GroupAddMembersResult> {
+    return Single.create { emitter ->
+      val recipientId = contact.resolveOrCreateSignalRecipient()
+
+      if (recipientId == null) {
+        Log.w(TAG, "Shared contact does not resolve to a Signal account.")
+        emitter.onSuccess(GroupAddMembersResult.Failure(GroupChangeFailureReason.OTHER))
+      } else {
+        GroupManagementRepository().addMembers(groupRecipient, listOf(recipientId)) { emitter.onSuccess(it) }
+      }
+    }.subscribeOn(Schedulers.io())
+  }
+
   fun getQuotedMessagePosition(threadId: Long, quoteId: Long, authorId: RecipientId): Single<Int> {
     return Single.fromCallable {
       SignalDatabase.messages.getQuotedMessagePosition(threadId, quoteId, authorId)
     }.subscribeOn(Schedulers.io())
+  }
+
+  /**
+   * Where a quoted message sits in the chat with [groupRecipientId], or null if that chat or message no longer exists.
+   */
+  suspend fun getQuotedMessageLocationInGroup(groupRecipientId: RecipientId, quoteId: Long, authorId: RecipientId): QuotedMessageLocation? {
+    return withContext(SignalDispatchers.IO) {
+      val threadId = SignalDatabase.threads.getThreadIdFor(groupRecipientId) ?: return@withContext null
+      val position = SignalDatabase.messages.getQuotedMessagePosition(threadId, quoteId, authorId)
+
+      if (position >= 0) {
+        QuotedMessageLocation(threadId, position)
+      } else {
+        null
+      }
+    }
+  }
+
+  /**
+   * Where [messageRecord] sits in its own chat, or null if that chat or message no longer exists.
+   */
+  suspend fun getMessageLocation(messageRecord: MessageRecord): MessageLocation? {
+    return withContext(SignalDispatchers.IO) {
+      val recipientId = SignalDatabase.threads.getRecipientIdForThreadId(messageRecord.threadId) ?: return@withContext null
+      val position = SignalDatabase.messages.getMessagePositionInConversation(messageRecord.threadId, messageRecord.dateReceived, messageRecord.fromRecipient.id)
+
+      if (position >= 0) {
+        MessageLocation(recipientId, messageRecord.threadId, position)
+      } else {
+        null
+      }
+    }
   }
 
   fun getMessageResultPosition(threadId: Long, receivedTimestamp: Long): Single<Int> {
@@ -583,7 +689,7 @@ class ConversationRepository(
     return Single.fromCallable {
       val recipients = if (groupRecord == null) {
         listOf(recipient)
-      } else if (groupRecord.isV2Group) {
+      } else if (groupRecord.hasV2GroupProperties) {
         groupRecord.requireV2GroupProperties().getMemberRecipients(GroupTable.MemberSet.FULL_MEMBERS_EXCLUDING_SELF)
       } else {
         emptyList()
@@ -634,7 +740,7 @@ class ConversationRepository(
         }
       }
 
-      if (group != null && group.isV2Group) {
+      if (group != null && group.hasV2GroupProperties) {
         val groupId = group.id.requireV2()
         val duplicateRecipients: List<ReviewRecipient> = SignalDatabase.nameCollisions.getCollisionsForThreadRecipientId(group.recipientId)
 
@@ -663,7 +769,7 @@ class ConversationRepository(
         val thumbnailUri = thumbnailSlide.uri ?: return@fromCallable null
 
         val inputStream = PartAuthority.getAttachmentStream(applicationContext, thumbnailUri)
-        val tempUri = BlobProvider.getInstance().forData(inputStream, thumbnailSlide.fileSize)
+        val tempUri = AppDependencies.blobs.forData(inputStream, thumbnailSlide.fileSize)
           .withMimeType(thumbnailSlide.contentType)
           .createForSingleSessionOnDisk(applicationContext)
 
@@ -765,16 +871,9 @@ class ConversationRepository(
 
     return if (messageRecord.isMms && messageRecord.hasSharedContact()) {
       val contact: Contact = (messageRecord as MmsMessageRecord).sharedContacts.first()
-      val displayName: String = ContactUtil.getDisplayName(contact)
-      val body: String = context.getString(R.string.ConversationActivity_quoted_contact_message, EmojiStrings.BUST_IN_SILHOUETTE, displayName)
-      val slideDeck = SlideDeck()
 
-      if (contact.avatarAttachment != null) {
-        slideDeck.addSlide(MediaUtil.getSlideForAttachment(contact.avatarAttachment))
-      }
-
-      slideDeck to body
-    } else if (messageRecord.isMms && messageRecord.hasLinkPreview()) {
+      SlideDeck() to contact.quoteText(context)
+    } else if (messageRecord.isMms && messageRecord.shouldDisplayLinkPreview()) {
       val linkPreview = (messageRecord as MmsMessageRecord).linkPreviews.first()
       val slideDeck = SlideDeck()
 
@@ -808,9 +907,9 @@ class ConversationRepository(
     SignalExecutors.BOUNDED_IO.execute {
       slides
         .mapNotNull(Slide::getUri)
-        .filter(BlobProvider::isAuthority)
+        .filter { AppDependencies.blobs.isAuthority(it) }
         .forEach {
-          BlobProvider.getInstance().delete(applicationContext, it)
+          AppDependencies.blobs.delete(applicationContext, it)
         }
     }
   }
@@ -826,10 +925,26 @@ class ConversationRepository(
     AppDependencies.expiringMessageManager.scheduleDeletion(expirationInfos)
   }
 
-  fun getEarliestMessageSentDate(threadId: Long): Single<Long> {
+  fun getDaysWithMessages(threadId: Long): Single<Set<Long>> {
     return Single
-      .fromCallable { SignalDatabase.messages.getEarliestMessageSentDate(threadId) }
+      .fromCallable {
+        logTime(TAG, "days-with-messages", decimalPlaces = 1) {
+          SignalDatabase.messages.getDaysWithMessages(threadId, ZoneId.systemDefault())
+        }
+      }
       .subscribeOn(Schedulers.io())
+  }
+
+  fun collapseEvents(messageId: Long) {
+    SignalDatabase.messages.collapseEvents(messageId)
+  }
+
+  fun collapseAllEvents() {
+    SignalDatabase.messages.collapseAllEvents()
+  }
+
+  fun expandEvents(messageId: Long) {
+    SignalDatabase.messages.expandEvents(messageId)
   }
 
   /**
@@ -869,9 +984,9 @@ class ConversationRepository(
       override fun transformToFinalBitmap(): Single<Bitmap> {
         return Single.create {
           val bitmap = if (Build.VERSION.SDK_INT <= 25) {
-            DrawableUtil.wrapBitmapForShortcutInfo(DrawableUtil.toBitmap(drawable, SHORTCUT_ICON_SIZE, SHORTCUT_ICON_SIZE))
+            AdaptiveBitmapMetrics.wrapBitmap(DrawableUtil.toBitmap(drawable, SHORTCUT_ICON_SIZE, SHORTCUT_ICON_SIZE))
           } else {
-            DrawableUtil.wrapBitmapForShortcutInfo(drawable.toBitmap(SHORTCUT_ICON_SIZE, SHORTCUT_ICON_SIZE))
+            AdaptiveBitmapMetrics.wrapBitmap(drawable.toBitmap(SHORTCUT_ICON_SIZE, SHORTCUT_ICON_SIZE))
           }
           it.setCancellable {
             bitmap.recycle()
@@ -884,7 +999,7 @@ class ConversationRepository(
     class BitmapResult(private val bitmap: Bitmap) : ContactPhotoResult {
       override fun transformToFinalBitmap(): Single<Bitmap> {
         return Single.create {
-          val bitmap = DrawableUtil.wrapBitmapForShortcutInfo(bitmap)
+          val bitmap = AdaptiveBitmapMetrics.wrapBitmap(bitmap)
           it.setCancellable {
             bitmap.recycle()
           }
@@ -899,5 +1014,16 @@ class ConversationRepository(
   data class MessageCounts(
     val unread: Int,
     val mentions: Int
+  )
+
+  data class QuotedMessageLocation(
+    val threadId: Long,
+    val position: Int
+  )
+
+  data class MessageLocation(
+    val recipientId: RecipientId,
+    val threadId: Long,
+    val position: Int
   )
 }

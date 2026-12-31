@@ -13,7 +13,11 @@ import android.widget.Toast;
 import androidx.activity.result.contract.ActivityResultContract;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 
+import org.signal.core.util.concurrent.SignalExecutors;
 import org.signal.core.util.concurrent.SimpleTask;
 import org.signal.core.util.logging.Log;
 import org.thoughtcrime.securesms.BuildConfig;
@@ -54,6 +58,13 @@ public class RecaptchaProofActivity extends PassphraseRequiredActivity {
     requireSupportActionBar().setDisplayHomeAsUpEnabled(true);
     requireSupportActionBar().setTitle(R.string.RecaptchaProofActivity_complete_verification);
 
+    // Insets are re-dispatched by appcompat's ActionBarOverlayLayout with the action bar height folded into the top inset.
+    ViewCompat.setOnApplyWindowInsetsListener(findViewById(android.R.id.content), (v, insets) -> {
+      Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars());
+      v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+      return WindowInsetsCompat.CONSUMED;
+    });
+
     WebView webView = findViewById(R.id.recaptcha_webview);
     webView.getSettings().setJavaScriptEnabled(true);
     webView.clearCache(true);
@@ -69,6 +80,7 @@ public class RecaptchaProofActivity extends PassphraseRequiredActivity {
       }
     });
 
+    SignalStore.misc().setCaptchaLastViewedAt(System.currentTimeMillis());
     webView.loadUrl(BuildConfig.RECAPTCHA_PROOF_URL);
   }
 
@@ -99,8 +111,7 @@ public class RecaptchaProofActivity extends PassphraseRequiredActivity {
       try {
         for (int i = 0; i < 3; i++) {
           try {
-            NetworkResultUtil.toBasicLegacy(SignalNetwork.rateLimitChallenge().submitCaptchaChallenge(challenge, token));
-            RateLimitUtil.retryAllRateLimitedMessages(this);
+            NetworkResultUtil.toBasicLegacy(SignalNetwork.rateLimitChallengeApi().submitCaptchaChallenge(challenge, token));
             Log.i(TAG, "Successfully completed reCAPTCHA.");
             return new TokenResult(true, true);
           } catch (IOException e) {
@@ -112,7 +123,7 @@ public class RecaptchaProofActivity extends PassphraseRequiredActivity {
           }
         }
       } catch (IOException e) {
-        Log.w(TAG, "Terminal failure during submission. Will clear state. May get a 428 later.", e);
+        Log.w(TAG, "Terminal failure during submission. Will clear state and retry rate-limited messages to get a new challenge.", e);
         return new TokenResult(true, false);
       }
 
@@ -123,6 +134,7 @@ public class RecaptchaProofActivity extends PassphraseRequiredActivity {
       if (result.clearState) {
         Log.i(TAG, "Considering the response sufficient to clear the slate.");
         SignalStore.rateLimit().onProofAccepted();
+        SignalExecutors.BOUNDED.execute(RateLimitUtil::retryAllRateLimitedMessages);
         setResult(RESULT_OK);
       }
 

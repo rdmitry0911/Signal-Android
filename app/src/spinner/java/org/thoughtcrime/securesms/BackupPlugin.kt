@@ -5,28 +5,27 @@
 
 package org.thoughtcrime.securesms
 
+import arrow.core.Either
+import kotlinx.coroutines.runBlocking
 import okio.ByteString
+import org.signal.archive.proto.AccountData
+import org.signal.archive.proto.BackupDebugInfo
+import org.signal.archive.proto.FilePointer
+import org.signal.archive.stream.EncryptedBackupReader
 import org.signal.core.util.bytes
 import org.signal.core.util.decodeOrNull
 import org.signal.core.util.logging.Log
 import org.signal.libsignal.zkgroup.profiles.ProfileKey
+import org.signal.network.api.SvrBApi
 import org.signal.spinner.Plugin
 import org.signal.spinner.PluginResult
 import org.thoughtcrime.securesms.backup.v2.BackupRepository
 import org.thoughtcrime.securesms.backup.v2.local.SnapshotFileSystem
-import org.thoughtcrime.securesms.backup.v2.proto.AccountData
-import org.thoughtcrime.securesms.backup.v2.proto.BackupDebugInfo
-import org.thoughtcrime.securesms.backup.v2.proto.FilePointer
-import org.thoughtcrime.securesms.backup.v2.stream.EncryptedBackupReader
 import org.thoughtcrime.securesms.dependencies.AppDependencies
 import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.net.SignalNetwork
-import org.thoughtcrime.securesms.providers.BlobProvider
 import org.thoughtcrime.securesms.recipients.Recipient
-import org.whispersystems.signalservice.api.NetworkResult
-import org.whispersystems.signalservice.api.svr.SvrBApi
 import java.io.IOException
-import java.lang.StringBuilder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -57,13 +56,13 @@ class BackupPlugin : Plugin {
 
   private fun getSelectedRemoteBackup(): String {
     Log.d(TAG, "Downloading file...")
-    val tempBackupFile = BlobProvider.getInstance().forNonAutoEncryptingSingleSessionOnDisk(AppDependencies.application)
+    val tempBackupFile = AppDependencies.blobs.forNonAutoEncryptingSingleSessionOnDisk(AppDependencies.application)
 
     when (val result = BackupRepository.downloadBackupFile(tempBackupFile)) {
-      is NetworkResult.Success -> Log.i(TAG, "Download successful")
-      else -> {
-        Log.w(TAG, "Failed to download backup file", result.getCause())
-        return result.getCause().toString()
+      is Either.Right -> Log.i(TAG, "Download successful")
+      is Either.Left -> {
+        Log.w(TAG, "Failed to download backup file", result.value.cause)
+        return result.value.toString()
       }
     }
 
@@ -72,18 +71,18 @@ class BackupPlugin : Plugin {
       return "Failed to read forward secrecy metadata!"
     }
 
-    val svrBAuth = when (val result = BackupRepository.getSvrBAuth()) {
-      is NetworkResult.Success -> result.result
-      else -> return "Failed to read forward secrecy metadata!"
+    val svrBAuth = when (val result = runBlocking { SignalNetwork.archiveService.getSvrBAuth() }) {
+      is Either.Right -> result.value
+      is Either.Left -> return "Failed to read forward secrecy metadata!"
     }
 
-    val forwardSecrecyToken = when (val result = SignalNetwork.svrB.restore(svrBAuth, SignalStore.backup.messageBackupKey, forwardSecrecyMetadata)) {
+    val forwardSecrecyToken = when (val result = SignalNetwork.svrBApi.restore(svrBAuth, SignalStore.backup.messageBackupKey, forwardSecrecyMetadata)) {
       is SvrBApi.RestoreResult.Success -> result.data.forwardSecrecyToken
       else -> return "Failed to read forward secrecy metadata! $result"
     }
 
     val self = Recipient.self()
-    val selfData = BackupRepository.SelfData(self.aci.get(), self.pni.get(), self.e164.get(), ProfileKey(self.profileKey))
+    val selfData = BackupRepository.SelfData(self.aci.get(), self.pni.orElse(null), self.e164.orElse(null), ProfileKey(self.profileKey))
 
     val backupKey = SignalStore.backup.messageBackupKey
 
@@ -117,7 +116,7 @@ class BackupPlugin : Plugin {
     val snapshotFS = SnapshotFileSystem(AppDependencies.application, snapshot.file)
 
     val self = Recipient.self()
-    val selfData = BackupRepository.SelfData(self.aci.get(), self.pni.get(), self.e164.get(), ProfileKey(self.profileKey))
+    val selfData = BackupRepository.SelfData(self.aci.get(), self.pni.orElse(null), self.e164.orElse(null), ProfileKey(self.profileKey))
 
     val backupKey = SignalStore.backup.messageBackupKey
 
@@ -205,7 +204,7 @@ class BackupPlugin : Plugin {
         }
         frame.recipient != null -> {
           totalRecipients++
-          val recipient = frame.recipient
+          val recipient = frame.recipient!!
           recipientNames[recipient.id] = extractRecipientName(recipient)
 
           when {
@@ -218,7 +217,7 @@ class BackupPlugin : Plugin {
           }
         }
         frame.chat != null -> {
-          val chat = frame.chat
+          val chat = frame.chat!!
           chatInfos[chat.id] = ChatInfo(
             chatId = chat.id,
             recipientId = chat.recipientId,
@@ -234,7 +233,7 @@ class BackupPlugin : Plugin {
           }
         }
         frame.chatItem != null -> {
-          val item = frame.chatItem
+          val item = frame.chatItem!!
           chatInfos[item.chatId]?.let { chatInfo ->
             chatInfo.messageCount++
             chatInfo.attachmentCount += item.standardMessage?.attachments?.size ?: 0
@@ -319,7 +318,7 @@ class BackupPlugin : Plugin {
     counters.total++
 
     // Check for plaintextHash
-    val hasPlaintextHash = filePointer.locatorInfo?.plaintextHash != null && filePointer.locatorInfo.plaintextHash.size > 0
+    val hasPlaintextHash = filePointer.locatorInfo?.plaintextHash != null && filePointer.locatorInfo?.plaintextHash!!.size > 0
     if (hasPlaintextHash) {
       counters.withPlaintextHash++
     } else {
@@ -328,7 +327,7 @@ class BackupPlugin : Plugin {
     }
 
     // Check for localKey
-    val hasLocalKey = filePointer.locatorInfo?.localKey != null && filePointer.locatorInfo.localKey.size > 0
+    val hasLocalKey = filePointer.locatorInfo?.localKey != null && filePointer.locatorInfo?.localKey!!.size > 0
     if (hasLocalKey) {
       counters.withLocalKey++
     } else {
@@ -399,6 +398,7 @@ class BackupPlugin : Plugin {
         <tr><td><strong>Username</strong></td><td>${account.username ?: "N/A"}</td></tr>
         <tr><td><strong>Profile Key</strong></td><td>${formatBytes(account.profileKey)}</td></tr>
         <tr><td><strong>Avatar URL Path</strong></td><td>${account.avatarUrlPath.ifEmpty { "N/A" }}</td></tr>
+        <tr><td><strong>Avatar URL</strong></td><td>${account.avatarUrl.ifEmpty { "N/A" }}</td></tr>
         <tr><td><strong>Bio Text</strong></td><td>${account.bioText.ifEmpty { "N/A" }}</td></tr>
         <tr><td><strong>Bio Emoji</strong></td><td>${account.bioEmoji.ifEmpty { "N/A" }}</td></tr>
       </table>
@@ -527,12 +527,12 @@ class BackupPlugin : Plugin {
     """.trimIndent()
   }
 
-  private fun extractRecipientName(recipient: org.thoughtcrime.securesms.backup.v2.proto.Recipient?): String {
+  private fun extractRecipientName(recipient: org.signal.archive.proto.Recipient?): String {
     if (recipient == null) return "Unknown"
 
     return when {
       recipient.contact != null -> {
-        val contact = recipient.contact
+        val contact = recipient.contact!!
         val name = buildString {
           if (contact.profileGivenName?.isNotEmpty() == true) {
             append(contact.profileGivenName)
@@ -540,9 +540,9 @@ class BackupPlugin : Plugin {
               append(" ${contact.profileFamilyName}")
             }
           } else if (contact.nickname?.given?.isNotEmpty() == true) {
-            append(contact.nickname.given)
-            if (contact.nickname.family.isNotEmpty()) {
-              append(" ${contact.nickname.family}")
+            append(contact.nickname!!.given)
+            if (contact.nickname!!.family.isNotEmpty()) {
+              append(" ${contact.nickname!!.family}")
             }
           } else if (contact.e164 != null) {
             append("+${contact.e164}")
@@ -553,7 +553,7 @@ class BackupPlugin : Plugin {
         name
       }
       recipient.group != null -> {
-        val group = recipient.group
+        val group = recipient.group!!
         group.snapshot?.title?.title ?: "Group ${recipient.id}"
       }
       recipient.self != null -> "Self"

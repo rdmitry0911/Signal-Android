@@ -4,20 +4,30 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
 import android.text.TextUtils
+import androidx.annotation.VisibleForTesting
 import androidx.annotation.WorkerThread
 import androidx.core.content.contentValuesOf
+import com.bumptech.glide.Glide
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import okio.ByteString
 import org.intellij.lang.annotations.Language
+import org.signal.core.database.SqlUtil
+import org.signal.core.database.SqlUtil.appendArg
+import org.signal.core.database.SqlUtil.buildArgs
+import org.signal.core.database.SqlUtil.buildCaseInsensitiveGlobPattern
+import org.signal.core.database.SqlUtil.buildCollectionQuery
+import org.signal.core.database.delete
+import org.signal.core.database.exists
+import org.signal.core.database.select
+import org.signal.core.database.update
+import org.signal.core.database.withinTransaction
 import org.signal.core.models.ServiceId
 import org.signal.core.models.ServiceId.ACI
 import org.signal.core.models.ServiceId.PNI
-import org.signal.core.util.SqlUtil
-import org.signal.core.util.SqlUtil.appendArg
-import org.signal.core.util.SqlUtil.buildArgs
-import org.signal.core.util.SqlUtil.buildCaseInsensitiveGlobPattern
-import org.signal.core.util.SqlUtil.buildCollectionQuery
-import org.signal.core.util.delete
-import org.signal.core.util.exists
+import org.signal.core.models.recipients.RecipientId
+import org.signal.core.util.ThreadUtil
+import org.signal.core.util.concurrent.SignalDispatchers
 import org.signal.core.util.isAbsent
 import org.signal.core.util.logging.Log
 import org.signal.core.util.optionalString
@@ -31,12 +41,9 @@ import org.signal.core.util.requireBlob
 import org.signal.core.util.requireBoolean
 import org.signal.core.util.requireInt
 import org.signal.core.util.requireLong
+import org.signal.core.util.requireNonNullBlob
 import org.signal.core.util.requireNonNullString
 import org.signal.core.util.requireString
-import org.signal.core.util.select
-import org.signal.core.util.toInt
-import org.signal.core.util.update
-import org.signal.core.util.withinTransaction
 import org.signal.libsignal.zkgroup.InvalidInputException
 import org.signal.libsignal.zkgroup.groups.GroupMasterKey
 import org.signal.libsignal.zkgroup.groups.GroupSecretParams
@@ -61,8 +68,9 @@ import org.thoughtcrime.securesms.groups.memberlabel.MemberLabel
 import org.thoughtcrime.securesms.groups.v2.processing.GroupsV2StateProcessor
 import org.thoughtcrime.securesms.jobs.RequestGroupV2InfoJob
 import org.thoughtcrime.securesms.keyvalue.SignalStore
+import org.thoughtcrime.securesms.profiles.AvatarHelper
 import org.thoughtcrime.securesms.recipients.Recipient
-import org.thoughtcrime.securesms.recipients.RecipientId
+import org.thoughtcrime.securesms.recipients.RecipientIds
 import org.whispersystems.signalservice.api.groupsv2.DecryptedGroupUtil
 import org.whispersystems.signalservice.api.groupsv2.GroupChangeReconstruct
 import org.whispersystems.signalservice.api.groupsv2.ReceivedGroupSendEndorsements
@@ -71,10 +79,12 @@ import org.whispersystems.signalservice.api.groupsv2.findPendingByServiceId
 import org.whispersystems.signalservice.api.groupsv2.findRequestingByAci
 import org.whispersystems.signalservice.api.groupsv2.toAciList
 import org.whispersystems.signalservice.api.groupsv2.toAciListWithUnknowns
+import org.whispersystems.signalservice.api.groupsv2.toDeletedDataTombstone
 import org.whispersystems.signalservice.api.messages.SignalServiceAttachmentPointer
 import org.whispersystems.signalservice.api.messages.SignalServiceAttachmentRemoteId
 import org.whispersystems.signalservice.api.push.DistributionId
 import java.io.Closeable
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Instant
 import java.util.Optional
@@ -103,7 +113,8 @@ class GroupTable(context: Context?, databaseHelper: SignalDatabase?) :
     const val AVATAR_CONTENT_TYPE = "avatar_content_type"
     const val AVATAR_DIGEST = "avatar_digest"
     const val TIMESTAMP = "timestamp"
-    const val ACTIVE = "active"
+    const val IS_MEMBER = "active"
+    const val TERMINATED_BY = "terminated_by"
     const val MMS = "mms"
     const val EXPECTED_V2_ID = "expected_v2_id"
     const val UNMIGRATED_V1_MEMBERS = "unmigrated_v1_members"
@@ -111,6 +122,7 @@ class GroupTable(context: Context?, databaseHelper: SignalDatabase?) :
     const val SHOW_AS_STORY_STATE = "show_as_story_state"
     const val LAST_FORCE_UPDATE_TIMESTAMP = "last_force_update_timestamp"
     const val GROUP_SEND_ENDORSEMENTS_EXPIRATION = "group_send_endorsements_expiration"
+    const val V2_VERIFIED_NAME_HASH = "verified_name_hash"
 
     /** 32 bytes serialized [GroupMasterKey]  */
     const val V2_MASTER_KEY = "master_key"
@@ -124,26 +136,28 @@ class GroupTable(context: Context?, databaseHelper: SignalDatabase?) :
     @JvmField
     val CREATE_TABLE = """
       CREATE TABLE $TABLE_NAME (
-        $ID INTEGER PRIMARY KEY, 
-        $GROUP_ID TEXT NOT NULL UNIQUE, 
+        $ID INTEGER PRIMARY KEY,
+        $GROUP_ID TEXT NOT NULL UNIQUE,
         $RECIPIENT_ID INTEGER NOT NULL UNIQUE REFERENCES ${RecipientTable.TABLE_NAME} (${RecipientTable.ID}) ON DELETE CASCADE,
         $TITLE TEXT DEFAULT NULL,
-        $AVATAR_ID INTEGER DEFAULT 0, 
+        $AVATAR_ID INTEGER DEFAULT 0,
         $AVATAR_KEY BLOB DEFAULT NULL,
-        $AVATAR_CONTENT_TYPE TEXT DEFAULT NULL, 
-        $AVATAR_DIGEST BLOB DEFAULT NULL, 
+        $AVATAR_CONTENT_TYPE TEXT DEFAULT NULL,
+        $AVATAR_DIGEST BLOB DEFAULT NULL,
         $TIMESTAMP INTEGER DEFAULT 0,
-        $ACTIVE INTEGER DEFAULT 1,
-        $MMS INTEGER DEFAULT 0, 
-        $V2_MASTER_KEY BLOB DEFAULT NULL, 
-        $V2_REVISION BLOB DEFAULT NULL, 
-        $V2_DECRYPTED_GROUP BLOB DEFAULT NULL, 
-        $EXPECTED_V2_ID TEXT UNIQUE DEFAULT NULL, 
-        $UNMIGRATED_V1_MEMBERS TEXT DEFAULT NULL, 
-        $DISTRIBUTION_ID TEXT UNIQUE DEFAULT NULL, 
-        $SHOW_AS_STORY_STATE INTEGER DEFAULT ${ShowAsStoryState.IF_ACTIVE.code}, 
+        $IS_MEMBER INTEGER DEFAULT 1,
+        $MMS INTEGER DEFAULT 0,
+        $V2_MASTER_KEY BLOB DEFAULT NULL,
+        $V2_REVISION BLOB DEFAULT NULL,
+        $V2_DECRYPTED_GROUP BLOB DEFAULT NULL,
+        $EXPECTED_V2_ID TEXT UNIQUE DEFAULT NULL,
+        $UNMIGRATED_V1_MEMBERS TEXT DEFAULT NULL,
+        $DISTRIBUTION_ID TEXT UNIQUE DEFAULT NULL,
+        $SHOW_AS_STORY_STATE INTEGER DEFAULT ${ShowAsStoryState.IF_ACTIVE.code},
         $LAST_FORCE_UPDATE_TIMESTAMP INTEGER DEFAULT 0,
-        $GROUP_SEND_ENDORSEMENTS_EXPIRATION INTEGER DEFAULT 0
+        $GROUP_SEND_ENDORSEMENTS_EXPIRATION INTEGER DEFAULT 0,
+        $TERMINATED_BY INTEGER DEFAULT 0,
+        $V2_VERIFIED_NAME_HASH BLOB DEFAULT NULL
       )
     """
 
@@ -160,11 +174,13 @@ class GroupTable(context: Context?, databaseHelper: SignalDatabase?) :
       AVATAR_CONTENT_TYPE,
       AVATAR_DIGEST,
       TIMESTAMP,
-      ACTIVE,
+      IS_MEMBER,
+      TERMINATED_BY,
       MMS,
       V2_MASTER_KEY,
       V2_REVISION,
       V2_DECRYPTED_GROUP,
+      V2_VERIFIED_NAME_HASH,
       LAST_FORCE_UPDATE_TIMESTAMP,
       GROUP_SEND_ENDORSEMENTS_EXPIRATION
     )
@@ -175,6 +191,11 @@ class GroupTable(context: Context?, databaseHelper: SignalDatabase?) :
       .toList()
 
     val CREATE_TABLES = arrayOf(CREATE_TABLE, MembershipTable.CREATE_TABLE)
+
+    @JvmStatic
+    fun computeVerifiedNameHash(title: String?): ByteArray? {
+      return title?.let { MessageDigest.getInstance("SHA-256").digest(it.toByteArray(Charsets.UTF_8)) }
+    }
   }
 
   class MembershipTable(context: Context, databaseHelper: SignalDatabase) : DatabaseTable(context, databaseHelper) {
@@ -338,22 +359,23 @@ class GroupTable(context: Context?, databaseHelper: SignalDatabase?) :
     return noMetadata && noMembers
   }
 
-  fun queryGroupsByMemberName(inputQuery: String): Cursor {
+  fun queryGroupsByMemberName(inputQuery: String, limit: Int): Cursor {
     val subquery = recipients.getAllContactsSubquery(inputQuery, RecipientTable.IncludeSelfMode.IncludeWithoutRemap)
     val statement = """
-      SELECT 
-        DISTINCT $TABLE_NAME.*, 
+      SELECT
+        DISTINCT $TABLE_NAME.*,
         GROUP_CONCAT(${MembershipTable.TABLE_NAME}.${MembershipTable.RECIPIENT_ID}) as $MEMBER_GROUP_CONCAT,
         ${ThreadTable.TABLE_NAME}.${ThreadTable.DATE} as $THREAD_DATE
-      FROM $TABLE_NAME          
+      FROM $TABLE_NAME
       INNER JOIN ${MembershipTable.TABLE_NAME} ON ${MembershipTable.TABLE_NAME}.${MembershipTable.GROUP_ID} = $TABLE_NAME.$GROUP_ID
       INNER JOIN ${ThreadTable.TABLE_NAME} ON ${ThreadTable.TABLE_NAME}.${ThreadTable.RECIPIENT_ID} = $TABLE_NAME.$RECIPIENT_ID
-      WHERE $TABLE_NAME.$ACTIVE = 1 AND ${MembershipTable.TABLE_NAME}.${MembershipTable.RECIPIENT_ID} IN (${subquery.where})
+      WHERE $TABLE_NAME.$IS_MEMBER = 1 AND $TABLE_NAME.$TERMINATED_BY = 0 AND ${MembershipTable.TABLE_NAME}.${MembershipTable.RECIPIENT_ID} IN (${subquery.where})
       GROUP BY ${MembershipTable.TABLE_NAME}.${MembershipTable.GROUP_ID}
       ORDER BY $TITLE COLLATE NOCASE ASC
+      LIMIT ?
     """
 
-    return databaseHelper.signalReadableDatabase.query(statement, subquery.whereArgs)
+    return databaseHelper.signalReadableDatabase.query(statement, subquery.whereArgs + limit.toString())
   }
 
   fun queryGroupsByTitle(inputQuery: String, includeInactive: Boolean, excludeV1: Boolean, excludeMms: Boolean): Reader {
@@ -404,9 +426,9 @@ class GroupTable(context: Context?, databaseHelper: SignalDatabase?) :
     }
 
     query = if (includeInactive) {
-      "($searchQuery) AND ($TABLE_NAME.$ACTIVE = ? OR $TABLE_NAME.$RECIPIENT_ID IN (SELECT ${ThreadTable.RECIPIENT_ID} FROM ${ThreadTable.TABLE_NAME} WHERE ${ThreadTable.TABLE_NAME}.${ThreadTable.ACTIVE} = 1))"
+      "($searchQuery) AND ($TABLE_NAME.$IS_MEMBER = ? OR $TABLE_NAME.$RECIPIENT_ID IN (SELECT ${ThreadTable.RECIPIENT_ID} FROM ${ThreadTable.TABLE_NAME} WHERE ${ThreadTable.TABLE_NAME}.${ThreadTable.ACTIVE} = 1))"
     } else {
-      "($searchQuery) AND $TABLE_NAME.$ACTIVE = ?"
+      "($searchQuery) AND $TABLE_NAME.$IS_MEMBER = ? AND $TABLE_NAME.$TERMINATED_BY = 0"
     }
 
     queryArgs = buildArgs(*searchTokens.toTypedArray(), 1)
@@ -495,8 +517,11 @@ class GroupTable(context: Context?, databaseHelper: SignalDatabase?) :
     }
 
     if (!includeInactive) {
-      query += " AND $TABLE_NAME.$ACTIVE = ?"
+      query += " AND $TABLE_NAME.$IS_MEMBER = ?"
       args = appendArg(args, "1")
+
+      query += " AND $TABLE_NAME.$TERMINATED_BY = ?"
+      args = appendArg(args, "0")
     }
 
     return readableDatabase
@@ -506,31 +531,78 @@ class GroupTable(context: Context?, databaseHelper: SignalDatabase?) :
       }
   }
 
+  @WorkerThread
+  fun getGroupsWithExactMembers(memberIds: Set<RecipientId>): List<GroupRecord> {
+    if (memberIds.isEmpty()) return emptyList()
+
+    val selfId = Recipient.self().id
+    val expectedMembers = if (selfId in memberIds) memberIds else memberIds + selfId
+
+    return getGroupsContainingMember(selfId, pushOnly = true, includeInactive = false)
+      .filter { it.members.toSet() == expectedMembers }
+  }
+
   fun getGroups(): Reader {
     val cursor = readableDatabase.query(joinedGroupSelect())
     return Reader(cursor)
   }
 
-  fun getInactiveGroups(): Reader {
-    val query = SqlUtil.buildQuery("$TABLE_NAME.$ACTIVE = ?", false.toInt())
-    val select = "${joinedGroupSelect()} WHERE ${query.where}"
+  /**
+   * V2 groups that have not been terminated, ordered like the conversation list with inactive groups last.
+   */
+  @WorkerThread
+  fun getV2GroupsForRefresh(includeInactive: Boolean, limit: Int? = null): List<GroupRecord> {
+    val memberClause = if (includeInactive) "" else "AND $TABLE_NAME.$IS_MEMBER = 1"
+    val limitClause = if (limit != null) "LIMIT $limit" else ""
 
-    return Reader(readableDatabase.query(select, query.whereArgs))
+    //language=sql
+    val query = """
+      ${joinedGroupSelect()}
+      LEFT JOIN ${ThreadTable.TABLE_NAME} ON $TABLE_NAME.$RECIPIENT_ID = ${ThreadTable.TABLE_NAME}.${ThreadTable.RECIPIENT_ID}
+      WHERE $TABLE_NAME.$V2_MASTER_KEY IS NOT NULL AND $TABLE_NAME.$TERMINATED_BY = 0 $memberClause
+      ORDER BY
+        $TABLE_NAME.$IS_MEMBER DESC,
+        ${ThreadTable.TABLE_NAME}.${ThreadTable.PINNED_ORDER} IS NULL,
+        ${ThreadTable.TABLE_NAME}.${ThreadTable.PINNED_ORDER} ASC,
+        ${ThreadTable.TABLE_NAME}.${ThreadTable.DATE} DESC
+      $limitClause
+    """
+
+    return readableDatabase
+      .rawQuery(query, null)
+      .readToList(predicate = { it.hasV2GroupProperties }) { cursor -> getGroup(cursor).get() }
   }
 
   fun getActiveGroupCount(): Int {
     return readableDatabase
       .select("COUNT(*)")
       .from(TABLE_NAME)
-      .where("$ACTIVE = ?", 1)
+      .where("$IS_MEMBER = ? AND $TERMINATED_BY = ?", 1, 0)
       .run()
       .readToSingleInt(0)
+  }
+
+  fun setTerminatedBy(groupId: GroupId, recipientId: RecipientId) {
+    writableDatabase
+      .update(TABLE_NAME)
+      .values(TERMINATED_BY to recipientId.serialize())
+      .where("$GROUP_ID = ?", groupId)
+      .run()
+  }
+
+  fun setVerifiedGroupNameHash(groupId: GroupId.V2, verifiedNameHash: ByteArray?) {
+    writableDatabase
+      .update(TABLE_NAME)
+      .values(V2_VERIFIED_NAME_HASH to verifiedNameHash)
+      .where("$GROUP_ID = ?", groupId)
+      .run()
   }
 
   @WorkerThread
   fun getGroupMemberIds(groupId: GroupId, memberSet: MemberSet): List<RecipientId> {
     return if (groupId.isV2) {
       getGroup(groupId)
+        .filter { it.hasV2GroupProperties }
         .map { it.requireV2GroupProperties().getMemberRecipientIds(memberSet) }
         .orElse(emptyList())
     } else {
@@ -542,10 +614,35 @@ class GroupTable(context: Context?, databaseHelper: SignalDatabase?) :
     }
   }
 
+  /**
+   * Members of the group other than self whose stored [capability] is not supported, including unknown. [capability] is a
+   * position from [RecipientTable.Capabilities].
+   */
+  @WorkerThread
+  fun getMembersWithoutCapability(groupId: GroupId.V2, capability: Int): List<RecipientId> {
+    val shift = capability * RecipientTable.Capabilities.BIT_LENGTH
+    val mask = (1 shl RecipientTable.Capabilities.BIT_LENGTH) - 1
+    val supported = Recipient.Capability.SUPPORTED.serialize()
+
+    val query = """
+      SELECT ${MembershipTable.TABLE_NAME}.${MembershipTable.RECIPIENT_ID}
+      FROM ${MembershipTable.TABLE_NAME}
+      INNER JOIN ${RecipientTable.TABLE_NAME} ON ${RecipientTable.TABLE_NAME}.${RecipientTable.ID} = ${MembershipTable.TABLE_NAME}.${MembershipTable.RECIPIENT_ID}
+      WHERE ${MembershipTable.TABLE_NAME}.${MembershipTable.GROUP_ID} = ?
+        AND ${MembershipTable.TABLE_NAME}.${MembershipTable.RECIPIENT_ID} != ?
+        AND ((${RecipientTable.TABLE_NAME}.${RecipientTable.CAPABILITIES} >> $shift) & $mask) != $supported
+    """
+
+    return readableDatabase
+      .rawQuery(query, buildArgs(groupId, Recipient.self().id))
+      .readToList { RecipientId.from(it.requireLong(MembershipTable.RECIPIENT_ID)) }
+  }
+
   @WorkerThread
   fun getGroupMembers(groupId: GroupId, memberSet: MemberSet): List<Recipient> {
     return if (groupId.isV2) {
       getGroup(groupId)
+        .filter { it.hasV2GroupProperties }
         .map { it.requireV2GroupProperties().getMemberRecipients(memberSet) }
         .orElse(emptyList())
     } else {
@@ -566,10 +663,10 @@ class GroupTable(context: Context?, databaseHelper: SignalDatabase?) :
   fun getGroupInviter(groupId: GroupId): Recipient? {
     val groupRecord: Optional<GroupRecord> = getGroup(groupId)
 
-    if (groupRecord.isPresent && groupRecord.get().isV2Group) {
+    if (groupRecord.isPresent && groupRecord.get().hasV2GroupProperties) {
       val pendingMembers: List<DecryptedPendingMember> = groupRecord.get().requireV2GroupProperties().decryptedGroup.pendingMembers
       val invitedByAci: ByteString? = DecryptedGroupUtil.findPendingByServiceId(pendingMembers, Recipient.self().requireAci())
-        .or { DecryptedGroupUtil.findPendingByServiceId(pendingMembers, Recipient.self().requirePni()) }
+        .or { Recipient.self().pni.flatMap { pni -> DecryptedGroupUtil.findPendingByServiceId(pendingMembers, pni) } }
         .map { it.addedByAci }
         .orElse(null)
 
@@ -590,19 +687,25 @@ class GroupTable(context: Context?, databaseHelper: SignalDatabase?) :
       throw LegacyGroupInsertException(groupId)
     }
 
-    return create(groupId, title, members, avatar, null, null, null)
+    return create(groupId, title, members, avatar, null, null, null, null)
   }
 
   @CheckReturnValue
   fun create(groupId: GroupId.Mms, title: String?, members: Collection<RecipientId>): Boolean {
-    return create(groupId, if (title.isNullOrEmpty()) null else title, members, null, null, null, null)
+    return create(groupId, if (title.isNullOrEmpty()) null else title, members, null, null, null, null, null)
   }
 
   @CheckReturnValue
-  fun create(groupMasterKey: GroupMasterKey, groupState: DecryptedGroup, groupSendEndorsements: ReceivedGroupSendEndorsements?): GroupId.V2? {
+  @JvmOverloads
+  fun create(
+    groupMasterKey: GroupMasterKey,
+    groupState: DecryptedGroup,
+    groupSendEndorsements: ReceivedGroupSendEndorsements?,
+    verifiedNameHash: ByteArray? = null
+  ): GroupId.V2? {
     val groupId = GroupId.v2(groupMasterKey)
 
-    return if (create(groupId = groupId, title = groupState.title, memberCollection = emptyList(), avatar = null, groupMasterKey = groupMasterKey, groupState = groupState, receivedGroupSendEndorsements = groupSendEndorsements)) {
+    return if (create(groupId = groupId, title = groupState.title, memberCollection = emptyList(), avatar = null, groupMasterKey = groupMasterKey, groupState = groupState, receivedGroupSendEndorsements = groupSendEndorsements, verifiedNameHash = verifiedNameHash)) {
       groupId
     } else {
       null
@@ -650,7 +753,8 @@ class GroupTable(context: Context?, databaseHelper: SignalDatabase?) :
     avatar: SignalServiceAttachmentPointer?,
     groupMasterKey: GroupMasterKey?,
     groupState: DecryptedGroup?,
-    receivedGroupSendEndorsements: ReceivedGroupSendEndorsements?
+    receivedGroupSendEndorsements: ReceivedGroupSendEndorsements?,
+    verifiedNameHash: ByteArray?
   ): Boolean {
     val membershipValues = mutableListOf<ContentValues>()
     val groupRecipientId = recipients.getOrInsertFromGroupId(groupId)
@@ -677,14 +781,15 @@ class GroupTable(context: Context?, databaseHelper: SignalDatabase?) :
     values.put(TIMESTAMP, System.currentTimeMillis())
 
     if (groupId.isV2) {
-      values.put(ACTIVE, if (groupState != null && gv2GroupActive(groupState)) 1 else 0)
-      values.put(DISTRIBUTION_ID, DistributionId.create().toString())
+      values.put(IS_MEMBER, if (groupState != null && isGroupMember(groupState)) 1 else 0)
+      values.put(TERMINATED_BY, if (groupState?.terminated == true) -1 else 0)
+      values.put(DISTRIBUTION_ID, if (groupState?.isDeletedDataTombstone == true) null else DistributionId.create().toString())
       values.put(GROUP_SEND_ENDORSEMENTS_EXPIRATION, receivedGroupSendEndorsements?.expirationMs ?: 0)
     } else if (groupId.isV1) {
-      values.put(ACTIVE, 1)
+      values.put(IS_MEMBER, 1)
       values.put(EXPECTED_V2_ID, groupId.requireV1().deriveV2MigrationGroupId().toString())
     } else {
-      values.put(ACTIVE, 1)
+      values.put(IS_MEMBER, 1)
     }
 
     if (groupMasterKey != null) {
@@ -698,6 +803,7 @@ class GroupTable(context: Context?, databaseHelper: SignalDatabase?) :
       values.put(V2_MASTER_KEY, groupMasterKey.serialize())
       values.put(V2_REVISION, groupState.revision)
       values.put(V2_DECRYPTED_GROUP, groupState.encode())
+      values.put(V2_VERIFIED_NAME_HASH, verifiedNameHash)
       membershipValues.clear()
       membershipValues.addAll(groupMembers.toContentValues(groupId, receivedGroupSendEndorsements?.toGroupSendEndorsementRecords()))
     } else {
@@ -769,11 +875,25 @@ class GroupTable(context: Context?, databaseHelper: SignalDatabase?) :
     notifyConversationListListeners()
   }
 
-  fun update(groupMasterKey: GroupMasterKey, decryptedGroup: DecryptedGroup, groupSendEndorsements: ReceivedGroupSendEndorsements?) {
-    update(GroupId.v2(groupMasterKey), decryptedGroup, groupSendEndorsements)
+  @JvmOverloads
+  fun update(
+    groupMasterKey: GroupMasterKey,
+    decryptedGroup: DecryptedGroup,
+    groupSendEndorsements: ReceivedGroupSendEndorsements?,
+    terminatorRecipientId: RecipientId? = null,
+    selfAuthoredTitle: Boolean = false
+  ) {
+    update(GroupId.v2(groupMasterKey), decryptedGroup, groupSendEndorsements, terminatorRecipientId, selfAuthoredTitle)
   }
 
-  fun update(groupId: GroupId.V2, decryptedGroup: DecryptedGroup, receivedGroupSendEndorsements: ReceivedGroupSendEndorsements?) {
+  @JvmOverloads
+  fun update(
+    groupId: GroupId.V2,
+    decryptedGroup: DecryptedGroup,
+    receivedGroupSendEndorsements: ReceivedGroupSendEndorsements?,
+    terminatorRecipientId: RecipientId? = null,
+    selfAuthoredTitle: Boolean = false
+  ) {
     val groupRecipientId: RecipientId = recipients.getOrInsertFromGroupId(groupId)
     val existingGroup: Optional<GroupRecord> = getGroup(groupId)
     val title: String = decryptedGroup.title
@@ -782,13 +902,18 @@ class GroupTable(context: Context?, databaseHelper: SignalDatabase?) :
     contentValues.put(TITLE, title)
     contentValues.put(V2_REVISION, decryptedGroup.revision)
     contentValues.put(V2_DECRYPTED_GROUP, decryptedGroup.encode())
-    contentValues.put(ACTIVE, if (gv2GroupActive(decryptedGroup)) 1 else 0)
+    contentValues.put(IS_MEMBER, if (isGroupMember(decryptedGroup)) 1 else 0)
+    contentValues.put(TERMINATED_BY, terminatorRecipientId?.toLong() ?: if (decryptedGroup.terminated) -1 else 0)
+
+    if (selfAuthoredTitle) {
+      contentValues.put(V2_VERIFIED_NAME_HASH, computeVerifiedNameHash(title))
+    }
 
     if (receivedGroupSendEndorsements != null) {
       contentValues.put(GROUP_SEND_ENDORSEMENTS_EXPIRATION, receivedGroupSendEndorsements.expirationMs)
     }
 
-    if (existingGroup.isPresent && existingGroup.get().unmigratedV1Members.isNotEmpty() && existingGroup.get().isV2Group) {
+    if (existingGroup.isPresent && existingGroup.get().unmigratedV1Members.isNotEmpty() && existingGroup.get().hasV2GroupProperties) {
       val unmigratedV1Members: MutableSet<RecipientId> = existingGroup.get().unmigratedV1Members.toMutableSet()
 
       val change = GroupChangeReconstruct.reconstructGroupChange(existingGroup.get().requireV2GroupProperties().decryptedGroup, decryptedGroup)
@@ -811,14 +936,18 @@ class GroupTable(context: Context?, databaseHelper: SignalDatabase?) :
     val groupMembers = getV2GroupMembers(decryptedGroup, true)
     var groupSendEndorsementRecords: GroupSendEndorsementRecords? = receivedGroupSendEndorsements?.toGroupSendEndorsementRecords() ?: getGroupSendEndorsements(groupId)
 
-    val addedMembers: Collection<RecipientId> = if (existingGroup.isPresent && existingGroup.get().isV2Group) {
+    val addedMembers: Collection<RecipientId> = if (existingGroup.isPresent && existingGroup.get().hasV2GroupProperties) {
       val change = GroupChangeReconstruct.reconstructGroupChange(existingGroup.get().requireV2GroupProperties().decryptedGroup, decryptedGroup)
       val removed: List<ServiceId> = DecryptedGroupUtil.removedMembersServiceIdList(change)
 
       if (removed.isNotEmpty()) {
-        val distributionId = existingGroup.get().distributionId!!
-        Log.i(TAG, removed.size.toString() + " members were removed from group " + groupId + ". Rotating the DistributionId " + distributionId)
-        SenderKeyUtil.rotateOurKey(distributionId)
+        val distributionId = existingGroup.get().distributionId
+        if (distributionId != null) {
+          Log.i(TAG, removed.size.toString() + " members were removed from group " + groupId + ". Rotating the DistributionId " + distributionId)
+          SenderKeyUtil.rotateOurKey(distributionId)
+        } else {
+          Log.i(TAG, removed.size.toString() + " members were removed from group " + groupId + " but there is no DistributionId to rotate.")
+        }
       }
 
       change.promotePendingPniAciMembers.forEach { member ->
@@ -927,10 +1056,285 @@ class GroupTable(context: Context?, databaseHelper: SignalDatabase?) :
     return record.isPresent && record.get().isActive
   }
 
-  fun setActive(groupId: GroupId, active: Boolean) {
+  /**
+   * Takes [identifiers] out of the membership we have stored for every group we're no longer in.
+   *
+   * Groups we're still in are left alone: their state has to match the server's for us to keep following its changes.
+   *
+   * @return How many groups were changed.
+   */
+  fun scrubFromInactiveGroups(identifiers: RecipientIdentifiers): Int {
+    val serviceIdBytes = identifiers.serviceIdBytes
+    if (serviceIdBytes.isEmpty()) {
+      return 0
+    }
+
+    val query = SqlUtil.buildBlobContainsQuery(V2_DECRYPTED_GROUP, serviceIdBytes)
+    val groups: Map<String, DecryptedGroup> = readableDatabase
+      .select(GROUP_ID, V2_DECRYPTED_GROUP)
+      .from(TABLE_NAME)
+      .where("$IS_MEMBER = 0 AND ${query.where}", query.whereArgs)
+      .run()
+      .readToMap { cursor -> cursor.requireNonNullString(GROUP_ID) to DecryptedGroup.ADAPTER.decode(cursor.requireNonNullBlob(V2_DECRYPTED_GROUP)) }
+
+    var scrubbedCount = 0
+    for ((groupId, group) in groups) {
+      val scrubbed = group.withMembersScrubbed(identifiers)
+      val replacement = if (scrubbed != group) {
+        scrubbed
+      } else {
+        Log.w(TAG, "Group $groupId references the recipient in a field we don't scrub. Clearing the group state.")
+        DecryptedGroup(title = group.title, avatar = group.avatar, description = group.description, revision = group.revision)
+      }
+
+      scrubbedCount += writableDatabase
+        .update(TABLE_NAME)
+        .values(V2_DECRYPTED_GROUP to replacement.encode())
+        .where("$GROUP_ID = ?", groupId)
+        .run()
+    }
+
+    return scrubbedCount
+  }
+
+  fun clearGroupIfLeftAndDeleted(groupId: GroupId) {
+    clearGroupIfLeftAndDeleted(getGroup(groupId).orNull())
+  }
+
+  fun clearGroupIfLeftAndDeleted(recipientId: RecipientId) {
+    clearGroupIfLeftAndDeleted(getGroup(recipientId).orNull())
+  }
+
+  private fun clearGroupIfLeftAndDeleted(record: GroupRecord?) {
+    if (record == null) {
+      return
+    }
+
+    if (record.isActive) {
+      Log.i(TAG, "Not clearing since user is still active in group")
+      return
+    }
+
+    if (SignalDatabase.threads.hasActiveThread(record.recipientId)) {
+      Log.i(TAG, "Not clearing since thread is still active")
+      return
+    }
+
+    Log.i(TAG, "Group ${record.id} has been both left and had its thread deleted. Clearing all group data.")
+    val keepGroupIdentifier = SignalStore.account.isMultiDevice || recipients.isBlocked(record.recipientId)
+    var clearRecipientCache = false
+    writableDatabase.withinTransaction { db ->
+      db
+        .delete(MembershipTable.TABLE_NAME)
+        .where("${MembershipTable.GROUP_ID} = ?", record.id)
+        .run()
+
+      record.distributionId?.let { distributionId ->
+        SignalDatabase.senderKeys.deleteAllFor(distributionId)
+        SignalDatabase.senderKeyShared.deleteAllFor(distributionId)
+      }
+
+      SignalDatabase.threads.deleteThread(record.recipientId)
+      clearRecipientCache = recipients.clearGroupRecipient(record.recipientId, keepGroupIdentifier)
+      clearGroupRecipient(record.id, keepGroupIdentifier)
+    }
+
+    if (clearRecipientCache) {
+      AppDependencies.recipientCache.clear()
+    }
+
+    if (!keepGroupIdentifier) {
+      RecipientIds.clearCache()
+    }
+
+    AvatarHelper.delete(context, record.recipientId)
+  }
+
+  /**
+   * Deletes all group data and the thread draft, keeping only what the chat list and storage service need.
+   */
+  fun deleteGroupData(groupId: GroupId.V2) {
+    val record = getGroupForDataDelete(groupId) ?: return
+
+    writableDatabase.withinTransaction { db ->
+      clearDisplayData(db, record)
+      clearSendData(db, record)
+    }
+
+    Log.i(TAG, "Deleted group data for $groupId")
+    onDisplayDataCleared(record)
+  }
+
+  /**
+   * Deletes everything [deleteGroupData] does except the membership, send endorsements, distribution id, and sender keys
+   * needed to finish an in-flight send. Call [deleteGroupSendData] once that send completes.
+   */
+  @JvmOverloads
+  fun deleteGroupDisplayData(groupId: GroupId.V2, threadId: Long = -1, deleteMessagesBefore: Long = 0) {
+    val record = getGroupForDataDelete(groupId) ?: return
+
+    writableDatabase.withinTransaction { db ->
+      clearDisplayData(db, record)
+
+      if (threadId > 0 && deleteMessagesBefore > 0) {
+        SignalDatabase.threads.setPendingMessageDelete(threadId, deleteMessagesBefore)
+      }
+    }
+
+    Log.i(TAG, "Deleted group display data for $groupId")
+    onDisplayDataCleared(record)
+  }
+
+  fun deleteGroupSendData(groupId: GroupId.V2) {
+    val record = getGroupForDataDelete(groupId) ?: return
+
+    writableDatabase.withinTransaction { db ->
+      clearSendData(db, record)
+    }
+
+    Log.i(TAG, "Deleted group send data for $groupId")
+    Recipient.live(record.recipientId).refresh()
+    AppDependencies.databaseObserver.notifyRecipientChanged(record.recipientId)
+  }
+
+  private fun getGroupForDataDelete(groupId: GroupId.V2): GroupRecord? {
+    val record = getGroup(groupId).orNull()
+    if (record == null || !record.hasV2GroupProperties) {
+      Log.w(TAG, "Unable to delete group data for unknown group $groupId")
+      return null
+    }
+    return record
+  }
+
+  private fun clearDisplayData(db: SQLiteDatabase, record: GroupRecord) {
+    val strippedGroup = record.requireV2GroupProperties().decryptedGroup.toDeletedDataTombstone()
+
+    db
+      .update(TABLE_NAME)
+      .values(buildDeletedDisplayDataValues(strippedGroup))
+      .where("$GROUP_ID = ?", record.id)
+      .run()
+  }
+
+  private fun clearSendData(db: SQLiteDatabase, record: GroupRecord) {
+    db
+      .update(TABLE_NAME)
+      .values(buildDeletedSendDataValues())
+      .where("$GROUP_ID = ?", record.id)
+      .run()
+
+    db
+      .delete(MembershipTable.TABLE_NAME)
+      .where("${MembershipTable.GROUP_ID} = ?", record.id)
+      .run()
+
+    record.distributionId?.let { distributionId ->
+      SignalDatabase.senderKeys.deleteAllFor(distributionId)
+      SignalDatabase.senderKeyShared.deleteAllFor(distributionId)
+    }
+  }
+
+  private fun onDisplayDataCleared(record: GroupRecord) {
+    AvatarHelper.delete(context, record.recipientId)
+    CoroutineScope(SignalDispatchers.IO).launch { Glide.get(context).clearDiskCache() }
+    ThreadUtil.runOnMain { Glide.get(context).clearMemory() }
+
+    val threadId = SignalDatabase.threads.getThreadIdFor(record.recipientId)
+    if (threadId != null) {
+      SignalDatabase.drafts.clearDrafts(threadId)
+      SignalDatabase.threads.update(threadId, unarchive = false, allowDeletion = false)
+    }
+
+    Recipient.live(record.recipientId).refresh()
+    AppDependencies.databaseObserver.notifyRecipientChanged(record.recipientId)
+    threadId?.let { AppDependencies.databaseObserver.notifyConversationListeners(it) }
+    notifyConversationListListeners()
+  }
+
+  /**
+   * The values written when deleting a group's data, split with [buildDeletedSendDataValues]. Together every column must
+   * appear except the ones intentionally preserved. See [GroupTableTest] which enforces this.
+   */
+  @VisibleForTesting
+  fun buildDeletedDisplayDataValues(strippedGroup: DecryptedGroup): ContentValues {
+    return contentValuesOf(
+      AVATAR_ID to 0,
+      AVATAR_KEY to null,
+      AVATAR_CONTENT_TYPE to null,
+      AVATAR_DIGEST to null,
+      EXPECTED_V2_ID to null,
+      UNMIGRATED_V1_MEMBERS to null,
+      V2_DECRYPTED_GROUP to strippedGroup.encode()
+    )
+  }
+
+  @VisibleForTesting
+  fun buildDeletedSendDataValues(): ContentValues {
+    return contentValuesOf(
+      DISTRIBUTION_ID to null,
+      GROUP_SEND_ENDORSEMENTS_EXPIRATION to 0,
+      IS_MEMBER to 0
+    )
+  }
+
+  /**
+   * Clears all data for a group. If [keepIdentifier], we save the  [ID], [RECIPIENT_ID], [GROUP_ID], and [V2_MASTER_KEY].
+   * Which is the minimum amount of data required to keep for storage service/blocked lists.
+   */
+  private fun clearGroupRecipient(id: GroupId, keepIdentifier: Boolean) {
+    val cleared = if (keepIdentifier) {
+      writableDatabase
+        .update(TABLE_NAME)
+        .values(buildClearedGroupValues())
+        .where("$GROUP_ID = ?", id)
+        .run()
+    } else {
+      writableDatabase
+        .delete(TABLE_NAME)
+        .where("$GROUP_ID = ?", id)
+        .run()
+    }
+
+    Log.i(TAG, "Clearing group recipient. Keeping id: $keepIdentifier, cleared: $cleared")
+  }
+
+  /**
+   * The values written when clearing a group while keeping its identifier. Every column must appear here except the ones
+   * intentionally preserved. See [GroupTableTest] which enforces this.
+   */
+  @VisibleForTesting
+  fun buildClearedGroupValues(): ContentValues {
+    return contentValuesOf(
+      TITLE to null,
+      AVATAR_ID to 0,
+      AVATAR_KEY to null,
+      AVATAR_CONTENT_TYPE to null,
+      AVATAR_DIGEST to null,
+      TIMESTAMP to 0,
+      IS_MEMBER to 0,
+      TERMINATED_BY to 0,
+      MMS to 0,
+      V2_REVISION to 0,
+      V2_DECRYPTED_GROUP to null,
+      EXPECTED_V2_ID to null,
+      UNMIGRATED_V1_MEMBERS to null,
+      DISTRIBUTION_ID to null,
+      SHOW_AS_STORY_STATE to ShowAsStoryState.IF_ACTIVE.code,
+      LAST_FORCE_UPDATE_TIMESTAMP to 0,
+      GROUP_SEND_ENDORSEMENTS_EXPIRATION to 0,
+      V2_VERIFIED_NAME_HASH to null
+    )
+  }
+
+  fun isMember(groupId: GroupId): Boolean {
+    val record = getGroup(groupId)
+    return record.isPresent && record.get().isMember
+  }
+
+  fun setMember(groupId: GroupId, isMember: Boolean) {
     writableDatabase
       .update(TABLE_NAME)
-      .values(ACTIVE to if (active) 1 else 0)
+      .values(IS_MEMBER to if (isMember) 1 else 0)
       .where("$GROUP_ID = ?", groupId)
       .run()
   }
@@ -1006,7 +1410,7 @@ class GroupTable(context: Context?, databaseHelper: SignalDatabase?) :
   }
 
   fun getGroupSendFullToken(groupId: GroupId.V2, recipientId: RecipientId): GroupSendFullToken? {
-    val groupRecord = SignalDatabase.groups.getGroup(groupId).orElse(null) ?: return null
+    val groupRecord = SignalDatabase.groups.getGroup(groupId).filter { it.hasV2GroupProperties }.orElse(null) ?: return null
     val endorsement = SignalDatabase.groups.getGroupSendEndorsement(groupId, recipientId) ?: return null
 
     val groupSecretParams = GroupSecretParams.deriveFromMasterKey(groupRecord.requireV2GroupProperties().groupMasterKey)
@@ -1068,6 +1472,12 @@ class GroupTable(context: Context?, databaseHelper: SignalDatabase?) :
   }
 
   override fun remapRecipient(fromId: RecipientId, toId: RecipientId) {
+    writableDatabase
+      .update(TABLE_NAME)
+      .values(TERMINATED_BY to toId.toLong())
+      .where("$TERMINATED_BY = ?", fromId.toLong())
+      .run()
+
     // Remap all recipients that would not result in conflicts
     writableDatabase.execSQL(
       """
@@ -1093,10 +1503,38 @@ class GroupTable(context: Context?, databaseHelper: SignalDatabase?) :
       .run()
 
     for (group in getGroupsContainingMember(fromId, pushOnly = false, includeInactive = true)) {
-      if (group.isV2Group) {
+      if (group.hasV2GroupProperties) {
         removeUnmigratedV1Members(group.id.requireV2(), listOf(fromId))
       }
     }
+  }
+
+  /**
+   * Groups they ended keep [TERMINATED_BY], so that a deleted contact is still shown as the one who ended it.
+   */
+  override fun onDeletedRecipient(recipientId: RecipientId) {
+    val deleted = writableDatabase
+      .delete(MembershipTable.TABLE_NAME)
+      .where("${MembershipTable.RECIPIENT_ID} = ?", recipientId)
+      .run()
+
+    val groupsWithUnmigratedMember = readableDatabase
+      .select(GROUP_ID, UNMIGRATED_V1_MEMBERS)
+      .from(TABLE_NAME)
+      .where("',' || $UNMIGRATED_V1_MEMBERS || ',' LIKE ?", "%,${recipientId.serialize()},%")
+      .run()
+      .readToList { cursor -> cursor.requireNonNullString(GROUP_ID) to RecipientId.fromSerializedList(cursor.requireNonNullString(UNMIGRATED_V1_MEMBERS)) }
+
+    for ((groupId, unmigrated) in groupsWithUnmigratedMember) {
+      val remaining = unmigrated - recipientId
+      writableDatabase
+        .update(TABLE_NAME)
+        .values(UNMIGRATED_V1_MEMBERS to if (remaining.isEmpty()) null else remaining.serialize())
+        .where("$GROUP_ID = ?", groupId)
+        .run()
+    }
+
+    Log.d(TAG, "Deleted recipient. membership: $deleted, unmigrated V1 members: ${groupsWithUnmigratedMember.size}")
   }
 
   class Reader(val cursor: Cursor?) :
@@ -1128,12 +1566,14 @@ class GroupTable(context: Context?, databaseHelper: SignalDatabase?) :
           avatarId = cursor.requireLong(AVATAR_ID),
           avatarKey = cursor.requireBlob(AVATAR_KEY),
           avatarContentType = cursor.requireString(AVATAR_CONTENT_TYPE),
-          isActive = cursor.requireBoolean(ACTIVE),
+          isMember = cursor.requireBoolean(IS_MEMBER),
+          terminatedBy = cursor.requireLong(TERMINATED_BY),
           avatarDigest = cursor.requireBlob(AVATAR_DIGEST),
           isMms = cursor.requireBoolean(MMS),
           groupMasterKeyBytes = cursor.requireBlob(V2_MASTER_KEY),
           groupRevision = cursor.requireInt(V2_REVISION),
           decryptedGroupBytes = cursor.requireBlob(V2_DECRYPTED_GROUP),
+          verifiedNameHash = cursor.requireBlob(V2_VERIFIED_NAME_HASH),
           distributionId = cursor.optionalString(DISTRIBUTION_ID).map { id -> DistributionId.from(id) }.orElse(null),
           lastForceUpdateTimestamp = cursor.requireLong(LAST_FORCE_UPDATE_TIMESTAMP),
           groupSendEndorsementExpiration = cursor.requireLong(GROUP_SEND_ENDORSEMENTS_EXPIRATION)
@@ -1239,7 +1679,7 @@ class GroupTable(context: Context?, databaseHelper: SignalDatabase?) :
         if (aci.isUnknown) {
           unknownMembers++
         } else if (includeSelf || selfAci != aci) {
-          recipients += RecipientId.from(aci)
+          recipients += RecipientIds.from(aci)
         }
       }
 
@@ -1248,7 +1688,7 @@ class GroupTable(context: Context?, databaseHelper: SignalDatabase?) :
           if (serviceId.isUnknown) {
             unknownPending++
           } else if (includeSelf || selfAci != serviceId) {
-            recipients += RecipientId.from(serviceId)
+            recipients += RecipientIds.from(serviceId)
           }
         }
       }
@@ -1334,7 +1774,7 @@ class GroupTable(context: Context?, databaseHelper: SignalDatabase?) :
         ) AS active_timestamp 
       FROM $TABLE_NAME INNER JOIN ${ThreadTable.TABLE_NAME} ON ${ThreadTable.TABLE_NAME}.${ThreadTable.RECIPIENT_ID} = $TABLE_NAME.$RECIPIENT_ID 
       WHERE 
-        $TABLE_NAME.$ACTIVE = 1 AND 
+        $TABLE_NAME.$IS_MEMBER = 1 AND $TABLE_NAME.$TERMINATED_BY = 0 AND
         (
           $SHOW_AS_STORY_STATE = ${ShowAsStoryState.ALWAYS.code} OR 
           (
@@ -1383,7 +1823,7 @@ class GroupTable(context: Context?, databaseHelper: SignalDatabase?) :
     }
   }
 
-  private fun gv2GroupActive(decryptedGroup: DecryptedGroup): Boolean {
+  private fun isGroupMember(decryptedGroup: DecryptedGroup): Boolean {
     val aci = SignalStore.account.requireAci()
 
     return decryptedGroup.members.findMemberByAci(aci).isPresent ||
@@ -1409,7 +1849,7 @@ class GroupTable(context: Context?, databaseHelper: SignalDatabase?) :
   }
 
   private fun ReceivedGroupSendEndorsements.toGroupSendEndorsementRecords(): GroupSendEndorsementRecords {
-    return GroupSendEndorsementRecords(endorsements.map { (aci, endorsement) -> RecipientId.from(aci) to endorsement }.toMap())
+    return GroupSendEndorsementRecords(endorsements.map { (aci, endorsement) -> RecipientIds.from(aci) to endorsement }.toMap())
   }
 
   private fun serviceIdsToRecipientIds(serviceIds: Sequence<ServiceId>): MutableList<RecipientId> {
@@ -1419,7 +1859,7 @@ class GroupTable(context: Context?, databaseHelper: SignalDatabase?) :
           Log.w(TAG, "Saw an unknown UUID when mapping to RecipientIds!")
           null
         } else {
-          val id = RecipientId.from(serviceId)
+          val id = RecipientIds.from(serviceId)
           val remapped = RemappedRecords.getInstance().getRecipient(id)
           if (remapped.isPresent) {
             Log.w(TAG, "Saw that $id remapped to $remapped. Using the mapping.")
@@ -1440,7 +1880,7 @@ class GroupTable(context: Context?, databaseHelper: SignalDatabase?) :
     return if (RemappedRecords.getInstance().areAnyRemapped(ids)) {
       if (shouldRetry) {
         Log.w(TAG, "Found remapped records where we shouldn't. Clearing cache and trying again.")
-        RecipientId.clearCache()
+        RecipientIds.clearCache()
         RemappedRecords.getInstance().resetCache()
         getV2GroupMembers(decryptedGroup, false)
       } else {

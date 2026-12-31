@@ -10,10 +10,10 @@ import okhttp3.Credentials
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.signal.network.config.SignalServiceConfiguration
+import org.signal.network.util.Tls12SocketFactory
+import org.signal.network.util.TlsProxySocketFactory
 import org.thoughtcrime.securesms.dependencies.AppDependencies
-import org.whispersystems.signalservice.api.util.Tls12SocketFactory
-import org.whispersystems.signalservice.api.util.TlsProxySocketFactory
-import org.whispersystems.signalservice.internal.configuration.SignalServiceConfiguration
 import org.whispersystems.signalservice.internal.util.BlacklistingTrustManager
 import java.io.Closeable
 import java.util.concurrent.TimeUnit
@@ -62,11 +62,10 @@ internal class ProfileServer(
    *
    * @return true if the server does not know the device any more
    */
-  fun removeDevice(): Boolean =
-    client.newBuilder().callTimeout(REMOVE_TIMEOUT_SECONDS, TimeUnit.SECONDS).build()
-      .newCall(request("/v1/devices/${account.deviceId}").delete().build())
-      .execute()
-      .use { it.isSuccessful || it.code == 401 }
+  fun removeDevice(): Boolean = client.newBuilder().callTimeout(REMOVE_TIMEOUT_SECONDS, TimeUnit.SECONDS).build()
+    .newCall(request("/v1/devices/${account.deviceId}").delete().build())
+    .execute()
+    .use { it.isSuccessful || it.code == 401 }
 
   override fun close() {
     client.dispatcher.executorService.shutdown()

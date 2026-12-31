@@ -5,12 +5,12 @@ import androidx.annotation.NonNull;
 import org.signal.core.util.logging.Log;
 import org.signal.ringrtc.CallException;
 import org.signal.ringrtc.CallManager;
-import org.thoughtcrime.securesms.dependencies.AppDependencies;
 import org.thoughtcrime.securesms.events.WebRtcViewModel;
-import org.thoughtcrime.securesms.ringrtc.Camera;
+import org.thoughtcrime.securesms.ringrtc.OutgoingVideoSourceRouter;
 import org.thoughtcrime.securesms.ringrtc.RemotePeer;
+import org.thoughtcrime.securesms.service.webrtc.state.CallSetupState;
 import org.thoughtcrime.securesms.service.webrtc.state.WebRtcServiceState;
-import org.thoughtcrime.securesms.util.AppForegroundObserver;
+import org.signal.core.util.AppForegroundObserver;
 import org.thoughtcrime.securesms.webrtc.audio.SignalAudioManager;
 import org.thoughtcrime.securesms.webrtc.locks.LockManager;
 
@@ -34,7 +34,7 @@ public class CallSetupActionProcessorDelegate extends WebRtcActionProcessor {
       return currentState;
     }
 
-    Log.i(tag, "handleCallConnected(): call_id: " + remotePeer.getCallId());
+    Log.i(tag, "handleCallConnected(): call_id: " + remotePeer.getCallId() + " callState: " + currentState.getCallInfoState().getCallState());
 
     RemotePeer activePeer = currentState.getCallInfoState().requireActivePeer();
 
@@ -46,9 +46,16 @@ public class CallSetupActionProcessorDelegate extends WebRtcActionProcessor {
 
     AppForegroundObserver.removeListener(webRtcInteractor.getForegroundListener());
     webRtcInteractor.startAudioCommunication();
-    webRtcInteractor.activateCall(activePeer.getId());
+    if (currentState.getCallSetupState(activePeer).usesTelecom()) {
+      webRtcInteractor.activateCall(activePeer.getId(), activePeer.getCallId().longValue(), currentState.getCallSetupState(activePeer).isAcceptWithVideo());
+    }
 
     activePeer.connected();
+
+    OutgoingVideoSourceRouter router = currentState.getVideoState().getRouter();
+    if (router != null) {
+      router.setVanitySink(null);
+    }
 
     boolean localVideoEnabled  = currentState.getLocalDeviceState().getCameraState().isEnabled();
     boolean remoteVideoEnabled = currentState.getCallSetupState(activePeer).isRemoteVideoOffer();
@@ -63,15 +70,15 @@ public class CallSetupActionProcessorDelegate extends WebRtcActionProcessor {
                                .changeLocalDeviceState()
                                .build();
 
-    boolean isRemoteVideoOffer = currentState.getCallSetupState(activePeer).isRemoteVideoOffer();
+    CallSetupState callSetupState = currentState.getCallSetupState(activePeer);
 
-    webRtcInteractor.setCallInProgressNotification(TYPE_ESTABLISHED, activePeer, isRemoteVideoOffer);
+    webRtcInteractor.setCallInProgressNotification(TYPE_ESTABLISHED, activePeer, callSetupState.isRemoteVideoOffer(), callSetupState.usesTelecom());
     webRtcInteractor.unregisterPowerButtonReceiver();
 
     try {
       CallManager callManager = webRtcInteractor.getCallManager();
       callManager.setAudioEnable(currentState.getLocalDeviceState().isMicrophoneEnabled());
-      callManager.setVideoEnable(currentState.getLocalDeviceState().getCameraState().isEnabled());
+      callManager.setVideoEnable(currentState.getLocalDeviceState().getCameraState().isEnabled(), false);
     } catch (CallException e) {
       return callFailure(currentState, "Enabling audio/video failed: ", e);
     }
@@ -93,22 +100,22 @@ public class CallSetupActionProcessorDelegate extends WebRtcActionProcessor {
   protected @NonNull WebRtcServiceState handleSetEnableVideo(@NonNull WebRtcServiceState currentState, boolean enable) {
     Log.i(tag, "handleSetEnableVideo(): enable: " + enable);
 
-    Camera camera = currentState.getVideoState().requireCamera();
+    OutgoingVideoSourceRouter router = currentState.getVideoState().requireRouter();
 
-    if (camera.isInitialized()) {
-      camera.setEnabled(enable);
+    if (router.isInitialized()) {
+      router.setEnabled(enable);
     }
 
     currentState = currentState.builder()
                                .changeLocalDeviceState()
-                               .cameraState(camera.getCameraState())
+                               .cameraState(router.getCameraState())
                                .build();
 
     //noinspection SimplifiableBooleanExpression
-    if ((enable && camera.isInitialized()) || !enable) {
+    if ((enable && router.isInitialized()) || !enable) {
       try {
         CallManager callManager = webRtcInteractor.getCallManager();
-        callManager.setVideoEnable(enable);
+        callManager.setVideoEnable(enable, false);
       } catch (CallException e) {
         Log.w(tag, "Unable change video enabled state to " + enable, e);
       }

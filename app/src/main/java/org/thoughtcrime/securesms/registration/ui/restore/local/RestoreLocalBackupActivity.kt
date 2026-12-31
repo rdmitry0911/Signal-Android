@@ -8,7 +8,6 @@ package org.thoughtcrime.securesms.registration.ui.restore.local
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -27,13 +26,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -47,33 +44,20 @@ import org.signal.core.ui.compose.theme.SignalTheme
 import org.thoughtcrime.securesms.BaseActivity
 import org.thoughtcrime.securesms.MainActivity
 import org.thoughtcrime.securesms.R
-import org.thoughtcrime.securesms.components.contactsupport.ContactSupportCallbacks
-import org.thoughtcrime.securesms.components.contactsupport.ContactSupportDialog
-import org.thoughtcrime.securesms.components.contactsupport.ContactSupportViewModel
-import org.thoughtcrime.securesms.restore.RestoreActivity
 import kotlin.math.max
 
 /**
- * Handles the synchronous restoration of the proto files from a V2 backup. Media is
- * handled by background tasks.
+ * Imports the messages of the backup that a plugin brought for the account that was just linked. Media is handled by
+ * background tasks.
  */
 class RestoreLocalBackupActivity : BaseActivity() {
   companion object {
-    private const val KEY_FINISH = "finish"
-
-    fun getIntent(context: Context, finish: Boolean = true): Intent {
-      return Intent(context, RestoreLocalBackupActivity::class.java).apply {
-        putExtra(KEY_FINISH, finish)
-      }
+    fun getIntent(context: Context): Intent {
+      return Intent(context, RestoreLocalBackupActivity::class.java)
     }
   }
 
   private val viewModel: RestoreLocalBackupActivityViewModel by viewModels()
-  private val contactSupportViewModel: ContactSupportViewModel<Unit> by viewModels()
-
-  private val finishActivity by lazy {
-    intent.getBooleanExtra(KEY_FINISH, false)
-  }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -82,58 +66,30 @@ class RestoreLocalBackupActivity : BaseActivity() {
       val state by viewModel.state.collectAsStateWithLifecycle()
 
       LaunchedEffect(state.restorePhase) {
-        when (state.restorePhase) {
-          RestorePhase.COMPLETE -> {
-            startActivity(MainActivity.clearTop(this@RestoreLocalBackupActivity))
-            if (finishActivity) {
-              finishAffinity()
-            }
-          }
-
-          RestorePhase.FAILED -> {
-            Toast.makeText(this@RestoreLocalBackupActivity, getString(R.string.RestoreLocalBackupActivity__backup_restore_failed), Toast.LENGTH_LONG).show()
-          }
-
-          else -> Unit
+        if (state.restorePhase == RestorePhase.COMPLETE) {
+          openMain()
         }
       }
-
-      val contactSupportState by contactSupportViewModel.state.collectAsStateWithLifecycle()
-      val context = LocalContext.current
 
       SignalTheme {
         RestoreLocalBackupScreen(
           state = state,
-          onContactSupportClick = contactSupportViewModel::showContactSupport,
-          onNotImportedConfirm = {
-            startActivity(MainActivity.clearTop(context))
-            finishAffinity()
-          },
-          onFailureDialogConfirm = {
-            if (finishActivity) {
-              viewModel.resetRestoreState()
-              startActivity(RestoreActivity.getRestoreIntent(context))
-            }
-
-            // User invocation here should always finish, it just shouldn't route back to RestoreActivity.
-            supportFinishAfterTransition()
-          },
-          contactSupportState = contactSupportState,
-          contactSupportCallbacks = contactSupportViewModel
+          onNotImportedConfirm = ::openMain
         )
       }
     }
+  }
+
+  private fun openMain() {
+    startActivity(MainActivity.clearTop(this))
+    finishAffinity()
   }
 }
 
 @Composable
 private fun RestoreLocalBackupScreen(
   state: RestoreLocalBackupScreenState,
-  onNotImportedConfirm: () -> Unit,
-  onFailureDialogConfirm: () -> Unit,
-  onContactSupportClick: () -> Unit,
-  contactSupportState: ContactSupportViewModel.ContactSupportState<Unit>,
-  contactSupportCallbacks: ContactSupportCallbacks
+  onNotImportedConfirm: () -> Unit
 ) {
   val density = LocalDensity.current
   var headerHeightPx by remember { mutableIntStateOf(0) }
@@ -156,13 +112,13 @@ private fun RestoreLocalBackupScreen(
         Spacer(modifier = Modifier.height(40.dp))
 
         Text(
-          text = stringResource(R.string.RestoreLocalBackupActivity__restoring_backup),
+          text = stringResource(R.string.PluginBackup__restoring_backup),
           style = MaterialTheme.typography.headlineMedium,
           modifier = Modifier.fillMaxWidth()
         )
 
         Text(
-          text = stringResource(R.string.RestoreLocalBackupActivity__depending_on_the_size),
+          text = stringResource(R.string.PluginBackup__restoring_takes_a_while),
           style = MaterialTheme.typography.bodyLarge,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           modifier = Modifier.padding(top = 16.dp)
@@ -194,10 +150,10 @@ private fun RestoreLocalBackupScreen(
         }
 
         val statusText = when (state.restorePhase) {
-          RestorePhase.RESTORING -> stringResource(R.string.RestoreLocalBackupActivity__restoring_messages)
-          RestorePhase.FINALIZING -> stringResource(R.string.RestoreLocalBackupActivity__finalizing)
-          RestorePhase.COMPLETE -> stringResource(R.string.RestoreLocalBackupActivity__restore_complete)
-          RestorePhase.FAILED, RestorePhase.NOT_IMPORTED -> stringResource(R.string.RestoreLocalBackupActivity__restore_failed)
+          RestorePhase.RESTORING -> stringResource(R.string.PluginBackup__restoring_messages)
+          RestorePhase.FINALIZING -> stringResource(R.string.PluginBackup__finalizing)
+          RestorePhase.COMPLETE -> stringResource(R.string.PluginBackup__restore_complete)
+          RestorePhase.NOT_IMPORTED -> stringResource(R.string.PluginBackup__not_imported_title)
         }
 
         Text(
@@ -210,7 +166,7 @@ private fun RestoreLocalBackupScreen(
         if (state.restorePhase == RestorePhase.RESTORING && state.totalBytes.inWholeBytes > 0) {
           val progressPercent = (state.progress * 100).toInt()
           Text(
-            text = stringResource(R.string.RestoreLocalBackupActivity__s_of_s_d_percent, state.bytesRead.toUnitString(), state.totalBytes.toUnitString(), progressPercent),
+            text = stringResource(R.string.PluginBackup__s_of_s_d_percent, state.bytesRead.toUnitString(), state.totalBytes.toUnitString(), progressPercent),
             textAlign = TextAlign.Center,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -228,33 +184,6 @@ private fun RestoreLocalBackupScreen(
         onDismiss = onNotImportedConfirm
       )
     }
-
-    if (state.restorePhase == RestorePhase.FAILED) {
-      var wasContactSupportShown by remember { mutableStateOf(false) }
-      LaunchedEffect(contactSupportState.show) {
-        if (wasContactSupportShown && !contactSupportState.show) {
-          onFailureDialogConfirm()
-        }
-
-        wasContactSupportShown = contactSupportState.show
-      }
-
-      if (!contactSupportState.show) {
-        Dialogs.SimpleAlertDialog(
-          title = stringResource(R.string.RestoreLocalBackupActivity__cant_restore_backup),
-          body = stringResource(R.string.RestoreLocalBackupActivity__error_occurred_while_restoring),
-          confirm = stringResource(android.R.string.ok),
-          onConfirm = onFailureDialogConfirm,
-          dismiss = stringResource(R.string.RestoreLocalBackupActivity__contact_support),
-          onDeny = onContactSupportClick
-        )
-      } else {
-        ContactSupportDialog(
-          showInProgress = contactSupportState.showAsProgress,
-          callbacks = contactSupportCallbacks
-        )
-      }
-    }
   }
 }
 
@@ -264,11 +193,7 @@ private fun RestoreLocalBackupScreenPreview() {
   Previews.Preview {
     RestoreLocalBackupScreen(
       state = RestoreLocalBackupScreenState(),
-      onNotImportedConfirm = {},
-      onFailureDialogConfirm = {},
-      onContactSupportClick = {},
-      contactSupportState = ContactSupportViewModel.ContactSupportState(),
-      contactSupportCallbacks = ContactSupportCallbacks.Empty
+      onNotImportedConfirm = {}
     )
   }
 }

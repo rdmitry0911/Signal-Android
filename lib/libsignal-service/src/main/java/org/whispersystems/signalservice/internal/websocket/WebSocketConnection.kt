@@ -2,10 +2,17 @@ package org.whispersystems.signalservice.internal.websocket
 
 import io.reactivex.rxjava3.core.Observable
 import io.reactivex.rxjava3.core.Single
+import kotlinx.coroutines.suspendCancellableCoroutine
+import org.signal.network.websocket.WebSocketRequestMessage
+import org.signal.network.websocket.WebSocketResponseMessage
+import org.signal.network.websocket.WebsocketResponse
 import org.whispersystems.signalservice.api.websocket.WebSocketConnectionState
 import java.io.IOException
 import java.util.Optional
 import java.util.concurrent.TimeoutException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -26,7 +33,17 @@ interface WebSocketConnection {
 
   fun isDead(): Boolean
 
+  /** Whether the connection is currently established directly, rather than through a reflector or proxy. False while not connected. */
+  fun isConnectedDirectly(): Boolean = false
+
   fun disconnect()
+
+  /**
+   * Unlike [disconnect], this connection should not be reused after calling this method.
+   */
+  fun shutdown() {
+    disconnect()
+  }
 
   @Throws(IOException::class)
   fun sendRequest(request: WebSocketRequestMessage): Single<WebsocketResponse> {
@@ -35,6 +52,13 @@ interface WebSocketConnection {
 
   @Throws(IOException::class)
   fun sendRequest(request: WebSocketRequestMessage, timeoutSeconds: Long): Single<WebsocketResponse>
+
+  suspend fun sendRequestSuspend(request: WebSocketRequestMessage, timeout: Duration = DEFAULT_SEND_TIMEOUT): WebsocketResponse {
+    return suspendCancellableCoroutine { continuation ->
+      val disposable = sendRequest(request, timeout.inWholeSeconds).subscribe(continuation::resume, continuation::resumeWithException)
+      continuation.invokeOnCancellation { disposable.dispose() }
+    }
+  }
 
   @Throws(IOException::class)
   fun sendKeepAlive()
@@ -53,10 +77,10 @@ interface WebSocketConnection {
    *
    * @param callback Function to execute with the chat connection
    * @return The result of the callback
-   * @throws UnsupportedOperationException if this connection doesn't support chat connection access
+   * @throws IOException if this connection doesn't support chat connection access
    */
   suspend fun <T> runWithChatConnection(callback: (org.signal.libsignal.net.ChatConnection) -> T): T {
     // Default implementation for non-LibSignal connections
-    throw UnsupportedOperationException("This connection does not support chat connection access")
+    throw IOException("This connection does not support chat connection access")
   }
 }

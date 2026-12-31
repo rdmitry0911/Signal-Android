@@ -17,7 +17,8 @@ import java.io.InputStream
 interface InputStreamFactory {
   companion object {
     @JvmStatic
-    fun build(uri: Uri): InputStreamFactory = SignalGlideDependencies.getUriInputStreamFactory(uri)
+    @JvmOverloads
+    fun build(uri: Uri, thumbnailTimeUs: Long = 0, contentType: String? = null): InputStreamFactory = SignalGlideDependencies.getUriInputStreamFactory(uri, thumbnailTimeUs, contentType)
 
     @JvmStatic
     fun build(file: File): InputStreamFactory = FileInputStreamFactory(file)
@@ -25,6 +26,11 @@ interface InputStreamFactory {
 
   fun create(): InputStream
   fun createRecyclable(byteArrayPool: ArrayPool): InputStream = RecyclableBufferedInputStream(create(), byteArrayPool)
+
+  /**
+   * An upper bound on the number of bytes [create] will yield, if cheaply knowable, else null.
+   */
+  fun length(): Long? = null
 }
 
 /**
@@ -45,4 +51,6 @@ class FileInputStreamFactory(
       throw e
     }
   }
+
+  override fun length(): Long? = file.length().takeIf { it > 0 }
 }

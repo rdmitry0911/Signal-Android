@@ -1,8 +1,8 @@
 package org.thoughtcrime.securesms.main
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.content.Context
 
 /**
  * Generic plugin UI navigation glue for plugin detail routes that need a
@@ -43,7 +43,7 @@ object SettingsPageNavigationGlue {
     return this
   }
 
-  fun extractPluginUiDestination(intent: Intent): MainNavigationDetailLocation.Plugins.PluginUi? {
+  fun extractPluginUiDestination(intent: Intent): MainDetailRoute.Plugins.PluginUi? {
     val data = intent.data
     val pluginId = intent.getStringExtra(EXTRA_PLUGIN_ID)?.takeIf { it.isNotEmpty() }
       ?: data?.getQueryParameter(QUERY_PLUGIN_ID)?.takeIf { it.isNotEmpty() }
@@ -54,7 +54,7 @@ object SettingsPageNavigationGlue {
     val slot = intent.getStringExtra(EXTRA_PLUGIN_SLOT)?.takeIf { it.isNotEmpty() }
       ?: data?.getQueryParameter(QUERY_PLUGIN_SLOT)?.takeIf { it.isNotEmpty() }
       ?: "navigation.tab"
-    return MainNavigationDetailLocation.Plugins.PluginUi(
+    return MainDetailRoute.Plugins.PluginUi(
       pluginId = pluginId,
       pluginName = pluginName,
       slot = slot
@@ -75,7 +75,7 @@ object SettingsPageNavigationGlue {
       .apply()
   }
 
-  fun consumePendingPluginUiDestination(context: Context): MainNavigationDetailLocation.Plugins.PluginUi? {
+  fun consumePendingPluginUiDestination(context: Context): MainDetailRoute.Plugins.PluginUi? {
     val prefs = context.getSharedPreferences(PREFS_PENDING_LAUNCH, Context.MODE_PRIVATE)
     val pluginId = prefs.getString(KEY_PENDING_PLUGIN_ID, null)?.takeIf { it.isNotEmpty() } ?: return null
     val pluginName = prefs.getString(KEY_PENDING_PLUGIN_NAME, null)?.takeIf { it.isNotEmpty() } ?: pluginId
@@ -85,7 +85,7 @@ object SettingsPageNavigationGlue {
       .remove(KEY_PENDING_PLUGIN_NAME)
       .remove(KEY_PENDING_PLUGIN_SLOT)
       .apply()
-    return MainNavigationDetailLocation.Plugins.PluginUi(
+    return MainDetailRoute.Plugins.PluginUi(
       pluginId = pluginId,
       pluginName = pluginName,
       slot = slot

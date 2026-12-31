@@ -13,7 +13,6 @@ import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LifecycleOwner;
 import androidx.recyclerview.widget.LinearLayoutManager;
 
-import com.annimon.stream.Stream;
 
 import org.signal.core.util.concurrent.SignalExecutors;
 import org.signal.core.util.logging.Log;
@@ -25,13 +24,14 @@ import org.thoughtcrime.securesms.database.model.ReactionRecord;
 import org.thoughtcrime.securesms.dependencies.AppDependencies;
 import org.thoughtcrime.securesms.notifications.MarkReadReceiver;
 import org.thoughtcrime.securesms.notifications.v2.ConversationId;
-import org.thoughtcrime.securesms.util.Debouncer;
+import org.signal.core.util.Debouncer;
 import org.thoughtcrime.securesms.util.concurrent.SerialMonoLifoExecutor;
 
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.Executor;
+import java.util.function.BooleanSupplier;
 
 public class MarkReadHelper {
   private static final String TAG = Log.tag(MarkReadHelper.class);
@@ -39,21 +39,37 @@ public class MarkReadHelper {
   private static final long     DEBOUNCE_TIMEOUT = 100;
   private static final Executor EXECUTOR         = new SerialMonoLifoExecutor(SignalExecutors.BOUNDED);
 
-  private final ConversationId conversationId;
-  private final Context        context;
-  private final LifecycleOwner lifecycleOwner;
-  private final Debouncer      debouncer         = new Debouncer(DEBOUNCE_TIMEOUT);
-  private       long           latestTimestamp;
-  private       boolean        ignoreViewReveals = false;
+  private final ConversationId  conversationId;
+  private final Context         context;
+  private final LifecycleOwner  lifecycleOwner;
+  private final boolean         incognito;
+  private final BooleanSupplier isDisplayed;
+  private final Debouncer       debouncer         = new Debouncer(DEBOUNCE_TIMEOUT);
+  private       long            latestTimestamp;
+  private       boolean         ignoreViewReveals = false;
 
   public MarkReadHelper(@NonNull ConversationId conversationId, @NonNull Context context, @NonNull LifecycleOwner lifecycleOwner) {
+    this(conversationId, context, lifecycleOwner, false, () -> true);
+  }
+
+  /**
+   * @param isDisplayed Whether the host is displaying the conversation, since a resumed chat may be about to be replaced.
+   */
+  public MarkReadHelper(@NonNull ConversationId conversationId,
+                        @NonNull Context context,
+                        @NonNull LifecycleOwner lifecycleOwner,
+                        boolean incognito,
+                        @NonNull BooleanSupplier isDisplayed)
+  {
     this.conversationId = conversationId;
     this.context        = context.getApplicationContext();
     this.lifecycleOwner = lifecycleOwner;
+    this.incognito      = incognito;
+    this.isDisplayed    = isDisplayed;
   }
 
   public void onViewsRevealed(long timestamp) {
-    if (timestamp <= latestTimestamp || lifecycleOwner.getLifecycle().getCurrentState() != Lifecycle.State.RESUMED || ignoreViewReveals) {
+    if (incognito || timestamp <= latestTimestamp || lifecycleOwner.getLifecycle().getCurrentState() != Lifecycle.State.RESUMED || ignoreViewReveals || !isDisplayed.getAsBoolean()) {
       return;
     }
 
@@ -122,7 +138,7 @@ public class MarkReadHelper {
 
     if (item != null) {
       MessageRecord record = item.getMessageRecord();
-      long latestReactionReceived = Stream.of(record.getReactions())
+      long latestReactionReceived = record.getReactions().stream()
                                           .map(ReactionRecord::getDateReceived)
                                           .max(Long::compareTo)
                                           .orElse(0L);

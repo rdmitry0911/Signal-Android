@@ -50,8 +50,12 @@ public interface EnvelopeContent {
    * Wrap {@link Content} you plan on sending as an encrypted message.
    * This is the default. Consider anything else exceptional.
    */
-  static EnvelopeContent encrypted(Content content, ContentHint contentHint, Optional<byte[]> groupId) {
+  static Encrypted encrypted(Content content, ContentHint contentHint, Optional<byte[]> groupId) {
     return new Encrypted(content, contentHint, groupId);
+  }
+
+  static Encrypted encrypted(Content content, ContentHint contentHint) {
+    return new Encrypted(content, contentHint, Optional.empty());
   }
 
   /**
@@ -104,8 +108,8 @@ public interface EnvelopeContent {
       int type;
 
       switch (message.getType()) {
-        case CiphertextMessage.PREKEY_TYPE:  type = Type.PREKEY_BUNDLE.getValue(); break;
-        case CiphertextMessage.WHISPER_TYPE: type = Type.CIPHERTEXT.getValue();    break;
+        case CiphertextMessage.PREKEY_TYPE:  type = Type.PREKEY_MESSAGE.getValue(); break;
+        case CiphertextMessage.WHISPER_TYPE: type = Type.DOUBLE_RATCHET.getValue();    break;
         default: throw new AssertionError("Bad type: " + message.getType());
       }
 
@@ -120,6 +124,14 @@ public interface EnvelopeContent {
     @Override
     public Optional<Content> getContent() {
       return Optional.of(content);
+    }
+
+    public ContentHint getContentHint() {
+      return contentHint;
+    }
+
+    public Optional<byte[]> getGroupId() {
+      return groupId;
     }
   }
 
@@ -138,7 +150,7 @@ public interface EnvelopeContent {
                                                    SignalSealedSessionCipher sealedSessionCipher,
                                                    SignalProtocolAddress destination,
                                                    SenderCertificate senderCertificate)
-        throws UntrustedIdentityException, InvalidKeyException
+        throws UntrustedIdentityException, InvalidKeyException, NoSessionException
     {
       UnidentifiedSenderMessageContent messageContent = new UnidentifiedSenderMessageContent(plaintextContent,
                                                                                              senderCertificate,
@@ -153,7 +165,7 @@ public interface EnvelopeContent {
     }
 
     @Override
-    public OutgoingPushMessage processUnsealedSender(SignalSessionCipher sessionCipher, SignalProtocolAddress destination) {
+    public OutgoingPushMessage processUnsealedSender(SignalSessionCipher sessionCipher, SignalProtocolAddress destination) throws NoSessionException {
       String body                 = Base64.encodeWithPadding(plaintextContent.serialize());
       int    remoteRegistrationId = sessionCipher.getRemoteRegistrationId();
 

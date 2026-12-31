@@ -24,9 +24,9 @@ import org.signal.core.ui.compose.DayNightPreviews
 import org.signal.core.ui.compose.Previews
 import org.signal.core.ui.compose.SignalIcons
 import org.signal.core.ui.compose.Texts
+import org.signal.core.ui.util.SpanUtil
 import org.thoughtcrime.securesms.R
 import org.thoughtcrime.securesms.util.CommunicationActions
-import org.thoughtcrime.securesms.util.SpanUtil
 
 /**
  *  Bottom sheet dialog displayed when users click 'Learn more' when linking a device
@@ -81,7 +81,7 @@ fun LearnMoreSheet() {
     )
     Row(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp, start = 40.dp, end = 32.dp)) {
       Icon(
-        painter = painterResource(R.drawable.symbol_save_android_24),
+        imageVector = SignalIcons.Save.imageVector,
         contentDescription = stringResource(R.string.preferences__linked_devices),
         modifier = Modifier.size(24.dp).padding(top = 4.dp)
       )

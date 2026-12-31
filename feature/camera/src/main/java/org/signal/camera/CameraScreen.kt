@@ -1,10 +1,11 @@
 package org.signal.camera
 
-import android.content.res.Configuration
+import android.os.Build
 import androidx.camera.compose.CameraXViewfinder
 import androidx.camera.core.SurfaceRequest
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.viewfinder.compose.MutableCoordinateTransformer
+import androidx.camera.viewfinder.core.ImplementationMode
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -35,15 +36,17 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
-import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.signal.core.ui.compose.AllNightPreviews
+import org.signal.core.ui.compose.KeepScreenOnEffect
 import org.signal.core.ui.compose.Previews
+import kotlin.time.Duration.Companion.milliseconds
 import androidx.camera.core.Preview as CameraPreview
 
 /**
@@ -66,6 +69,8 @@ import androidx.camera.core.Preview as CameraPreview
  * @param modifier Modifier to apply to the camera container.
  * @param roundCorners Whether to apply rounded corners to the camera viewfinder. Defaults to true.
  * @param contentAlignment The alignment of the camera viewfinder within the available space. Defaults to center.
+ * @param fillViewport When true, the viewfinder fills all available space, cropping the camera frame
+ *    if necessary to avoid letterbox bars. Defaults to false (letterbox to a 9:16 / 16:9 aspect ratio).
  * @param content Composable content to overlay on top of the camera surface. The content is placed in a Box
  *    with the same size and position as the camera surface.
  */
@@ -76,23 +81,25 @@ fun CameraScreen(
   modifier: Modifier = Modifier,
   roundCorners: Boolean = true,
   contentAlignment: Alignment = Alignment.Center,
-  enableVideoCapture: Boolean = true,
+  captureMode: CameraCaptureMode = CameraCaptureMode.ImageAndVideoSimultaneous,
   enableQrScanning: Boolean = false,
+  fillViewport: Boolean = false,
+  landscape: Boolean? = null,
+  implementationMode: ImplementationMode = ImplementationMode.EXTERNAL,
   content: @Composable BoxScope.() -> Unit = {}
 ) {
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
-  val configuration = LocalConfiguration.current
   val isInPreview = LocalInspectionMode.current
 
-  // State to hold the surface request from CameraX Preview
+  // Older android versions need to use embedded
+  val resolvedImplementationMode = if (Build.VERSION.SDK_INT <= 24) ImplementationMode.EMBEDDED else implementationMode
+
   var surfaceRequest by remember { mutableStateOf<SurfaceRequest?>(null) }
 
-  // Determine aspect ratio based on orientation
-  val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-  val aspectRatio = if (isLandscape) 16f / 9f else 9f / 16f
+  KeepScreenOnEffect(enabled = state.isRecording)
 
-  // Bind camera and setup surface provider
+  // Bind once; a screen rotation rebuilds just the preview (below), not the whole camera.
   LaunchedEffect(lifecycleOwner, state.lensFacing) {
     val cameraProvider = ProcessCameraProvider.getInstance(context).get()
 
@@ -106,7 +113,7 @@ fun CameraScreen(
         cameraProvider = cameraProvider,
         surfaceProvider = surfaceProvider,
         context = context,
-        enableVideoCapture = enableVideoCapture,
+        captureMode = captureMode,
         enableQrScanning = enableQrScanning
       )
     )
@@ -116,13 +123,21 @@ fun CameraScreen(
     contentAlignment = contentAlignment,
     modifier = modifier.fillMaxSize()
   ) {
-    // Determine whether to match height constraints first based on available space.
+    // Use the caller's orientation when supplied so the viewport agrees with the card; else fall back to layout space.
+    val landscapeLayout = landscape ?: (maxWidth > maxHeight)
+    val aspectRatio = if (landscapeLayout) 16f / 9f else 9f / 16f
+
     val availableAspectRatio = maxWidth / maxHeight
     val matchHeightFirst = availableAspectRatio > aspectRatio
 
+    val viewfinderBoxModifier = if (fillViewport) {
+      Modifier.fillMaxSize()
+    } else {
+      Modifier.aspectRatio(aspectRatio, matchHeightConstraintsFirst = matchHeightFirst)
+    }
+
     Box(
-      modifier = Modifier
-        .aspectRatio(aspectRatio, matchHeightConstraintsFirst = matchHeightFirst)
+      modifier = viewfinderBoxModifier
     ) {
       val cornerShape = if (roundCorners) RoundedCornerShape(16.dp) else RoundedCornerShape(0.dp)
 
@@ -141,8 +156,10 @@ fun CameraScreen(
         val currentSurfaceRequest = surfaceRequest!!
 
         CameraXViewfinder(
+          implementationMode = resolvedImplementationMode,
           surfaceRequest = currentSurfaceRequest,
           coordinateTransformer = coordinateTransformer,
+          contentScale = if (fillViewport) ContentScale.Crop else ContentScale.Fit,
           modifier = Modifier
             .fillMaxSize()
             .clip(cornerShape)
@@ -216,7 +233,7 @@ private fun FocusIndicator(
 
     // Fade out after delay
     launch {
-      delay(400L)
+      delay(400.milliseconds)
       alpha.animateTo(
         targetValue = 0f,
         animationSpec = tween(durationMillis = 400)
@@ -257,77 +274,9 @@ private fun SelfieFlashOverlay(visible: Boolean) {
   }
 }
 
-@Preview(name = "Phone", showBackground = true, backgroundColor = 0xFF000000)
+@AllNightPreviews
 @Composable
 private fun CameraScreenPreview() {
-  Previews.Preview {
-    CameraScreen(
-      state = CameraScreenState(),
-      emitter = {}
-    )
-  }
-}
-
-@Preview(
-  name = "Phone - Small",
-  showBackground = true,
-  backgroundColor = 0xFF000000,
-  widthDp = 320,
-  heightDp = 568
-)
-@Composable
-private fun CameraScreenPreviewSmallPhone() {
-  Previews.Preview {
-    CameraScreen(
-      state = CameraScreenState(),
-      emitter = {}
-    )
-  }
-}
-
-@Preview(
-  name = "Tablet",
-  showBackground = true,
-  backgroundColor = 0xFF000000,
-  widthDp = 600,
-  heightDp = 960
-)
-@Composable
-private fun CameraScreenPreviewTablet() {
-  Previews.Preview {
-    CameraScreen(
-      state = CameraScreenState(),
-      emitter = {}
-    )
-  }
-}
-
-@Preview(
-  name = "Landscape",
-  showBackground = true,
-  backgroundColor = 0xFF000000,
-  widthDp = 840,
-  heightDp = 400
-)
-@Composable
-private fun CameraScreenPreviewLandscape() {
-  Previews.Preview {
-    CameraScreen(
-      state = CameraScreenState(),
-      emitter = {}
-    )
-  }
-}
-
-@Preview(
-  name = "Foldable",
-  showBackground = true,
-  backgroundColor = 0xFF000000,
-  widthDp = 673,
-  heightDp = 841
-)
-@Composable
-private fun CameraScreenPreviewFoldable() {
   Previews.Preview {
     CameraScreen(
       state = CameraScreenState(),

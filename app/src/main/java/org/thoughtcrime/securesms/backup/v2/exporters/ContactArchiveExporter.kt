@@ -7,6 +7,8 @@ package org.thoughtcrime.securesms.backup.v2.exporters
 
 import android.database.Cursor
 import okio.ByteString.Companion.toByteString
+import org.signal.archive.proto.Contact
+import org.signal.archive.proto.Self
 import org.signal.core.models.ServiceId
 import org.signal.core.util.Base64
 import org.signal.core.util.logging.Log
@@ -18,8 +20,6 @@ import org.signal.core.util.requireLong
 import org.signal.core.util.requireString
 import org.signal.core.util.toByteArray
 import org.thoughtcrime.securesms.backup.v2.ArchiveRecipient
-import org.thoughtcrime.securesms.backup.v2.proto.Contact
-import org.thoughtcrime.securesms.backup.v2.proto.Self
 import org.thoughtcrime.securesms.backup.v2.util.clampToValidBackupRange
 import org.thoughtcrime.securesms.backup.v2.util.isValidUsername
 import org.thoughtcrime.securesms.backup.v2.util.toRemote
@@ -69,13 +69,17 @@ class ContactArchiveExporter(private val cursor: Cursor, private val selfId: Lon
       return null
     }
 
+    val hiddenState = Recipient.HiddenState.deserialize(cursor.requireInt(RecipientTable.HIDDEN))
+
     val contactBuilder = Contact.Builder()
       .aci(aci?.rawUuid?.toByteArray()?.toByteString())
       .pni(pni?.rawUuid?.toByteArray()?.toByteString())
       .username(cursor.requireString(RecipientTable.USERNAME)?.takeIf { it.isValidUsername() })
       .e164(cursor.requireString(RecipientTable.E164)?.e164ToLong())
       .blocked(cursor.requireBoolean(RecipientTable.BLOCKED))
-      .visibility(Recipient.HiddenState.deserialize(cursor.requireInt(RecipientTable.HIDDEN)).toRemote())
+      .blockedAtTimestamp(cursor.requireLong(RecipientTable.BLOCKED_AT))
+      .visibility(hiddenState.toRemote())
+      .hiddenAtTimestamp(if (hiddenState == Recipient.HiddenState.NOT_HIDDEN) 0 else cursor.requireLong(RecipientTable.HIDDEN_AT))
       .profileKey(cursor.requireString(RecipientTable.PROFILE_KEY)?.let { ProfileKeyUtil.profileKeyOrNull(it)?.serialize()?.toByteString() })
       .profileSharing(cursor.requireBoolean(RecipientTable.PROFILE_SHARING))
       .profileGivenName(cursor.requireString(RecipientTable.PROFILE_GIVEN_NAME))
@@ -85,6 +89,7 @@ class ContactArchiveExporter(private val cursor: Cursor, private val selfId: Lon
       .identityState(cursor.optionalInt(IdentityTable.VERIFIED).map { IdentityTable.VerifiedStatus.forState(it) }.orElse(IdentityTable.VerifiedStatus.DEFAULT).toRemote())
       .note(cursor.requireString(RecipientTable.NOTE) ?: "")
       .nickname(cursor.readNickname())
+      .sharedName(cursor.readSharedName())
       .systemGivenName(cursor.requireString(RecipientTable.SYSTEM_GIVEN_NAME) ?: "")
       .systemFamilyName(cursor.requireString(RecipientTable.SYSTEM_FAMILY_NAME) ?: "")
       .systemNickname(cursor.requireString(RecipientTable.SYSTEM_NICKNAME) ?: "")
@@ -113,12 +118,26 @@ private fun Cursor.readNickname(): Contact.Name? {
   val given = this.requireString(RecipientTable.NICKNAME_GIVEN_NAME)
   val family = this.requireString(RecipientTable.NICKNAME_FAMILY_NAME)
 
-  if (given.isNullOrEmpty()) {
+  if (given.isNullOrEmpty() && family.isNullOrEmpty()) {
     return null
   }
 
   return Contact.Name(
-    given = given,
+    given = given ?: "",
+    family = family ?: ""
+  )
+}
+
+private fun Cursor.readSharedName(): Contact.Name? {
+  val given = this.requireString(RecipientTable.SHARED_GIVEN_NAME)
+  val family = this.requireString(RecipientTable.SHARED_FAMILY_NAME)
+
+  if (given.isNullOrEmpty() && family.isNullOrEmpty()) {
+    return null
+  }
+
+  return Contact.Name(
+    given = given ?: "",
     family = family ?: ""
   )
 }

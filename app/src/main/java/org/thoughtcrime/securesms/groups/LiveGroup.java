@@ -9,9 +9,10 @@ import androidx.lifecycle.LiveData;
 import androidx.lifecycle.MutableLiveData;
 import androidx.lifecycle.Transformations;
 
-import com.annimon.stream.Stream;
+import java.util.stream.Collectors;
 
 import org.signal.core.models.ServiceId;
+import org.signal.core.models.recipients.RecipientId;
 import org.signal.core.util.concurrent.SignalExecutors;
 import org.signal.storageservice.storage.protos.groups.AccessControl;
 import org.signal.storageservice.storage.protos.groups.local.DecryptedGroup;
@@ -27,7 +28,6 @@ import org.thoughtcrime.securesms.groups.v2.GroupInviteLinkUrl;
 import org.thoughtcrime.securesms.groups.v2.GroupLinkUrlAndStatus;
 import org.thoughtcrime.securesms.recipients.LiveRecipient;
 import org.thoughtcrime.securesms.recipients.Recipient;
-import org.thoughtcrime.securesms.recipients.RecipientId;
 import org.thoughtcrime.securesms.util.livedata.LiveDataUtil;
 
 import java.util.Collections;
@@ -62,8 +62,12 @@ public final class LiveGroup {
     this.requestingMembers = mapToRequestingMembers(this.groupRecord);
 
     if (groupId.isV2()) {
-      LiveData<GroupTable.V2GroupProperties> v2Properties = Transformations.map(this.groupRecord, GroupRecord::requireV2GroupProperties);
-      this.groupLink = Transformations.map(v2Properties, g -> {
+      this.groupLink = Transformations.map(this.groupRecord, record -> {
+                        if (!record.getHasV2GroupProperties()) {
+                          return GroupLinkUrlAndStatus.NONE;
+                        }
+
+                         GroupTable.V2GroupProperties g                 = record.requireV2GroupProperties();
                          DecryptedGroup               group             = g.getDecryptedGroup();
                          AccessControl.AccessRequired addFromInviteLink = group.accessControl != null ? group.accessControl.addFromInviteLink : new AccessControl().addFromInviteLink;
 
@@ -71,12 +75,11 @@ public final class LiveGroup {
                            return GroupLinkUrlAndStatus.NONE;
                          }
 
-                         boolean enabled       = addFromInviteLink == AccessControl.AccessRequired.ANY || addFromInviteLink == AccessControl.AccessRequired.ADMINISTRATOR;
                          boolean adminApproval = addFromInviteLink == AccessControl.AccessRequired.ADMINISTRATOR;
                          String  url           = GroupInviteLinkUrl.forGroup(g.getGroupMasterKey(), group)
                                                                    .getUrl();
 
-                         return new GroupLinkUrlAndStatus(enabled, adminApproval, url);
+                         return new GroupLinkUrlAndStatus(record.isGroupLinkEnabled(), adminApproval, url);
                        });
     } else {
       this.groupLink = new MutableLiveData<>(GroupLinkUrlAndStatus.NONE);
@@ -86,32 +89,35 @@ public final class LiveGroup {
   }
 
   protected static LiveData<List<GroupMemberEntry.FullMember>> mapToFullMembers(@NonNull LiveData<GroupRecord> groupRecord) {
-    return LiveDataUtil.mapAsync(groupRecord,
-                                 g -> Stream.of(g.getMembers())
-                                            .map(m -> {
-                                              Recipient recipient = Recipient.resolved(m);
-                                              return new GroupMemberEntry.FullMember(recipient, g.isAdmin(recipient));
-                                            })
-                                            .sorted(MEMBER_ORDER)
-                                            .toList());
+    return LiveDataUtil.mapAsync(groupRecord, g -> {
+      if (g.isDeletedDataTombstone()) {
+        return Collections.emptyList();
+      }
+
+      return g.getMembers().stream()
+              .map(m -> {
+                     Recipient recipient = Recipient.resolved(m);
+                     return new GroupMemberEntry.FullMember(recipient, g.isAdmin(recipient));
+                   })
+              .sorted(MEMBER_ORDER).collect(Collectors.toList());
+    });
   }
 
   protected static LiveData<List<GroupMemberEntry.RequestingMember>> mapToRequestingMembers(@NonNull LiveData<GroupRecord> groupRecord) {
     return LiveDataUtil.mapAsync(groupRecord,
                                  g -> {
-                                   if (!g.isV2Group()) {
+                                   if (!g.getHasV2GroupProperties()) {
                                      return Collections.emptyList();
                                    }
 
                                    boolean                         selfAdmin             = g.isAdmin(Recipient.self());
                                    List<DecryptedRequestingMember> requestingMembersList = g.requireV2GroupProperties().getDecryptedGroup().requestingMembers;
 
-                                   return Stream.of(requestingMembersList)
-                                                .map(requestingMember -> {
+                                   return requestingMembersList.stream()
+                                                               .map(requestingMember -> {
                                                   Recipient recipient = Recipient.externalPush(ServiceId.parseOrThrow(requestingMember.aciBytes));
                                                   return new GroupMemberEntry.RequestingMember(recipient, selfAdmin);
-                                                })
-                                                .toList();
+                                                }).collect(Collectors.toList());
                                  });
   }
 
@@ -137,16 +143,28 @@ public final class LiveGroup {
     return recipient;
   }
 
+  public LiveData<GroupRecord> getGroupRecord() {
+    return groupRecord;
+  }
+
   public LiveData<Boolean> isSelfAdmin() {
     return Transformations.map(groupRecord, g -> g.isAdmin(Recipient.self()));
   }
 
   public LiveData<Set<ServiceId>> getBannedMembers() {
-    return Transformations.map(groupRecord, g -> g.isV2Group() ? g.requireV2GroupProperties().getBannedMembers() : Collections.emptySet());
+    return Transformations.map(groupRecord, g -> g.getHasV2GroupProperties() ? g.requireV2GroupProperties().getBannedMembers() : Collections.emptySet());
   }
 
   public LiveData<Boolean> isActive() {
     return Transformations.map(groupRecord, GroupRecord::isActive);
+  }
+
+  public LiveData<Boolean> isTerminated() {
+    return Transformations.map(groupRecord, GroupRecord::isTerminated);
+  }
+
+  public LiveData<Boolean> isMember() {
+    return Transformations.map(groupRecord, GroupRecord::isMember);
   }
 
   public LiveData<Boolean> getRecipientIsAdmin(@NonNull RecipientId recipientId) {
@@ -154,12 +172,12 @@ public final class LiveGroup {
   }
 
   public LiveData<Integer> getPendingMemberCount() {
-    return Transformations.map(groupRecord, g -> g.isV2Group() ? g.requireV2GroupProperties().getDecryptedGroup().pendingMembers.size() : 0);
+    return Transformations.map(groupRecord, g -> g.getHasV2GroupProperties() ? g.requireV2GroupProperties().getDecryptedGroup().pendingMembers.size() : 0);
   }
 
   public LiveData<Integer> getPendingAndRequestingMemberCount() {
     return Transformations.map(groupRecord, g -> {
-      if (g.isV2Group()) {
+      if (g.getHasV2GroupProperties()) {
         DecryptedGroup decryptedGroup = g.requireV2GroupProperties().getDecryptedGroup();
 
         return decryptedGroup.pendingMembers.size() + decryptedGroup.requestingMembers.size();
@@ -183,9 +201,8 @@ public final class LiveGroup {
 
   public LiveData<List<GroupMemberEntry.FullMember>> getNonAdminFullMembers() {
     return Transformations.map(fullMembers,
-                               members -> Stream.of(members)
-                                                .filterNot(GroupMemberEntry.FullMember::isAdmin)
-                                                .toList());
+                               members -> members.stream()
+                                                 .filter(fullMember -> !fullMember.isAdmin()).collect(Collectors.toList()));
   }
 
   public LiveData<List<GroupMemberEntry.FullMember>> getFullMembers() {
@@ -201,11 +218,13 @@ public final class LiveGroup {
   }
 
   public LiveData<Boolean> selfCanEditGroupAttributes() {
-    return LiveDataUtil.combineLatest(selfMemberLevel(), getAttributesAccessControl(), LiveGroup::applyAccessControl);
+    return LiveDataUtil.combineLatest(selfMemberLevel(), getAttributesAccessControl(), isActive(),
+                                      (level, access, active) -> active && applyAccessControl(level, access));
   }
 
   public LiveData<Boolean> selfCanAddMembers() {
-    return LiveDataUtil.combineLatest(selfMemberLevel(), getMembershipAdditionAccessControl(), LiveGroup::applyAccessControl);
+    return LiveDataUtil.combineLatest(selfMemberLevel(), getMembershipAdditionAccessControl(), isActive(),
+                                      (level, access, active) -> active && applyAccessControl(level, access));
   }
 
   /**

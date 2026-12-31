@@ -1,9 +1,12 @@
 package org.thoughtcrime.securesms.jobs
 
 import org.signal.core.util.logging.Log
-import org.signal.libsignal.net.KeyTransparency
+import org.signal.libsignal.net.KeyTransparency.CheckMode
 import org.signal.libsignal.net.RequestResult
 import org.signal.libsignal.usernames.Username
+import org.signal.network.crypto.UnidentifiedAccess
+import org.signal.remoteconfig.RemoteConfig
+import org.signal.storage.keyvalue.PhoneNumberPrivacyValues.PhoneNumberDiscoverabilityMode
 import org.thoughtcrime.securesms.BuildConfig
 import org.thoughtcrime.securesms.crypto.ProfileKeyUtil
 import org.thoughtcrime.securesms.database.SignalDatabase
@@ -14,14 +17,12 @@ import org.thoughtcrime.securesms.jobmanager.Job
 import org.thoughtcrime.securesms.jobmanager.impl.NetworkConstraint
 import org.thoughtcrime.securesms.jobs.protos.CheckKeyTransparencyJobData
 import org.thoughtcrime.securesms.keyvalue.AccountValues
-import org.thoughtcrime.securesms.keyvalue.PhoneNumberPrivacyValues.PhoneNumberDiscoverabilityMode
 import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.net.SignalNetwork
 import org.thoughtcrime.securesms.recipients.Recipient
-import org.thoughtcrime.securesms.util.RemoteConfig
-import org.whispersystems.signalservice.api.crypto.UnidentifiedAccess
+import kotlin.random.Random
 import kotlin.time.Duration.Companion.days
-import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 
 /**
@@ -39,14 +40,18 @@ class CheckKeyTransparencyJob private constructor(
     private val TIME_BETWEEN_CHECK = 7.days
 
     @JvmStatic
-    fun enqueueIfNecessary(addDelay: Boolean) {
+    fun enqueueIfNecessary(addDelay: Boolean, force: Boolean = false) {
       if (!canRunJob()) {
         return
       }
 
-      val nextCheckIn = SignalStore.misc.lastKeyTransparencyTime.milliseconds + TIME_BETWEEN_CHECK
+      if (SignalStore.misc.nextKeyTransparencyTime == 0L) {
+        val nextTime = System.currentTimeMillis() + getRandomDelay(maxHours = 168)
+        Log.i(TAG, "Initializing next key transparency time to $nextTime")
+        SignalStore.misc.nextKeyTransparencyTime = nextTime
+      }
 
-      if (nextCheckIn.inWholeMilliseconds < System.currentTimeMillis()) {
+      if (force || System.currentTimeMillis() > SignalStore.misc.nextKeyTransparencyTime) {
         AppDependencies.jobManager.add(
           CheckKeyTransparencyJob(
             showFailure = false,
@@ -85,24 +90,38 @@ class CheckKeyTransparencyJob private constructor(
       return if (BuildConfig.SELF_HOSTED_SERVICE) {
         Log.i(TAG, "The service has no key transparency. Exiting.")
         false
-      } else if (!RemoteConfig.internalUser) {
-        Log.i(TAG, "Remote config is not on. Exiting.")
-        false
       } else if (!SignalStore.account.isRegistered) {
         Log.i(TAG, "Account not registered. Exiting.")
+        false
+      } else if (!SignalStore.registration.isRegistrationComplete) {
+        Log.i(TAG, "Registration is not complete. Exiting.")
+        false
+      } else if (SignalStore.account.isUnauthorizedReceived) {
+        Log.i(TAG, "Account is unauthorized. Exiting.")
         false
       } else if (!SignalStore.settings.automaticVerificationEnabled) {
         Log.i(TAG, "Automatic verification disabled. Exiting.")
         false
-      } else if (SignalStore.account.usernameSyncState != AccountValues.UsernameSyncState.IN_SYNC) {
+      } else if (SignalStore.account.usernameSyncState != AccountValues.UsernameSyncState.IN_SYNC || SignalStore.account.usernameSyncErrorCount > 0) {
         Log.i(TAG, "Username is in a bad state. Exiting.")
         false
-      } else if (!Recipient.self().hasAci || !Recipient.self().hasE164) {
-        Log.i(TAG, "Missing an ACI or E164. Exiting.")
+      } else if (!Recipient.self().hasAci) {
+        Log.i(TAG, "Missing an ACI. Exiting.")
+        false
+      } else if (!Recipient.self().hasE164 && SignalStore.account.pni != null) {
+        Log.i(TAG, "Missing an E164 for an account that should have one. Exiting.")
         false
       } else {
         true
       }
+    }
+
+    /**
+     * Generates a random delay between 0 - maxHours in milliseconds
+     */
+    private fun getRandomDelay(maxHours: Int): Long {
+      val delay = Random.nextInt(0, maxHours)
+      return delay.hours.inWholeMilliseconds
     }
   }
 
@@ -111,30 +130,23 @@ class CheckKeyTransparencyJob private constructor(
       return Result.failure()
     }
 
-    SignalStore.misc.lastKeyTransparencyTime = System.currentTimeMillis()
+    SignalStore.misc.nextKeyTransparencyTime = System.currentTimeMillis() + TIME_BETWEEN_CHECK.inWholeMilliseconds + getRandomDelay(maxHours = 8)
 
     val recipient = SignalDatabase.recipients.getRecord(Recipient.self().id)
-    val aciIdentityKey = SignalStore.account.aciIdentityKey.publicKey
-    val aci = recipient.aci!!.libSignalAci
+    val e164 = recipient.e164
+    val usernameHash = SignalStore.account.username?.let { Username(it).hash }.takeIf { Recipient.self().usernameSyncMessagesCapability.isSupported }
 
-    val (e164, unidentifiedAccessKey) = if (SignalStore.phoneNumberPrivacy.phoneNumberDiscoverabilityMode == PhoneNumberDiscoverabilityMode.DISCOVERABLE) {
-      Pair(recipient.e164!!, ProfileKeyUtil.profileKeyOrNull(recipient.profileKey).let { UnidentifiedAccess.deriveAccessKeyFrom(it) })
-    } else {
-      Pair(null, null)
-    }
+    val result = SignalNetwork.keyTransparencyApi.check(
+      checkMode = CheckMode.Self(isE164Discoverable = e164 != null && SignalStore.phoneNumberPrivacy.phoneNumberDiscoverabilityMode == PhoneNumberDiscoverabilityMode.DISCOVERABLE),
+      aci = recipient.aci!!.libSignalAci,
+      aciIdentityKey = SignalStore.account.aciIdentityKey.publicKey,
+      e164 = e164,
+      unidentifiedAccessKey = e164?.let { ProfileKeyUtil.profileKeyOrNull(recipient.profileKey).let { profileKey -> UnidentifiedAccess.deriveAccessKeyFrom(profileKey) } },
+      usernameHash = usernameHash,
+      keyTransparencyStore = KeyTransparencyStore
+    )
 
-    val usernameHash = SignalStore.account.username?.let { Username(it).hash }
-    val firstSearch = recipient.keyTransparencyData == null
-
-    val result = if (firstSearch) {
-      Log.i(TAG, "First search in key transparency")
-      SignalNetwork.keyTransparency.search(aci, aciIdentityKey, e164, unidentifiedAccessKey, usernameHash, KeyTransparencyStore)
-    } else {
-      Log.i(TAG, "Monitoring search in key transparency")
-      SignalNetwork.keyTransparency.monitor(KeyTransparency.MonitorMode.SELF, aci, aciIdentityKey, e164, unidentifiedAccessKey, usernameHash, KeyTransparencyStore)
-    }
-
-    Log.i(TAG, "Key transparency complete, result: $result")
+    Log.i(TAG, "Key transparency complete, result: $result. Included E164 in check: ${e164 != null}, included username in check: ${usernameHash != null}, discoverability: ${SignalStore.phoneNumberPrivacy.phoneNumberDiscoverabilityMode}, next check time: ${SignalStore.misc.nextKeyTransparencyTime}")
     return when (result) {
       is RequestResult.Success -> {
         SignalStore.misc.hasKeyTransparencyFailure = false
@@ -143,9 +155,10 @@ class CheckKeyTransparencyJob private constructor(
       }
 
       is RequestResult.NonSuccess -> {
-        if (!showFailure) {
+        if (!showFailure && !SignalStore.misc.hasKeyTransparencyFailure) {
           Log.w(TAG, "Verification failure. Enqueuing this job again to run again a day.")
-          StorageSyncJob.forRemoteChange()
+          AppDependencies.jobManager.add(StorageSyncJob.forRemoteChange())
+          AppDependencies.jobManager.add(RefreshAttributesJob())
           enqueueFollowingFailure()
         } else {
           Log.w(TAG, "Second verification failure. Showing failure sheet.")
@@ -180,9 +193,11 @@ class CheckKeyTransparencyJob private constructor(
    * For others, it will only show once and only be cleared on the next successful verification.
    */
   private fun markFailure() {
-    SignalStore.misc.hasKeyTransparencyFailure = true
-    if (RemoteConfig.internalUser) {
-      SignalStore.misc.hasSeenKeyTransparencyFailure = false
+    if (SignalStore.account.isRegistered && !SignalStore.account.isUnauthorizedReceived) {
+      SignalStore.misc.hasKeyTransparencyFailure = true
+      if (RemoteConfig.internalUser) {
+        SignalStore.misc.hasSeenKeyTransparencyFailure = false
+      }
     }
   }
 

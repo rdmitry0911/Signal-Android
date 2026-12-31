@@ -22,7 +22,7 @@ import org.signal.storageservice.storage.protos.groups.GroupResponse;
 import org.signal.storageservice.storage.protos.groups.local.DecryptedGroup;
 import org.signal.storageservice.storage.protos.groups.local.DecryptedGroupChange;
 import org.signal.storageservice.storage.protos.groups.local.DecryptedGroupJoinInfo;
-import org.whispersystems.signalservice.api.NetworkResult;
+import org.signal.network.NetworkResult;
 import org.signal.core.models.ServiceId.ACI;
 import org.signal.core.models.ServiceId.PNI;
 import org.whispersystems.signalservice.api.websocket.SignalWebSocket;
@@ -39,6 +39,7 @@ import java.util.Objects;
 import java.util.Optional;
 
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 
 import okio.ByteString;
 
@@ -46,11 +47,13 @@ public class GroupsV2Api {
 
   private final SignalWebSocket.AuthenticatedWebSocket authWebSocket;
   private final PushServiceSocket                      socket;
+  private final GroupAvatarUploader                    avatarUploader;
   private final GroupsV2Operations                     groupsOperations;
 
-  public GroupsV2Api(SignalWebSocket.AuthenticatedWebSocket authWebSocket, PushServiceSocket socket, GroupsV2Operations groupsOperations) {
+  public GroupsV2Api(SignalWebSocket.AuthenticatedWebSocket authWebSocket, PushServiceSocket socket, GroupAvatarUploader avatarUploader, GroupsV2Operations groupsOperations) {
     this.authWebSocket    = authWebSocket;
     this.socket           = socket;
+    this.avatarUploader   = avatarUploader;
     this.groupsOperations = groupsOperations;
   }
 
@@ -63,16 +66,26 @@ public class GroupsV2Api {
 
   /**
    * Create an auth token from a credential response.
+   *
+   * @param authCredentialSalt required when the account has no PNI, provided by the server at registration/link time
    */
   public GroupsV2AuthorizationString getGroupsV2AuthorizationString(ACI aci,
-                                                                    PNI pni,
+                                                                    @Nullable PNI pni,
+                                                                    @Nullable byte[] authCredentialSalt,
                                                                     long redemptionTimeSeconds,
                                                                     GroupSecretParams groupSecretParams,
                                                                     AuthCredentialWithPniResponse authCredentialWithPniResponse)
       throws VerificationFailedException
   {
-    ClientZkAuthOperations     authOperations             = groupsOperations.getAuthOperations();
-    AuthCredentialWithPni      authCredentialWithPni      = authOperations.receiveAuthCredentialWithPniAsServiceId(aci.getLibSignalAci(), pni.getLibSignalPni(), redemptionTimeSeconds, authCredentialWithPniResponse);
+    ClientZkAuthOperations authOperations = groupsOperations.getAuthOperations();
+
+    AuthCredentialWithPni authCredentialWithPni;
+    if (pni != null) {
+      authCredentialWithPni = authOperations.receiveAuthCredentialWithPniAsServiceId(aci.getLibSignalAci(), pni.getLibSignalPni(), redemptionTimeSeconds, authCredentialWithPniResponse);
+    } else {
+      authCredentialWithPni = authOperations.receiveAuthCredentialWithoutPni(aci.getLibSignalAci(), Objects.requireNonNull(authCredentialSalt, "Missing auth credential salt for account without a PNI"), redemptionTimeSeconds, authCredentialWithPniResponse);
+    }
+
     AuthCredentialPresentation authCredentialPresentation = authOperations.createAuthCredentialPresentation(new SecureRandom(), groupSecretParams, authCredentialWithPni);
 
     return new GroupsV2AuthorizationString(groupSecretParams, authCredentialPresentation);
@@ -169,9 +182,7 @@ public class GroupsV2Api {
       throw new AssertionError(e);
     }
 
-    socket.uploadGroupV2Avatar(cipherText, form);
-
-    return form.key;
+    return avatarUploader.uploadGroupAvatarBlocking(form, cipherText);
   }
 
   public GroupChangeResponse patchGroup(GroupChange.Actions groupChange,

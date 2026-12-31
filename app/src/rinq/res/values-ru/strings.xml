@@ -17,7 +17,6 @@
     <string name="AttachmentManager_signal_allow_signal_access_location">Разрешите Rinq доступ для отправки вашего местоположения.</string>
     <string name="AttachmentManager_signal_needs_location_access">Rinq нужен доступ к вашему местоположению, чтобы отправлять данные о нём.</string>
     <string name="AttachmentManager_signal_needs_storage_access">Rinq требуется доступ, чтобы показывать ваши недавние фото и видео.</string>
-    <string name="CameraXFragment_to_capture_photos_allow_camera">Чтобы снимать фото, Rinq требуется доступ к камере.</string>
     <string name="CameraXFragment_to_capture_photos_and_video_allow_camera">Для создания фото и видео разрешите Rinq доступ к камере.</string>
     <string name="CameraXFragment_to_capture_photos_and_video_allow_camera_microphone">Чтобы снимать фото и видео, Rinq требуется доступ к микрофону.</string>
     <string name="CameraXFragment_to_capture_videos_with_sound">Чтобы снимать видео со звуком, Rinq требуется доступ к микрофону.</string>
@@ -33,7 +32,6 @@
     <string name="ConversationActivity_to_send_voice_messages_allow_signal_access_to_your_microphone">Для отправки голосовых сообщений разрешите Rinq доступ к микрофону.</string>
     <string name="ConversationActivity_signal_needs_microphone_access_voice_message">Rinq требуется разрешение на доступ к микрофону, чтобы записывать голосовое сообщение.</string>
     <string name="ConversationActivity_signal_requires_the_microphone_permission_in_order_to_send_audio_messages">Rinq требуется разрешение на доступ к микрофону для отправки аудиосообщений, но оно было вами отклонено. Нажмите «Продолжить», чтобы перейти в настройки приложения, откройте «Разрешения» и включите «Микрофон».</string>
-    <string name="ConversationActivity_signal_needs_the_recording_permissions_to_capture_video">Rinq требуется разрешение на доступ к микрофону, чтобы снимать видео, но оно было вами отклонено. Нажмите «Продолжить», чтобы перейти в настройки приложения, откройте «Разрешения» и включите «Микрофон» и «Камера».</string>
     <string name="ConversationActivity__to_call_signal_needs_access_to_your_microphone">Для начала звонка разрешите Rinq доступ к микрофону.</string>
     <string name="ConversationActivity_signal_needs_microphone_access_voice_call">Для начала звонка Rinq требуется доступ к микрофону.</string>
     <string name="ConversationActivity__sms_messaging_is_no_longer_supported">Обмен SMS-сообщениями больше не поддерживается в Rinq.</string>
@@ -46,12 +44,9 @@
     <string name="DeprecatedSdkBanner_body">Rinq больше не работает на этом устройстве. Чтобы снова использовать Rinq, обновите свое устройство до свежей версии Android или перейдите на более новое устройство.</string>
     <string name="DeprecatedNotificationJob_update_signal">Обновить Rinq</string>
     <string name="DeprecatedNotificationJob_this_version_of_signal_has_expired">Эта версия Rinq устарела. Нажмите для обновления, чтобы отправлять и получать сообщения.</string>
-    <string name="GcmRefreshJob_Signal_was_unable_to_register_with_Google_Play_Services">Rinq не смог зарегистрироваться в Службах Google Play. Сообщения и звонки через Signal отключены, пожалуйста, попробуйте зарегистрироваться снова через Наcтройки &gt; Расширенные.</string>
     <string name="PromptLogsSlowNotificationsDialog__title_crash">Возникла проблема в Rinq. Отправить журналы отладки?</string>
     <string name="PromptBatterySaverBottomSheet__message">Чтобы уведомления о сообщениях не задерживались, вы можете отключить оптимизацию батареи для Rinq.</string>
     <string name="DeviceSpecificNotificationBottomSheet__disable_battery_optimizations">Чтобы уведомления о сообщениях не задерживались, отключите оптимизацию батареи для Rinq. Нажмите «Продолжить», чтобы посмотреть инструкции для конкретного устройства.</string>
-    <string name="RemoteRestoreActivity__update_latest">Эта версия Rinq не может восстановить резервную копию. Обновитесь до последней версии и повторите попытку.</string>
-    <string name="RemoteRestoreActivity__update_signal">Обновить Rinq</string>
     <string name="GroupJoinUpdateRequiredBottomSheetDialogFragment_update_signal_to_use_group_links">Обновите Rinq, чтобы использовать ссылки на группы</string>
     <string name="GroupJoinUpdateRequiredBottomSheetDialogFragment_update_message">Версия Rinq, которую вы используете, не поддерживает эту ссылку на группу. Обновитесь до последней версии, чтобы присоединиться к этой группе по ссылке.</string>
     <string name="GroupJoinUpdateRequiredBottomSheetDialogFragment_update_signal">Обновить Rinq</string>
@@ -91,7 +86,6 @@
         <item quantity="many">Rinq вышлет уведомление (%1$d)</item>
         <item quantity="other">Rinq вышлет уведомление (%1$d)</item>
     </plurals>
-    <string name="RegistrationActivity_this_device_is_missing_google_play_services">На устройстве отсутствуют Службы Google Play. Вы можете продолжить использование Rinq, но надёжность или производительность могут снизиться.\n\nЕсли вы не продвинутый пользователь, не используете стороннюю прошивку Android или считаете, что видите это сообщение по ошибке, обратитесь в службу поддержки по адресу support@signal.org для помощи с устранением неполадок.</string>
     <string name="ApkUpdateNotifications_prompt_install_title">Обновление Rinq</string>
     <string name="ApkUpdateNotifications_prompt_install_body">Доступна новая версия Rinq. Нажмите, чтобы обновить.</string>
     <string name="ApkUpdateNotifications_failed_general_title">Не удалось обновить Rinq</string>
@@ -119,7 +113,6 @@
     <string name="PaymentsTransferFragment__to_scan_a_qr_code_signal_needs">Чтобы сканировать QR-код, Rinq необходим доступ к камере.</string>
     <string name="PaymentsTransferFragment__to_scan_a_qr_code_signal_needs_access_to_the_camera">Чтобы сканировать QR-код, Rinq необходим доступ к камере.</string>
     <string name="BiometricDeviceAuthentication__signal">Rinq</string>
-    <string name="SQLCipherMigrationHelper_migrating_signal_database">Миграция базы данных Rinq</string>
     <string name="LocalBackupJob_creating_signal_backup">Создаём резервную копию Rinq…</string>
     <string name="LocalBackupJob_verifying_signal_backup">Проверяем резервную копию Rinq…</string>
     <string name="prompt_passphrase_activity__unlock_signal">Разблокировать Rinq</string>
@@ -129,10 +122,6 @@
     <string name="ScreenLockSettingsFragment__use_signal_screen_lock">Использовать функцию блокировки экрана Rinq</string>
     <string name="ScreenLockSettingsFragment__turn_off_signal_lock">Отключить блокировку экрана Rinq</string>
     <string name="preferences_account_update_signal">Обновить Rinq</string>
-    <string name="NewDeviceTransferSetup__signal_needs_the_location_permission_to_discover_and_connect_with_your_old_device">Rinq требуется разрешение на доступ к местоположению, чтобы обнаружить ваше старое Android-устройство и подключиться к нему.</string>
-    <string name="NewDeviceTransferSetup__signal_needs_location_services_enabled_to_discover_and_connect_with_your_old_device">Службы геолокации должны быть включены, чтобы Rinq смог обнаружить ваше старое Android-устройство и соединиться с ним.</string>
-    <string name="NewDeviceTransferSetup__signal_needs_wifi_on_to_discover_and_connect_with_your_old_device">Wi-Fi должен быть включён, чтобы Rinq смог обнаружить ваше старое Android-устройство и соединиться с ним. При этом подключаться к какой-либо сети Wi-Fi не обязательно.</string>
-    <string name="NewDeviceTransferSetup__sorry_it_appears_your_device_does_not_support_wifi_direct">Извините, но похоже, что это устройство не поддерживает Wi-Fi Direct. Rinq использует Wi-Fi Direct, чтобы обнаружить ваше старое Android-устройство и соединиться с ним. Однако вы можете восстановить свою учётную запись из резервной копии.</string>
     <string name="OldDeviceTransferSetup__signal_needs_the_location_permission_to_discover_and_connect_with_your_new_device">Rinq требуется разрешение на доступ к местоположению, чтобы обнаружить ваше новое Android-устройство и подключиться к нему.</string>
     <string name="OldDeviceTransferSetup__signal_needs_location_services_enabled_to_discover_and_connect_with_your_new_device">Службы геолокации должны быть включены, чтобы Rinq смог обнаружить ваше новое Android-устройство и соединиться с ним.</string>
     <string name="OldDeviceTransferSetup__signal_needs_wifi_on_to_discover_and_connect_with_your_new_device">Wi-Fi должен быть включён, чтобы Rinq смог обнаружить ваше новое Android-устройство и соединиться с ним. При этом подключаться к какой-либо сети Wi-Fi не обязательно.</string>
@@ -163,4 +152,34 @@
     <string name="RestoreCompleteBottomSheet_restore_complete_message">Ваша учётная запись Signal и сообщения готовы для восстановления на другом устройстве. Rinq теперь неактивен на этом устройстве.</string>
     <string name="RestoreCompleteBottomSheet_transfer_complete_message">Ваша учётная запись Signal и сообщения были перенесены на другое устройство. Rinq теперь неактивен на этом устройстве.</string>
     <string name="Notification_youve_reached_your_backup_storage_limit">Вы исчерпали лимит хранилища резервных копий. Освободите место в Rinq, чтобы продолжить резервное копирование чатов и медиафайлов.</string>
+    <string name="LanguagePackReadyBanner__body">"Язык приложения %1$s готов к использованию. Перезапустите Rinq, чтобы переключиться на него."</string>
+    <string name="WebRtcCallActivity__your_microphone_was_muted_while_signal_was_in_the_background">Ваш микрофон был отключён, пока Rinq работал в фоновом режиме. Чтобы исправить это, нажмите «Настройки» и включите фоновую активность в настройках батареи.</string>
+    <string name="UnauthorizedReminder_this_device_is_no_longer_linked_relink_to_continue_messaging">Это устройство больше не привязано. Повторно привяжите Rinq к вашему телефону для продолжения обмена сообщениями.</string>
+    <string name="AssistantScreenSecurityBottomSheet__body">Приложения-помощники на базе ИИ, такие как Gemini, могут сканировать содержимое вашего Rinq. Чтобы предотвратить это, была включена защита экрана. Это также приведёт к отключению возможности делать снимки экрана.</string>
+    <string name="AssistantScreenSecurityTurnOffDialog__body">Если эта функция отключена, ИИ-помощники (например, Google Gemini) могут получить возможность сканировать содержимое в Rinq и использовать его для работы функций, которые, возможно, не обеспечивают конфиденциальность.</string>
+    <string name="CallNotificationBuilder__open_signal">Открыть Rinq</string>
+    <string name="CallNotificationBuilder__to_answer_this_call_allow_signal_access_to_your_microphone">Для ответа на этот звонок предоставьте Rinq доступ к микрофону.</string>
+    <string name="CallNotificationBuilder__the_other_person_cant_hear_you_until_you_open_signal">Собеседник не сможет вас услышать, пока вы не откроете Rinq.</string>
+    <string name="LinkedDeviceAccountSettingsFragment__this_will_remove_all_data">Это действие удалит все данные из приложения Rinq на этом устройстве.</string>
+    <string name="LinkedDeviceAccountSettingsFragment__this_will_delete_all_data_and_messages">Это действие удалит все данные и сообщения из приложения Rinq на этом устройстве. Ваша учётная запись Signal и данные на вашем основном устройстве или других связанных устройствах не будут удалены. После завершения этого процесса приложение закроется.</string>
+    <string name="ExternalNavigationHelper__once_payment_confirmed_in_app">Вы будете перенаправлены на %1$s. После подтверждения вернитесь в Rinq для завершения обработки вашего пожертвования.</string>
+    <string name="CouldNotCompleteBackupRestoreSheet__body_retry">Чтобы повторить попытку, удалите и переустановите Rinq на этом устройстве и выберите «Восстановить или перенести».</string>
+    <string name="preferences_language_change_download_confirmation_message">Rinq загрузит языковой пакет, а затем перезапустит приложение, чтобы применить новую языковую настройку.</string>
+    <string name="preferences_language_change_download_failed_play_unavailable_message">Google Play не может загрузить языковые пакеты для этой копии Rinq.</string>
+    <string name="UsernameLinkSettingsScreen__allow_camera_to_scan">Чтобы сканировать QR-коды, Rinq требуется доступ к камере.</string>
+    <string name="UsernameLinkSettingsScreen__camera_needed">Rinq требуется доступ к камере для сканирования QR-кодов</string>
+    <string name="preferences_automatic_key_verification_body">При включении Rinq попытается автоматически подтвердить шифрование личных чатов.</string>
+    <string name="MediaSelectScreen__signal_needs_permission_to_show_your_photos_and_videos">Rinq требуется разрешение, чтобы показывать ваши недавние фото и видео</string>
+    <string name="MediaSelectScreen__no_photos_or_videos_found">Фото или видео не найдены. Rinq имеет доступ только к выбранным вами фото и видео.</string>
+    <string name="MediaSelectScreen__signal_has_limited_access">Rinq имеет ограниченный доступ к фото и видео</string>
+    <string name="MediaSelectScreen__signal_needs_access_to_show_your_photos_and_videos">Rinq требуется доступ, чтобы показывать ваши недавние фото и видео.</string>
+    <string name="CameraXFragment_signal_needs_the_recording_permissions_to_capture_video">Rinq требуется разрешение на доступ к микрофону, чтобы снимать видео, но оно было вами отклонено. Нажмите «Продолжить», чтобы перейти в настройки приложения, откройте «Разрешения» и включите «Микрофон» и «Камера».</string>
+    <string name="MediaSendViewModel__signal_needs_the_storage_permission">Rinq требуется разрешение на доступ к хранилищу для сохранения во внешнее хранилище, но оно было вами отклонено. Нажмите «Продолжить», чтобы перейти в настройки приложения, откройте «Разрешения» и включите «Хранилище».</string>
+    <string name="RemoteRestoreScreen__update_latest">Эта версия Rinq не может восстановить резервную копию. Обновитесь до последней версии и повторите попытку.</string>
+    <string name="RemoteRestoreScreen__update_signal">Обновить Rinq</string>
+    <string name="AllowNotificationsScreen__signal_would_like_to_request_the_notification_permission">Rinq хотел бы запросить разрешение на уведомления. Это позволяет вашему устройству отображать предупреждения о поступлении новых сообщений.</string>
+    <string name="LinkAccountScreen__you_are_attempting_to_link_a_different_account">Вы пытаетесь привязать другую учётную запись Signal. Если вы продолжите, все текущие данные Rinq на этом устройстве будут удалены.</string>
+    <string name="DeviceTransferSetup__location_permission_required">Rinq требуется разрешение на доступ к местоположению, чтобы обнаружить ваше старое устройство и подключиться к нему.</string>
+    <string name="DeviceTransferSetup__location_services_required">Службы геолокации должны быть включены, чтобы Rinq смог обнаружить ваше старое устройство и подключиться к нему.</string>
+    <string name="DeviceTransferSetup__wifi_required">Rinq требуется включённый Wi-Fi, чтобы обнаружить ваше старое устройство и подключиться к нему.</string>
 </resources>

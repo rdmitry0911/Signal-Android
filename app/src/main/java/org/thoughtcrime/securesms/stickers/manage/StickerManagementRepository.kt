@@ -17,8 +17,8 @@ import org.signal.core.util.requireNonNullString
 import org.thoughtcrime.securesms.database.AttachmentTable
 import org.thoughtcrime.securesms.database.DatabaseObserver
 import org.thoughtcrime.securesms.database.SignalDatabase
-import org.thoughtcrime.securesms.database.StickerTable
-import org.thoughtcrime.securesms.database.StickerTable.StickerPackRecordReader
+import org.thoughtcrime.securesms.database.StickerTables
+import org.thoughtcrime.securesms.database.StickerTables.StickerPackRecordReader
 import org.thoughtcrime.securesms.database.model.StickerPackId
 import org.thoughtcrime.securesms.database.model.StickerPackKey
 import org.thoughtcrime.securesms.database.model.StickerPackRecord
@@ -35,16 +35,14 @@ import org.thoughtcrime.securesms.stickers.BlessedPacks
 object StickerManagementRepository {
   private val jobManager: JobManager = AppDependencies.jobManager
   private val databaseObserver: DatabaseObserver = AppDependencies.databaseObserver
-  private val stickersDbTable: StickerTable = SignalDatabase.stickers
+  private val stickersDbTable: StickerTables = SignalDatabase.stickers
   private val attachmentsDbTable: AttachmentTable = SignalDatabase.attachments
-  private val coroutineScope: CoroutineScope = CoroutineScope(Dispatchers.IO)
+  private val coroutineScope: CoroutineScope = CoroutineScope(Dispatchers.Default)
 
   /**
    * Emits the sticker packs along with any updates.
    */
   fun getStickerPacks(): Flow<StickerPacksResult> = callbackFlow {
-    trySend(loadStickerPacks())
-
     val stickersDbObserver = DatabaseObserver.Observer {
       launch {
         deleteOrphanedStickerPacks()
@@ -53,22 +51,26 @@ object StickerManagementRepository {
     }
 
     databaseObserver.registerStickerPackObserver(stickersDbObserver)
+    deleteOrphanedStickerPacks()
+    trySend(loadStickerPacks())
     awaitClose {
       databaseObserver.unregisterObserver(stickersDbObserver)
     }
   }
 
-  private suspend fun loadStickerPacks(): StickerPacksResult = withContext(Dispatchers.IO) {
+  private suspend fun loadStickerPacks(): StickerPacksResult = withContext(Dispatchers.Default) {
     StickerPackRecordReader(stickersDbTable.getAllStickerPacks()).use { reader ->
       val installedPacks = mutableListOf<StickerPackRecord>()
       val availablePacks = mutableListOf<StickerPackRecord>()
       val blessedPacks = mutableListOf<StickerPackRecord>()
+      val hiddenPacks = mutableListOf<StickerPackRecord>()
       val sortOrderById = mutableMapOf<StickerPackId, Int>()
 
       reader.asSequence().forEachIndexed { index, record ->
         when {
-          record.isInstalled -> installedPacks.add(record)
           BlessedPacks.contains(record.packId) -> blessedPacks.add(record)
+          record.isInstalled -> installedPacks.add(record)
+          record.isHidden -> hiddenPacks.add(record)
           else -> availablePacks.add(record)
         }
         sortOrderById[StickerPackId(record.packId)] = index
@@ -78,12 +80,13 @@ object StickerManagementRepository {
         installedPacks = installedPacks,
         availablePacks = availablePacks,
         blessedPacks = blessedPacks,
+        hiddenPacks = hiddenPacks,
         sortOrderByPackId = sortOrderById
       )
     }
   }
 
-  suspend fun deleteOrphanedStickerPacks() = withContext(Dispatchers.IO) {
+  suspend fun deleteOrphanedStickerPacks() = withContext(Dispatchers.Default) {
     stickersDbTable.deleteOrphanedPacks()
   }
 
@@ -104,7 +107,7 @@ object StickerManagementRepository {
     }
   }
 
-  suspend fun installStickerPack(packId: StickerPackId, packKey: StickerPackKey, notify: Boolean) = withContext(Dispatchers.IO) {
+  suspend fun installStickerPack(packId: StickerPackId, packKey: StickerPackKey, notify: Boolean) = withContext(Dispatchers.Default) {
     if (stickersDbTable.isPackAvailableAsReference(packId.value)) {
       stickersDbTable.markPackAsInstalled(packId.value, notify)
     }
@@ -123,7 +126,7 @@ object StickerManagementRepository {
     }
   }
 
-  suspend fun uninstallStickerPacks(packKeysById: Map<StickerPackId, StickerPackKey>) = withContext(Dispatchers.IO) {
+  suspend fun uninstallStickerPacks(packKeysById: Map<StickerPackId, StickerPackKey>) = withContext(Dispatchers.Default) {
     stickersDbTable.uninstallPacks(packIds = packKeysById.keys)
 
     if (SignalStore.account.isMultiDevice) {
@@ -133,8 +136,20 @@ object StickerManagementRepository {
     }
   }
 
-  suspend fun setStickerPacksOrder(packsInOrder: List<StickerPackRecord>) = withContext(Dispatchers.IO) {
-    stickersDbTable.updatePackOrder(packsInOrder)
+  suspend fun hideStickerPack(packId: StickerPackId, packKey: StickerPackKey) = withContext(Dispatchers.Default) {
+    val uninstalled = stickersDbTable.hidePack(packId)
+
+    if (uninstalled && SignalStore.account.isMultiDevice) {
+      AppDependencies.jobManager.add(MultiDeviceStickerPackOperationJob(packId.value, packKey.value, MultiDeviceStickerPackOperationJob.Type.REMOVE))
+    }
+  }
+
+  suspend fun unhideStickerPack(packId: StickerPackId) = withContext(Dispatchers.Default) {
+    stickersDbTable.unhidePack(packId)
+  }
+
+  suspend fun setStickerPacksOrder(packsInOrder: List<StickerPackRecord>) = withContext(Dispatchers.Default) {
+    stickersDbTable.updatePackPositions(packsInOrder)
   }
 
   interface Callback<T> {
@@ -146,5 +161,6 @@ data class StickerPacksResult(
   val installedPacks: List<StickerPackRecord>,
   val availablePacks: List<StickerPackRecord>,
   val blessedPacks: List<StickerPackRecord>,
+  val hiddenPacks: List<StickerPackRecord>,
   val sortOrderByPackId: Map<StickerPackId, Int>
 )

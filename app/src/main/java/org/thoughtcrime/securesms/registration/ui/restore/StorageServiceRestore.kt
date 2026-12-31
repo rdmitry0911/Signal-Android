@@ -35,6 +35,7 @@ object StorageServiceRestore {
       val stopwatch = Stopwatch("storage-service-restore")
 
       SignalStore.storageService.needsAccountRestore = false
+      SignalStore.onboarding.clearAll()
 
       AppDependencies.jobManager.runJobBlocking(StorageAccountRestoreJob(), StorageAccountRestoreJob.LIFESPAN.milliseconds)
       stopwatch.split("account-restore")
@@ -52,7 +53,7 @@ object StorageServiceRestore {
 
       RegistrationUtil.maybeMarkRegistrationComplete()
       if (!isMissingProfileData && SignalStore.account.isPrimaryDevice) {
-        AppDependencies.jobManager.add(ProfileUploadJob())
+        AppDependencies.jobManager.add(ProfileUploadJob.create())
       }
     }
   }

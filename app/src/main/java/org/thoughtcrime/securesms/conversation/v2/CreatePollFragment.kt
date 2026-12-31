@@ -2,6 +2,7 @@ package org.thoughtcrime.securesms.conversation.v2
 
 import android.app.Dialog
 import android.os.Bundle
+import android.view.LayoutInflater
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.gestures.animateScrollBy
@@ -59,16 +60,17 @@ import org.signal.core.ui.compose.Previews
 import org.signal.core.ui.compose.Rows
 import org.signal.core.ui.compose.Scaffolds
 import org.signal.core.ui.compose.SignalIcons
-import org.signal.core.ui.compose.copied.androidx.compose.DragAndDropEvent
-import org.signal.core.ui.compose.copied.androidx.compose.DraggableItem
-import org.signal.core.ui.compose.copied.androidx.compose.dragContainer
-import org.signal.core.ui.compose.copied.androidx.compose.rememberDragDropState
+import org.signal.core.ui.compose.list.ReorderListEvent
+import org.signal.core.ui.compose.list.ReorderableItem
+import org.signal.core.ui.compose.list.rememberReorderableListState
+import org.signal.core.ui.compose.list.reorderableList
+import org.signal.core.ui.enableEdgeToEdge
+import org.signal.core.ui.util.ViewUtil
 import org.signal.core.util.logging.Log
 import org.thoughtcrime.securesms.R
 import org.thoughtcrime.securesms.polls.Poll
-import org.thoughtcrime.securesms.util.RemoteConfig
-import org.thoughtcrime.securesms.util.ViewUtil
 import kotlin.time.Duration.Companion.milliseconds
+import org.signal.core.ui.R as CoreUiR
 
 /**
  * Fragment to create a poll
@@ -78,7 +80,7 @@ class CreatePollFragment : ComposeDialogFragment() {
   companion object {
     private val TAG = Log.tag(CreatePollFragment::class)
 
-    val MAX_QUESTION_CHARACTER_LENGTH = if (RemoteConfig.pollsV2) 200 else 100
+    const val MAX_QUESTION_CHARACTER_LENGTH = 100
     const val MAX_CHARACTER_LENGTH = 100
     const val MAX_OPTIONS = 10
     const val MIN_OPTIONS = 2
@@ -101,6 +103,12 @@ class CreatePollFragment : ComposeDialogFragment() {
     return dialog
   }
 
+  override fun onGetLayoutInflater(savedInstanceState: Bundle?): LayoutInflater {
+    return super.onGetLayoutInflater(savedInstanceState).also {
+      dialog?.window?.enableEdgeToEdge()
+    }
+  }
+
   @Composable
   override fun DialogContent() {
     Scaffolds.Settings(
@@ -109,7 +117,7 @@ class CreatePollFragment : ComposeDialogFragment() {
         dismissAllowingStateLoss()
       },
       navigationIcon = SignalIcons.X.imageVector,
-      navigationContentDescription = stringResource(R.string.Material3SearchToolbar__close)
+      navigationContentDescription = stringResource(CoreUiR.string.CloseButton__content_description)
     ) { paddingValues ->
       CreatePollScreen(
         paddingValues = paddingValues,
@@ -154,15 +162,15 @@ private fun CreatePollScreen(
 
   // Drag and drop
   val listState = rememberLazyListState()
-  val dragDropState = rememberDragDropState(listState, includeHeader = true, includeFooter = true, onEvent = { event ->
+  val reorderableListState = rememberReorderableListState(listState, includeHeader = true, includeFooter = true, onEvent = { event ->
     when (event) {
-      is DragAndDropEvent.OnItemMove -> {
+      is ReorderListEvent.ItemMoved -> {
         val oldIndex = options[event.fromIndex]
         options[event.fromIndex] = options[event.toIndex]
         options[event.toIndex] = oldIndex
       }
 
-      is DragAndDropEvent.OnItemDrop, is DragAndDropEvent.OnDragCancel -> Unit
+      is ReorderListEvent.ItemDropped, is ReorderListEvent.DragCanceled -> Unit
     }
   })
 
@@ -204,14 +212,14 @@ private fun CreatePollScreen(
       modifier = Modifier
         .fillMaxHeight()
         .imePadding()
-        .dragContainer(
-          dragDropState = dragDropState,
+        .reorderableList(
+          reorderableListState = reorderableListState,
           dragHandleWidth = 56.dp
         ),
       state = listState
     ) {
       item {
-        DraggableItem(dragDropState, 0) {
+        ReorderableItem(reorderableListState, 0) {
           Text(
             text = stringResource(R.string.CreatePollFragment__question),
             modifier = Modifier.padding(vertical = 12.dp, horizontal = 24.dp),
@@ -246,7 +254,7 @@ private fun CreatePollScreen(
       }
 
       itemsIndexed(options) { index, option ->
-        DraggableItem(dragDropState, 1 + index) {
+        ReorderableItem(reorderableListState, 1 + index) {
           TextFieldWithCountdown(
             value = option,
             label = { Text(text = stringResource(R.string.CreatePollFragment__option_n, index + 1)) },
@@ -273,7 +281,7 @@ private fun CreatePollScreen(
       }
 
       item {
-        DraggableItem(dragDropState, 1 + options.size) {
+        ReorderableItem(reorderableListState, 1 + options.size) {
           Dividers.Default()
           Rows.ToggleRow(checked = allowMultiple, text = stringResource(R.string.CreatePollFragment__allow_multiple_votes), onCheckChanged = { allowMultiple = it })
           Spacer(modifier = Modifier.size(60.dp))

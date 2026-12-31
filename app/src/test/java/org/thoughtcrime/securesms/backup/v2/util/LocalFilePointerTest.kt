@@ -10,8 +10,8 @@ import assertk.assertions.isEqualTo
 import assertk.assertions.isNotNull
 import assertk.assertions.isNull
 import org.junit.Test
+import org.signal.core.models.database.AttachmentId
 import org.signal.core.util.Base64
-import org.thoughtcrime.securesms.attachments.AttachmentId
 import org.thoughtcrime.securesms.attachments.AttachmentMetadata
 import org.thoughtcrime.securesms.attachments.Cdn
 import org.thoughtcrime.securesms.attachments.DatabaseAttachment
@@ -58,6 +58,7 @@ class LocalFilePointerTest {
     archiveCdn = null,
     thumbnailRestoreState = AttachmentTable.ThumbnailRestoreState.NONE,
     archiveTransferState = AttachmentTable.ArchiveTransferState.NONE,
+    archiveThumbnailTransferState = AttachmentTable.ArchiveTransferState.NONE,
     uuid = null,
     quoteTargetContentType = null,
     metadata = AttachmentMetadata(LocalBackupKey(key))

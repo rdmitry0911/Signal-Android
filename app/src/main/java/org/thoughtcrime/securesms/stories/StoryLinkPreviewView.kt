@@ -37,6 +37,9 @@ class StoryLinkPreviewView @JvmOverloads constructor(
   private val binding = StoriesTextPostLinkPreviewBinding.bind(this)
   private val spinnerStub = Stub<View>(binding.loadingSpinner)
 
+  private var canClose: Boolean = false
+  private var hasContent: Boolean = false
+
   init {
     binding.linkPreviewImage.isClickable = false
     binding.linkPreviewLarge.isClickable = false
@@ -70,13 +73,16 @@ class StoryLinkPreviewView @JvmOverloads constructor(
       visibility = hiddenVisibility
     }
 
+    hasContent = linkPreview != null
+    updateCloseVisibility()
+
     return future ?: SettableFuture(false)
   }
 
   fun bind(linkPreviewState: LinkPreviewState, hiddenVisibility: Int = View.INVISIBLE, useLargeThumbnail: Boolean) {
     val linkPreview: LinkPreview? = linkPreviewState.linkPreview.orElseGet {
       linkPreviewState.activeUrlForError?.let {
-        LinkPreview(it, LinkPreviewUtil.getTopLevelDomain(it) ?: it, null, -1L, null)
+        LinkPreview(it, LinkPreviewUtil.getDisplayDomain(it) ?: it, null, -1L, null)
       }
     }
 
@@ -85,6 +91,8 @@ class StoryLinkPreviewView @JvmOverloads constructor(
     spinnerStub.get().visible = linkPreviewState.isLoading
     if (linkPreviewState.isLoading) {
       visible = true
+      hasContent = true
+      updateCloseVisibility()
     }
   }
 
@@ -144,7 +152,7 @@ class StoryLinkPreviewView @JvmOverloads constructor(
   }
 
   private fun formatUrl(linkPreview: LinkPreview) {
-    val domain: String? = LinkPreviewUtil.getTopLevelDomain(linkPreview.url)
+    val domain: String? = LinkPreviewUtil.getDisplayDomain(linkPreview.url)
 
     if (linkPreview.title == domain) {
       binding.linkPreviewUrl.visibility = View.GONE
@@ -175,7 +183,12 @@ class StoryLinkPreviewView @JvmOverloads constructor(
   }
 
   fun setCanClose(canClose: Boolean) {
-    binding.linkPreviewClose.visible = canClose
+    this.canClose = canClose
+    updateCloseVisibility()
+  }
+
+  private fun updateCloseVisibility() {
+    binding.linkPreviewClose.visible = canClose && hasContent
   }
 
   private fun formatDate(date: Long): String? {

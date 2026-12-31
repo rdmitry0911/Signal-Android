@@ -10,15 +10,15 @@ import io.reactivex.rxjava3.kotlin.plusAssign
 import io.reactivex.rxjava3.kotlin.subscribeBy
 import io.reactivex.rxjava3.schedulers.Schedulers
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.reactive.asFlow
 import kotlinx.coroutines.rx3.asFlow
 import org.signal.core.util.logging.Log
 import org.signal.donations.InAppPaymentType
-import org.thoughtcrime.securesms.badges.Badges
-import org.thoughtcrime.securesms.badges.models.Badge
 import org.thoughtcrime.securesms.components.settings.app.subscription.InAppPaymentsRepository
 import org.thoughtcrime.securesms.components.settings.app.subscription.RecurringInAppPaymentRepository
 import org.thoughtcrime.securesms.database.InAppPaymentTable
@@ -40,9 +40,6 @@ class ManageDonationsViewModel : ViewModel() {
   private val networkDisposable: Disposable
 
   val state: LiveData<ManageDonationsState> = store.stateLiveData
-  private val internalDisplayThanksBottomSheetPulse = MutableSharedFlow<Badge>()
-
-  val displayThanksBottomSheetPulse: SharedFlow<Badge> = internalDisplayThanksBottomSheetPulse
 
   init {
     store.update(Recipient.self().live().liveDataResolved) { self, state ->
@@ -58,43 +55,38 @@ class ManageDonationsViewModel : ViewModel() {
         }
       }
 
-    viewModelScope.launch {
-      ManageDonationsRepository.consumeSuccessfulIdealPayments()
-        .collectLatest {
-          internalDisplayThanksBottomSheetPulse.emit(Badges.fromDatabaseBadge(it.data.badge!!))
-        }
-    }
-
-    viewModelScope.launch(Dispatchers.IO) {
-      updateRecurringDonationState()
-
+    viewModelScope.launch(Dispatchers.Default) {
+      @OptIn(ExperimentalCoroutinesApi::class)
       InAppPaymentsRepository.observeInAppPaymentRedemption(InAppPaymentType.RECURRING_DONATION)
         .asFlow()
-        .collect { redemptionStatus ->
+        .flatMapLatest { redemptionStatus ->
           val latestPayment = SignalDatabase.inAppPayments.getLatestInAppPaymentByType(InAppPaymentType.RECURRING_DONATION)
-
-          val activeSubscription: InAppPaymentTable.InAppPayment? = latestPayment?.let {
-            if (it.data.cancellation == null) it else null
+          if (latestPayment == null) {
+            flowOf(redemptionStatus to null)
+          } else {
+            InAppPaymentsRepository.observeUpdates(latestPayment.id).asFlow().map { redemptionStatus to it }
           }
-
-          store.update { manageDonationsState ->
-            manageDonationsState.copy(
-              nonVerifiedMonthlyDonation = if (redemptionStatus is DonationRedemptionJobStatus.PendingExternalVerification) redemptionStatus.nonVerifiedMonthlyDonation else null,
-              subscriptionRedemptionState = deriveRedemptionState(redemptionStatus, latestPayment),
-              activeSubscription = activeSubscription
+        }
+        .collect { (redemptionStatus, payment) ->
+          store.update { state ->
+            state.copy(
+              isLoaded = true,
+              nonVerifiedMonthlyDonation = (redemptionStatus as? DonationRedemptionJobStatus.PendingExternalVerification)?.nonVerifiedMonthlyDonation,
+              subscriptionRedemptionState = deriveRedemptionState(redemptionStatus),
+              activeSubscription = payment?.takeIf { it.data.cancellation == null }
             )
           }
         }
     }
 
-    viewModelScope.launch(Dispatchers.IO) {
+    viewModelScope.launch(Dispatchers.Default) {
       InAppPaymentsRepository.observeInAppPaymentRedemption(InAppPaymentType.ONE_TIME_DONATION)
         .asFlow()
         .collect { redemptionStatus ->
           val pendingOneTimeDonation = when (redemptionStatus) {
             is DonationRedemptionJobStatus.PendingExternalVerification -> redemptionStatus.pendingOneTimeDonation
-            DonationRedemptionJobStatus.PendingReceiptRedemption,
-            DonationRedemptionJobStatus.PendingReceiptRequest -> {
+            is DonationRedemptionJobStatus.PendingReceiptRedemption,
+            is DonationRedemptionJobStatus.PendingReceiptRequest -> {
               val latestPayment = SignalDatabase.inAppPayments.getLatestInAppPaymentByType(InAppPaymentType.ONE_TIME_DONATION)
               latestPayment?.toPendingOneTimeDonation()
             }
@@ -160,37 +152,36 @@ class ManageDonationsViewModel : ViewModel() {
     )
   }
 
-  private fun updateRecurringDonationState() {
-    val latestPayment = SignalDatabase.inAppPayments.getLatestInAppPaymentByType(InAppPaymentType.RECURRING_DONATION)
-
-    val activeSubscription: InAppPaymentTable.InAppPayment? = latestPayment?.let {
-      if (it.data.cancellation == null) it else null
-    }
-
-    store.update { manageDonationsState ->
-      manageDonationsState.copy(
-        isLoaded = true,
-        activeSubscription = activeSubscription
-      )
-    }
-  }
-
-  private fun deriveRedemptionState(status: DonationRedemptionJobStatus, latestPayment: InAppPaymentTable.InAppPayment?): ManageDonationsState.RedemptionState {
+  private fun deriveRedemptionState(status: DonationRedemptionJobStatus): ManageDonationsState.RedemptionState {
     return when (status) {
       DonationRedemptionJobStatus.None -> ManageDonationsState.RedemptionState.NONE
-      DonationRedemptionJobStatus.PendingKeepAlive -> ManageDonationsState.RedemptionState.SUBSCRIPTION_REFRESH
       DonationRedemptionJobStatus.FailedSubscription -> ManageDonationsState.RedemptionState.FAILED
 
+      is DonationRedemptionJobStatus.PendingKeepAlive -> {
+        if (status.paymentSourceType.isBankTransfer) {
+          ManageDonationsState.RedemptionState.IS_PENDING_BANK_TRANSFER
+        } else {
+          ManageDonationsState.RedemptionState.SUBSCRIPTION_REFRESH
+        }
+      }
+
       is DonationRedemptionJobStatus.PendingExternalVerification -> {
-        if (latestPayment != null && (latestPayment.data.paymentMethodType == InAppPaymentData.PaymentMethodType.SEPA_DEBIT || latestPayment.data.paymentMethodType == InAppPaymentData.PaymentMethodType.IDEAL)) {
+        if (status.paymentSourceType.isBankTransfer) {
           ManageDonationsState.RedemptionState.IS_PENDING_BANK_TRANSFER
         } else {
           ManageDonationsState.RedemptionState.IN_PROGRESS
         }
       }
 
-      DonationRedemptionJobStatus.PendingReceiptRedemption,
-      DonationRedemptionJobStatus.PendingReceiptRequest -> ManageDonationsState.RedemptionState.IN_PROGRESS
+      is DonationRedemptionJobStatus.PendingReceiptRequest -> {
+        if (status.paymentSourceType.isBankTransfer) {
+          ManageDonationsState.RedemptionState.IS_PENDING_BANK_TRANSFER
+        } else {
+          ManageDonationsState.RedemptionState.IN_PROGRESS
+        }
+      }
+
+      is DonationRedemptionJobStatus.PendingReceiptRedemption -> ManageDonationsState.RedemptionState.IN_PROGRESS
     }
   }
 

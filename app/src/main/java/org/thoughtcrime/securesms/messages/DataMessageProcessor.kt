@@ -3,9 +3,12 @@ package org.thoughtcrime.securesms.messages
 import android.content.Context
 import android.text.TextUtils
 import com.mobilecoin.lib.exceptions.SerializationException
+import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import org.signal.core.models.ServiceId
 import org.signal.core.models.ServiceId.ACI
+import org.signal.core.models.database.StickerRecord
+import org.signal.core.models.recipients.RecipientId
 import org.signal.core.util.Base64
 import org.signal.core.util.Hex
 import org.signal.core.util.UuidUtil
@@ -13,17 +16,19 @@ import org.signal.core.util.isNotEmpty
 import org.signal.core.util.logging.Log
 import org.signal.core.util.orNull
 import org.signal.core.util.toOptional
+import org.signal.emoji.EmojiUtil
 import org.signal.libsignal.zkgroup.receipts.ReceiptCredentialPresentation
+import org.signal.network.util.Preconditions
+import org.signal.remoteconfig.RemoteConfig
 import org.thoughtcrime.securesms.attachments.Attachment
 import org.thoughtcrime.securesms.attachments.LocalStickerAttachment
 import org.thoughtcrime.securesms.attachments.PointerAttachment
 import org.thoughtcrime.securesms.attachments.TombstoneAttachment
 import org.thoughtcrime.securesms.calls.links.CallLinks
-import org.thoughtcrime.securesms.components.emoji.EmojiUtil
 import org.thoughtcrime.securesms.contactshare.Contact
 import org.thoughtcrime.securesms.contactshare.ContactModelMapper
+import org.thoughtcrime.securesms.contactshare.quoteText
 import org.thoughtcrime.securesms.crypto.ProfileKeyUtil
-import org.thoughtcrime.securesms.crypto.SecurityEvent
 import org.thoughtcrime.securesms.database.AttachmentTable
 import org.thoughtcrime.securesms.database.MessageTable
 import org.thoughtcrime.securesms.database.MessageTable.InsertResult
@@ -40,29 +45,26 @@ import org.thoughtcrime.securesms.database.model.ParentStoryId
 import org.thoughtcrime.securesms.database.model.ParentStoryId.DirectReply
 import org.thoughtcrime.securesms.database.model.ParentStoryId.GroupReply
 import org.thoughtcrime.securesms.database.model.ReactionRecord
-import org.thoughtcrime.securesms.database.model.StickerRecord
 import org.thoughtcrime.securesms.database.model.databaseprotos.BodyRangeList
 import org.thoughtcrime.securesms.database.model.databaseprotos.GiftBadge
 import org.thoughtcrime.securesms.database.model.databaseprotos.MessageExtras
 import org.thoughtcrime.securesms.database.model.databaseprotos.PinnedMessage
 import org.thoughtcrime.securesms.database.model.databaseprotos.PollTerminate
 import org.thoughtcrime.securesms.database.model.toBodyRangeList
+import org.thoughtcrime.securesms.database.withAttachments
 import org.thoughtcrime.securesms.dependencies.AppDependencies
 import org.thoughtcrime.securesms.groups.BadGroupIdException
 import org.thoughtcrime.securesms.groups.GroupAccessControl
 import org.thoughtcrime.securesms.groups.GroupId
 import org.thoughtcrime.securesms.jobs.AttachmentDownloadJob
 import org.thoughtcrime.securesms.jobs.DirectoryRefreshJob
-import org.thoughtcrime.securesms.jobs.GroupCallPeekJob
 import org.thoughtcrime.securesms.jobs.GroupV2UpdateSelfProfileKeyJob
 import org.thoughtcrime.securesms.jobs.PaymentLedgerUpdateJob
 import org.thoughtcrime.securesms.jobs.PaymentTransactionCheckJob
 import org.thoughtcrime.securesms.jobs.ProfileKeySendJob
-import org.thoughtcrime.securesms.jobs.PushProcessEarlyMessagesJob
 import org.thoughtcrime.securesms.jobs.PushProcessMessageJob
 import org.thoughtcrime.securesms.jobs.RefreshAttributesJob
 import org.thoughtcrime.securesms.jobs.RetrieveProfileJob
-import org.thoughtcrime.securesms.jobs.SendDeliveryReceiptJob
 import org.thoughtcrime.securesms.jobs.StorageSyncJob
 import org.thoughtcrime.securesms.jobs.TrimThreadJob
 import org.thoughtcrime.securesms.jobs.UploadAttachmentToArchiveJob
@@ -77,7 +79,6 @@ import org.thoughtcrime.securesms.messages.SignalServiceProtoUtil.expireTimerDur
 import org.thoughtcrime.securesms.messages.SignalServiceProtoUtil.groupMasterKey
 import org.thoughtcrime.securesms.messages.SignalServiceProtoUtil.hasGroupContext
 import org.thoughtcrime.securesms.messages.SignalServiceProtoUtil.hasRemoteDelete
-import org.thoughtcrime.securesms.messages.SignalServiceProtoUtil.isEndSession
 import org.thoughtcrime.securesms.messages.SignalServiceProtoUtil.isExpirationUpdate
 import org.thoughtcrime.securesms.messages.SignalServiceProtoUtil.isInvalid
 import org.thoughtcrime.securesms.messages.SignalServiceProtoUtil.isMediaMessage
@@ -88,27 +89,25 @@ import org.thoughtcrime.securesms.messages.SignalServiceProtoUtil.toPointer
 import org.thoughtcrime.securesms.messages.SignalServiceProtoUtil.toPointersWithinLimit
 import org.thoughtcrime.securesms.mms.IncomingMessage
 import org.thoughtcrime.securesms.mms.MmsException
+import org.thoughtcrime.securesms.mms.QuoteMissingState
 import org.thoughtcrime.securesms.mms.QuoteModel
 import org.thoughtcrime.securesms.notifications.v2.ConversationId
 import org.thoughtcrime.securesms.polls.Poll
 import org.thoughtcrime.securesms.recipients.Recipient
 import org.thoughtcrime.securesms.recipients.Recipient.HiddenState
-import org.thoughtcrime.securesms.recipients.RecipientId
+import org.thoughtcrime.securesms.recipients.RecipientIds
 import org.thoughtcrime.securesms.recipients.RecipientUtil
 import org.thoughtcrime.securesms.stickers.StickerLocator
 import org.thoughtcrime.securesms.util.EarlyMessageCacheEntry
 import org.thoughtcrime.securesms.util.LinkUtil
 import org.thoughtcrime.securesms.util.MediaUtil
 import org.thoughtcrime.securesms.util.MessageConstraintsUtil
-import org.thoughtcrime.securesms.util.RemoteConfig
 import org.thoughtcrime.securesms.util.SignalLocalMetrics
 import org.thoughtcrime.securesms.util.SignalTrace
-import org.thoughtcrime.securesms.util.TextSecurePreferences
 import org.thoughtcrime.securesms.util.hasGiftBadge
 import org.thoughtcrime.securesms.util.isStory
 import org.whispersystems.signalservice.api.crypto.EnvelopeMetadata
 import org.whispersystems.signalservice.api.payments.Money
-import org.whispersystems.signalservice.api.util.Preconditions
 import org.whispersystems.signalservice.internal.push.BodyRange
 import org.whispersystems.signalservice.internal.push.Content
 import org.whispersystems.signalservice.internal.push.DataMessage
@@ -123,7 +122,7 @@ import kotlin.time.Duration.Companion.seconds
 
 object DataMessageProcessor {
 
-  private const val BODY_RANGE_PROCESSING_LIMIT = 250
+  internal const val BODY_RANGE_PROCESSING_LIMIT = 250
   private const val POLL_QUESTION_CHARACTER_LIMIT = 200
   private const val POLL_CHARACTER_LIMIT = 100
   private const val POLL_OPTIONS_LIMIT = 10
@@ -148,7 +147,7 @@ object DataMessageProcessor {
       SignalTrace.beginSection("DataMessageProcessor#gv2PreProcessing")
       groupProcessResult = MessageContentProcessor.handleGv2PreProcessing(
         context = context,
-        timestamp = envelope.timestamp!!,
+        timestamp = envelope.clientTimestamp!!,
         content = content,
         metadata = metadata,
         groupId = groupId,
@@ -156,7 +155,8 @@ object DataMessageProcessor {
         senderRecipient = senderRecipient,
         groupSecretParams = groupSecretParams,
         serverGuid = UuidUtil.getStringUUID(envelope.serverGuid, envelope.serverGuidBinary),
-        batchCache = batchCache
+        batchCache = batchCache,
+        receivedTime = receivedTime
       )
       SignalTrace.endSection()
 
@@ -170,12 +170,11 @@ object DataMessageProcessor {
     var messageId: MessageId? = null
     SignalTrace.beginSection("DataMessageProcessor#messageInsert")
     when {
-      message.isInvalid -> handleInvalidMessage(context, senderRecipient.id, groupId, envelope.timestamp!!)
-      message.isEndSession -> insertResult = handleEndSessionMessage(context, senderRecipient.id, envelope, metadata)
+      message.isInvalid -> handleInvalidMessage(context, senderRecipient.id, groupId, envelope.clientTimestamp!!)
       message.isExpirationUpdate -> insertResult = handleExpirationUpdate(envelope, metadata, senderRecipient, threadRecipient.id, groupId, message.expireTimerDuration, message.expireTimerVersion, receivedTime, false)
       message.isStoryReaction -> insertResult = handleStoryReaction(context, envelope, metadata, message, senderRecipient.id, groupId)
-      message.reaction != null -> messageId = handleReaction(context, envelope, message, senderRecipient.id, earlyMessageCacheEntry)
-      message.hasRemoteDelete -> messageId = handleRemoteDelete(context, envelope, message, senderRecipient.id, earlyMessageCacheEntry)
+      message.reaction != null -> messageId = handleReaction(context, envelope, message, senderRecipient.id, earlyMessageCacheEntry, batchCache)
+      message.hasRemoteDelete -> messageId = handleRemoteDelete(context, envelope, message, senderRecipient.id, earlyMessageCacheEntry, batchCache)
       message.isPaymentActivationRequest -> insertResult = handlePaymentActivation(envelope, metadata, message, senderRecipient.id, receivedTime, isActivatePaymentsRequest = true, isPaymentsActivated = false)
       message.isPaymentActivated -> insertResult = handlePaymentActivation(envelope, metadata, message, senderRecipient.id, receivedTime, isActivatePaymentsRequest = false, isPaymentsActivated = true)
       message.payment != null -> insertResult = handlePayment(context, envelope, metadata, message, senderRecipient.id, receivedTime)
@@ -183,20 +182,20 @@ object DataMessageProcessor {
       message.giftBadge != null -> insertResult = handleGiftMessage(context, envelope, metadata, message, senderRecipient, threadRecipient.id, receivedTime)
       message.isMediaMessage -> insertResult = handleMediaMessage(context, envelope, metadata, message, senderRecipient, threadRecipient, groupId, receivedTime, localMetrics, batchCache)
       message.body != null -> insertResult = handleTextMessage(context, envelope, metadata, message, senderRecipient, threadRecipient, groupId, receivedTime, localMetrics, batchCache)
-      message.groupCallUpdate != null -> handleGroupCallUpdateMessage(envelope, senderRecipient.id, groupId)
+      message.groupCallUpdate != null -> handleGroupCallUpdateMessage(envelope, senderRecipient.id, groupId, batchCache)
       message.pollCreate != null -> insertResult = handlePollCreate(context, envelope, metadata, message, senderRecipient, threadRecipient, groupId, receivedTime)
-      message.pollTerminate != null -> insertResult = handlePollTerminate(context, envelope, metadata, message, senderRecipient, earlyMessageCacheEntry, threadRecipient, groupId, receivedTime)
-      message.pollVote != null -> messageId = handlePollVote(context, envelope, message, senderRecipient, earlyMessageCacheEntry)
-      message.pinMessage != null -> insertResult = handlePinMessage(envelope, metadata, message, senderRecipient, threadRecipient, groupId, receivedTime, earlyMessageCacheEntry)
-      message.unpinMessage != null -> messageId = handleUnpinMessage(envelope, message, senderRecipient, threadRecipient, earlyMessageCacheEntry)
-      message.adminDelete != null -> messageId = handleAdminRemoteDelete(context, envelope, message, senderRecipient, threadRecipient, earlyMessageCacheEntry)
+      message.pollTerminate != null -> insertResult = handlePollTerminate(context, envelope, metadata, message, senderRecipient, earlyMessageCacheEntry, threadRecipient, groupId, receivedTime, batchCache)
+      message.pollVote != null -> messageId = handlePollVote(context, envelope, message, senderRecipient, threadRecipient, earlyMessageCacheEntry, batchCache)
+      message.pinMessage != null -> insertResult = handlePinMessage(envelope, metadata, message, senderRecipient, threadRecipient, groupId, receivedTime, earlyMessageCacheEntry, batchCache)
+      message.unpinMessage != null -> messageId = handleUnpinMessage(envelope, message, senderRecipient, threadRecipient, earlyMessageCacheEntry, batchCache)
+      message.adminDelete != null -> messageId = handleAdminRemoteDelete(context, envelope, message, senderRecipient, threadRecipient, earlyMessageCacheEntry, batchCache)
     }
     SignalTrace.endSection()
 
     SignalTrace.beginSection("DataMessageProcessor#postProcess")
     messageId = messageId ?: insertResult?.messageId?.let { MessageId(it) }
     if (messageId != null) {
-      log(envelope.timestamp!!, "Inserted as messageId $messageId")
+      log(envelope.clientTimestamp!!, "Inserted as messageId $messageId")
     }
 
     if (groupId != null) {
@@ -205,12 +204,12 @@ object DataMessageProcessor {
         else -> SignalDatabase.groups.isUnknownGroup(groupId)
       }
       if (unknownGroup) {
-        handleUnknownGroupMessage(envelope.timestamp!!, message.groupV2!!)
+        handleUnknownGroupMessage(envelope.clientTimestamp!!, message.groupV2!!)
       }
     }
 
     if (message.profileKey.isNotEmpty()) {
-      handleProfileKey(envelope.timestamp!!, message.profileKey!!.toByteArray(), senderRecipient)
+      handleProfileKey(envelope.clientTimestamp!!, message.profileKey!!.toByteArray(), senderRecipient)
     }
 
     if (groupId == null && senderRecipient.hiddenState == HiddenState.HIDDEN) {
@@ -218,7 +217,7 @@ object DataMessageProcessor {
     }
 
     if (metadata.sealedSender && messageId != null) {
-      batchCache.addJob(SendDeliveryReceiptJob(senderRecipient.id, message.timestamp!!, messageId))
+      batchCache.addDeliveryReceipt(senderRecipient.id, groupId, message.timestamp!!, messageId)
     } else if (!metadata.sealedSender) {
       if (RecipientUtil.shouldHaveProfileKey(threadRecipient)) {
         Log.w(MessageContentProcessor.TAG, "Received an unsealed sender message from " + senderRecipient.id + ", but they should already have our profile key. Correcting.")
@@ -247,11 +246,11 @@ object DataMessageProcessor {
     if (insertResult != null && insertResult.threadWasNewlyCreated && !threadRecipient.isGroup && !threadRecipient.isSelf && !senderRecipient.isSystemContact) {
       val timeSinceLastSync = System.currentTimeMillis() - SignalStore.misc.lastCdsForegroundSyncTime
       if (timeSinceLastSync > RemoteConfig.cdsForegroundSyncInterval || timeSinceLastSync < 0) {
-        log(envelope.timestamp!!, "New 1:1 chat. Scheduling a CDS sync to see if they match someone in our contacts.")
+        log(envelope.clientTimestamp!!, "New 1:1 chat. Scheduling a CDS sync to see if they match someone in our contacts.")
         AppDependencies.jobManager.add(DirectoryRefreshJob(false))
         SignalStore.misc.lastCdsForegroundSyncTime = System.currentTimeMillis()
       } else {
-        warn(envelope.timestamp!!, "New 1:1 chat, but performed a CDS sync $timeSinceLastSync ms ago, which is less than our threshold. Skipping CDS sync.")
+        warn(envelope.clientTimestamp!!, "New 1:1 chat, but performed a CDS sync $timeSinceLastSync ms ago, which is less than our threshold. Skipping CDS sync.")
       }
     }
 
@@ -309,36 +308,6 @@ object DataMessageProcessor {
     }
   }
 
-  private fun handleEndSessionMessage(
-    context: Context,
-    senderRecipientId: RecipientId,
-    envelope: Envelope,
-    metadata: EnvelopeMetadata
-  ): InsertResult? {
-    log(envelope.timestamp!!, "End session message.")
-
-    val incomingMessage = IncomingMessage(
-      from = senderRecipientId,
-      sentTimeMillis = envelope.timestamp!!,
-      serverTimeMillis = envelope.serverTimestamp!!,
-      receivedTimeMillis = System.currentTimeMillis(),
-      isUnidentified = metadata.sealedSender,
-      serverGuid = UuidUtil.getStringUUID(envelope.serverGuid, envelope.serverGuidBinary),
-      type = MessageType.END_SESSION
-    )
-
-    val insertResult: InsertResult? = SignalDatabase.messages.insertMessageInbox(incomingMessage).orNull()
-
-    return if (insertResult != null) {
-      AppDependencies.protocolStore.aci().deleteAllSessions(metadata.sourceServiceId.toString())
-      SecurityEvent.broadcastSecurityUpdateEvent(context)
-      AppDependencies.messageNotifier.updateNotification(context, ConversationId.forConversation(insertResult.threadId))
-      insertResult
-    } else {
-      null
-    }
-  }
-
   /**
    * @param sideEffect True if the event is side effect of a different message, false if the message itself was an expiration update.
    * @throws StorageFailedException
@@ -355,20 +324,25 @@ object DataMessageProcessor {
     receivedTime: Long,
     sideEffect: Boolean
   ): InsertResult? {
-    log(envelope.timestamp!!, "Expiration update. Side effect: $sideEffect")
+    log(envelope.clientTimestamp!!, "Expiration update. Side effect: $sideEffect")
 
     if (groupId != null) {
-      warn(envelope.timestamp!!, "Expiration update received for GV2. Ignoring.")
+      warn(envelope.clientTimestamp!!, "Expiration update received for GV2. Ignoring.")
+      return null
+    }
+
+    if (Recipient.resolved(threadRecipientId).isGroup) {
+      warn(envelope.clientTimestamp!!, "Expiration update targeting a group recipient without group context. Ignoring.")
       return null
     }
 
     if (SignalDatabase.recipients.getExpiresInSeconds(threadRecipientId) == expiresIn.inWholeSeconds) {
-      log(envelope.timestamp!!, "No change in message expiry for group. Ignoring.")
+      log(envelope.clientTimestamp!!, "No change in message expiry for group. Ignoring.")
       return null
     }
 
     if (expireTimerVersion != null && expireTimerVersion < senderRecipient.expireTimerVersion) {
-      log(envelope.timestamp!!, "Old expireTimerVersion. Received: $expireTimerVersion, Current: ${senderRecipient.expireTimerVersion}. Ignoring.")
+      log(envelope.clientTimestamp!!, "Old expireTimerVersion. Received: $expireTimerVersion, Current: ${senderRecipient.expireTimerVersion}. Ignoring.")
       return null
     }
 
@@ -376,7 +350,7 @@ object DataMessageProcessor {
       val mediaMessage = IncomingMessage(
         type = MessageType.EXPIRATION_UPDATE,
         from = senderRecipient.id,
-        sentTimeMillis = envelope.timestamp!! - if (sideEffect) 1 else 0,
+        sentTimeMillis = envelope.clientTimestamp!! - if (sideEffect) 1 else 0,
         serverTimeMillis = envelope.serverTimestamp!!,
         receivedTimeMillis = receivedTime,
         expiresIn = expiresIn.inWholeMilliseconds,
@@ -418,7 +392,7 @@ object DataMessageProcessor {
     receivedTime: Long
   ) {
     if (threadRecipient.expiresInSeconds.toLong() != expiresIn.inWholeSeconds || ((expireTimerVersion ?: -1) > threadRecipient.expireTimerVersion)) {
-      warn(envelope.timestamp!!, "Message expire time didn't match thread expire time. Handling timer update.")
+      warn(envelope.clientTimestamp!!, "Message expire time didn't match thread expire time. Handling timer update.")
       handleExpirationUpdate(envelope, metadata, senderRecipient, threadRecipient.id, groupId, expiresIn, expireTimerVersion, receivedTime, true)
     }
   }
@@ -432,13 +406,13 @@ object DataMessageProcessor {
     senderRecipientId: RecipientId,
     groupId: GroupId.V2?
   ): InsertResult? {
-    log(envelope.timestamp!!, "Story reaction.")
+    log(envelope.clientTimestamp!!, "Story reaction.")
 
     val storyContext = message.storyContext!!
     val emoji = message.reaction!!.emoji
 
     if (!EmojiUtil.isEmoji(emoji)) {
-      warn(envelope.timestamp!!, "Story reaction text is not a valid emoji! Ignoring the message.")
+      warn(envelope.clientTimestamp!!, "Story reaction text is not a valid emoji! Ignoring the message.")
       return null
     }
 
@@ -447,7 +421,7 @@ object DataMessageProcessor {
 
     SignalDatabase.messages.beginTransaction()
     return try {
-      val authorRecipientId = RecipientId.from(authorServiceId)
+      val authorRecipientId = RecipientIds.from(authorServiceId)
       val parentStoryId: ParentStoryId
       var quoteModel: QuoteModel? = null
       var expiresIn: Duration = 0L.seconds
@@ -455,10 +429,19 @@ object DataMessageProcessor {
       try {
         val storyId = SignalDatabase.messages.getStoryId(authorRecipientId, sentTimestamp).id
 
+        val storyThreadRecipient: Recipient = SignalDatabase.threads.getRecipientForThreadId(SignalDatabase.messages.getMessageRecord(storyId).threadId)!!
+        val storyGroupRecord: GroupRecord? = SignalDatabase.groups.getGroup(storyThreadRecipient.id).orNull()
+        val storyGroupId: GroupId? = storyGroupRecord?.id?.takeIf { storyGroupRecord.isActive }
+        if (storyGroupId != groupId) {
+          warn(envelope.clientTimestamp!!, "Story reaction target does not belong to the same conversation as the incoming message. Dropping reaction.")
+          SignalDatabase.messages.setTransactionSuccessful()
+          return null
+        }
+
         if (groupId != null) {
           parentStoryId = GroupReply(storyId)
         } else if (SignalDatabase.storySends.canReply(senderRecipientId, sentTimestamp)) {
-          val story = SignalDatabase.messages.getMessageRecord(storyId) as MmsMessageRecord
+          val story = SignalDatabase.messages.getMessageRecord(storyId).withAttachments() as MmsMessageRecord
           var displayText = ""
           var bodyRanges: BodyRangeList? = null
 
@@ -468,21 +451,23 @@ object DataMessageProcessor {
           }
 
           parentStoryId = DirectReply(storyId)
-          quoteModel = QuoteModel(sentTimestamp, authorRecipientId, displayText, false, story.slideDeck.asAttachments().firstOrNull(), emptyList(), QuoteModel.Type.NORMAL, bodyRanges)
+          quoteModel = QuoteModel(sentTimestamp, authorRecipientId, displayText, QuoteMissingState.None, story.slideDeck.asAttachments().firstOrNull(), emptyList(), QuoteModel.Type.NORMAL, bodyRanges)
           expiresIn = message.expireTimerDuration
         } else {
-          warn(envelope.timestamp!!, "Story has reactions disabled. Dropping reaction.")
+          warn(envelope.clientTimestamp!!, "Story has reactions disabled. Dropping reaction.")
+          SignalDatabase.messages.setTransactionSuccessful()
           return null
         }
       } catch (e: NoSuchMessageException) {
-        warn(envelope.timestamp!!, "Couldn't find story for reaction.", e)
+        warn(envelope.clientTimestamp!!, "Couldn't find story for reaction.", e)
+        SignalDatabase.messages.setTransactionSuccessful()
         return null
       }
 
       val mediaMessage = IncomingMessage(
         type = MessageType.STORY_REACTION,
         from = senderRecipientId,
-        sentTimeMillis = envelope.timestamp!!,
+        sentTimeMillis = envelope.clientTimestamp!!,
         serverTimeMillis = envelope.serverTimestamp!!,
         receivedTimeMillis = System.currentTimeMillis(),
         parentStoryId = parentStoryId,
@@ -496,9 +481,10 @@ object DataMessageProcessor {
       )
 
       val insertResult: InsertResult? = SignalDatabase.messages.insertMessageInbox(mediaMessage, -1).orNull()
-      if (insertResult != null) {
-        SignalDatabase.messages.setTransactionSuccessful()
 
+      SignalDatabase.messages.setTransactionSuccessful()
+
+      if (insertResult != null) {
         if (parentStoryId.isGroupReply()) {
           AppDependencies.messageNotifier.updateNotification(context, ConversationId.fromThreadAndReply(insertResult.threadId, parentStoryId as GroupReply))
         } else {
@@ -512,7 +498,7 @@ object DataMessageProcessor {
           null
         }
       } else {
-        warn(envelope.timestamp!!, "Failed to insert story reaction")
+        warn(envelope.clientTimestamp!!, "Failed to insert story reaction")
         null
       }
     } catch (e: MmsException) {
@@ -528,11 +514,12 @@ object DataMessageProcessor {
     envelope: Envelope,
     message: DataMessage,
     senderRecipientId: RecipientId,
-    earlyMessageCacheEntry: EarlyMessageCacheEntry?
+    earlyMessageCacheEntry: EarlyMessageCacheEntry?,
+    batchCache: BatchCache
   ): MessageId? {
     val reaction: DataMessage.Reaction = message.reaction!!
 
-    log(envelope.timestamp!!, "Handle reaction for message " + reaction.targetSentTimestamp!!)
+    log(envelope.clientTimestamp!!, "Handle reaction for message " + reaction.targetSentTimestamp!!)
 
     val emoji: String? = reaction.emoji
     val isRemove: Boolean = reaction.remove ?: false
@@ -540,46 +527,45 @@ object DataMessageProcessor {
     val targetSentTimestamp: Long = reaction.targetSentTimestamp!!
 
     if (targetAuthorServiceId.isUnknown) {
-      warn(envelope.timestamp!!, "Reaction was to an unknown UUID! Ignoring the message.")
+      warn(envelope.clientTimestamp!!, "Reaction was to an unknown UUID! Ignoring the message.")
       return null
     }
 
     if (!EmojiUtil.isEmoji(emoji)) {
-      warn(envelope.timestamp!!, "Reaction text is not a valid emoji! Ignoring the message.")
+      warn(envelope.clientTimestamp!!, "Reaction text is not a valid emoji! Ignoring the message.")
       return null
     }
 
     val targetAuthor = Recipient.externalPush(targetAuthorServiceId)
     val targetMessage = SignalDatabase.messages.getMessageFor(targetSentTimestamp, targetAuthor.id)
     if (targetMessage == null) {
-      warn(envelope.timestamp!!, "[handleReaction] Could not find matching message! Putting it in the early message cache. timestamp: " + targetSentTimestamp + "  author: " + targetAuthor.id)
+      warn(envelope.clientTimestamp!!, "[handleReaction] Could not find matching message! Putting it in the early message cache. timestamp: " + targetSentTimestamp + "  author: " + targetAuthor.id)
       if (earlyMessageCacheEntry != null) {
         AppDependencies.earlyMessageCache.store(targetAuthor.id, targetSentTimestamp, earlyMessageCacheEntry)
-        PushProcessEarlyMessagesJob.enqueue()
+        batchCache.requiresEarlyMessageProcessing()
       }
       return null
     }
 
     if (targetMessage.isRemoteDelete) {
-      warn(envelope.timestamp!!, "[handleReaction] Found a matching message, but it's flagged as remotely deleted. timestamp: " + targetSentTimestamp + "  author: " + targetAuthor.id)
+      warn(envelope.clientTimestamp!!, "[handleReaction] Found a matching message, but it's flagged as remotely deleted. timestamp: " + targetSentTimestamp + "  author: " + targetAuthor.id)
       return null
     }
 
-    val targetThread = SignalDatabase.threads.getThreadRecord(targetMessage.threadId)
-    if (targetThread == null) {
-      warn(envelope.timestamp!!, "[handleReaction] Could not find a thread for the message! timestamp: " + targetSentTimestamp + "  author: " + targetAuthor.id)
+    val targetThreadRecipientId = SignalDatabase.threads.getRecipientIdForThreadId(targetMessage.threadId)
+    if (targetThreadRecipientId == null) {
+      warn(envelope.clientTimestamp!!, "[handleReaction] Could not find a thread for the message! timestamp: " + targetSentTimestamp + "  author: " + targetAuthor.id)
       return null
     }
 
-    val targetThreadRecipientId = targetThread.recipient.id
     val groupRecord = SignalDatabase.groups.getGroup(targetThreadRecipientId).orNull()
     if (groupRecord != null && !groupRecord.members.contains(senderRecipientId)) {
-      warn(envelope.timestamp!!, "[handleReaction] Reaction author is not in the group! timestamp: " + targetSentTimestamp + "  author: " + targetAuthor.id)
+      warn(envelope.clientTimestamp!!, "[handleReaction] Reaction author is not in the group! timestamp: " + targetSentTimestamp + "  author: " + targetAuthor.id)
       return null
     }
 
     if (groupRecord == null && senderRecipientId != targetThreadRecipientId && Recipient.self().id != senderRecipientId) {
-      warn(envelope.timestamp!!, "[handleReaction] Reaction author is not a part of the 1:1 thread! timestamp: " + targetSentTimestamp + "  author: " + targetAuthor.id)
+      warn(envelope.clientTimestamp!!, "[handleReaction] Reaction author is not a part of the 1:1 thread! timestamp: " + targetSentTimestamp + "  author: " + targetAuthor.id)
       return null
     }
 
@@ -597,10 +583,10 @@ object DataMessageProcessor {
     return targetMessageId
   }
 
-  fun handleRemoteDelete(context: Context, envelope: Envelope, message: DataMessage, senderRecipientId: RecipientId, earlyMessageCacheEntry: EarlyMessageCacheEntry?): MessageId? {
+  fun handleRemoteDelete(context: Context, envelope: Envelope, message: DataMessage, senderRecipientId: RecipientId, earlyMessageCacheEntry: EarlyMessageCacheEntry?, batchCache: BatchCache): MessageId? {
     val delete = message.delete!!
 
-    log(envelope.timestamp!!, "Remote delete for message ${delete.targetSentTimestamp}")
+    log(envelope.clientTimestamp!!, "Remote delete for message ${delete.targetSentTimestamp}")
 
     val targetSentTimestamp: Long = delete.targetSentTimestamp!!
     val targetMessage: MessageRecord? = SignalDatabase.messages.getMessageFor(targetSentTimestamp, senderRecipientId)
@@ -615,15 +601,18 @@ object DataMessageProcessor {
 
       MessageId(targetMessage.id)
     } else if (targetMessage == null) {
-      warn(envelope.timestamp!!, "[handleRemoteDelete] Could not find matching message! timestamp: $targetSentTimestamp  author: $senderRecipientId")
+      warn(envelope.clientTimestamp!!, "[handleRemoteDelete] Could not find matching message! timestamp: $targetSentTimestamp  author: $senderRecipientId")
       if (earlyMessageCacheEntry != null) {
         AppDependencies.earlyMessageCache.store(senderRecipientId, targetSentTimestamp, earlyMessageCacheEntry)
-        PushProcessEarlyMessagesJob.enqueue()
+        batchCache.requiresEarlyMessageProcessing()
       }
 
       null
     } else {
-      warn(envelope.timestamp!!, "[handleRemoteDelete] Invalid remote delete! deleteTime: ${envelope.serverTimestamp!!}, targetTime: ${targetMessage.serverTimestamp}, deleteAuthor: $senderRecipientId, targetAuthor: ${targetMessage.fromRecipient.id}")
+      warn(
+        envelope.clientTimestamp!!,
+        "[handleRemoteDelete] Invalid remote delete! deleteTime: ${envelope.serverTimestamp!!}, targetTime: ${targetMessage.serverTimestamp}, deleteAuthor: $senderRecipientId, targetAuthor: ${targetMessage.fromRecipient.id}"
+      )
       null
     }
   }
@@ -643,13 +632,13 @@ object DataMessageProcessor {
     isActivatePaymentsRequest: Boolean,
     isPaymentsActivated: Boolean
   ): InsertResult? {
-    log(envelope.timestamp!!, "Payment activation request: $isActivatePaymentsRequest activated: $isPaymentsActivated")
+    log(envelope.clientTimestamp!!, "Payment activation request: $isActivatePaymentsRequest activated: $isPaymentsActivated")
     Preconditions.checkArgument(isActivatePaymentsRequest || isPaymentsActivated)
 
     try {
       val mediaMessage = IncomingMessage(
         from = senderRecipientId,
-        sentTimeMillis = envelope.timestamp!!,
+        sentTimeMillis = envelope.clientTimestamp!!,
         serverTimeMillis = envelope.serverTimestamp!!,
         receivedTimeMillis = receivedTime,
         expiresIn = message.expireTimerDuration.inWholeMilliseconds,
@@ -674,10 +663,10 @@ object DataMessageProcessor {
     senderRecipientId: RecipientId,
     receivedTime: Long
   ): InsertResult? {
-    log(envelope.timestamp!!, "Payment message.")
+    log(envelope.clientTimestamp!!, "Payment message.")
 
     if (message.payment?.notification?.mobileCoin?.receipt == null) {
-      warn(envelope.timestamp!!, "Ignoring payment message without notification")
+      warn(envelope.clientTimestamp!!, "Ignoring payment message without notification")
       return null
     }
 
@@ -700,7 +689,7 @@ object DataMessageProcessor {
       val mediaMessage = IncomingMessage(
         from = senderRecipientId,
         body = uuid.toString(),
-        sentTimeMillis = envelope.timestamp!!,
+        sentTimeMillis = envelope.clientTimestamp!!,
         serverTimeMillis = envelope.serverTimestamp!!,
         receivedTimeMillis = receivedTime,
         expiresIn = message.expireTimerDuration.inWholeMilliseconds,
@@ -715,9 +704,9 @@ object DataMessageProcessor {
         return insertResult
       }
     } catch (e: PublicKeyConflictException) {
-      warn(envelope.timestamp!!, "Ignoring payment with public key already in database")
+      warn(envelope.clientTimestamp!!, "Ignoring payment with public key already in database")
     } catch (e: SerializationException) {
-      warn(envelope.timestamp!!, "Ignoring payment with bad data.", e)
+      warn(envelope.clientTimestamp!!, "Ignoring payment with bad data.", e)
     } catch (e: MmsException) {
       throw StorageFailedException(e, metadata.sourceServiceId.toString(), metadata.sourceDeviceId)
     } finally {
@@ -742,20 +731,20 @@ object DataMessageProcessor {
     groupId: GroupId.V2?,
     receivedTime: Long
   ): InsertResult? {
-    log(envelope.timestamp!!, "Story reply.")
+    log(envelope.clientTimestamp!!, "Story reply.")
 
     val storyContext: DataMessage.StoryContext = message.storyContext!!
     val authorServiceId: ServiceId = ACI.parseOrThrow(storyContext.authorAci, storyContext.authorAciBinary)
     val sentTimestamp: Long = if (storyContext.sentTimestamp != null) {
       storyContext.sentTimestamp!!
     } else {
-      warn(envelope.timestamp!!, "Invalid story reply, missing sentTimestamp")
+      warn(envelope.clientTimestamp!!, "Invalid story reply, missing sentTimestamp")
       return null
     }
 
     SignalDatabase.messages.beginTransaction()
     return try {
-      val storyAuthorRecipientId = RecipientId.from(authorServiceId)
+      val storyAuthorRecipientId = RecipientIds.from(authorServiceId)
       val selfId = Recipient.self().id
       val parentStoryId: ParentStoryId
       var quoteModel: QuoteModel? = null
@@ -771,16 +760,21 @@ object DataMessageProcessor {
           storyMessageId = SignalDatabase.messages.getStoryId(storyAuthorRecipientId, sentTimestamp)
         }
 
-        val story: MmsMessageRecord = SignalDatabase.messages.getMessageRecord(storyMessageId.id) as MmsMessageRecord
+        val story: MmsMessageRecord = SignalDatabase.messages.getMessageRecord(storyMessageId.id).withAttachments() as MmsMessageRecord
         var threadRecipient: Recipient = SignalDatabase.threads.getRecipientForThreadId(story.threadId)!!
         val groupRecord: GroupRecord? = SignalDatabase.groups.getGroup(threadRecipient.id).orNull()
         val groupStory: Boolean = groupRecord?.isActive ?: false
 
+        val storyGroupId: GroupId? = groupRecord?.id?.takeIf { groupStory }
+        if (storyGroupId != groupId) {
+          warn(envelope.clientTimestamp!!, "Story reply target does not belong to the same conversation as the incoming message. Dropping reply.")
+          SignalDatabase.messages.setTransactionSuccessful()
+          return null
+        }
+
         if (!groupStory) {
           threadRecipient = senderRecipient
         }
-
-        handlePossibleExpirationUpdate(envelope, metadata, senderRecipient, threadRecipient, groupId, message.expireTimerDuration, message.expireTimerVersion, receivedTime)
 
         if (message.hasGroupContext) {
           parentStoryId = GroupReply(storyMessageId.id)
@@ -794,23 +788,28 @@ object DataMessageProcessor {
             bodyRanges = story.messageRanges
           }
 
-          quoteModel = QuoteModel(sentTimestamp, storyAuthorRecipientId, displayText, false, story.slideDeck.asAttachments().firstOrNull(), emptyList(), QuoteModel.Type.NORMAL, bodyRanges)
+          quoteModel = QuoteModel(sentTimestamp, storyAuthorRecipientId, displayText, QuoteMissingState.None, story.slideDeck.asAttachments().firstOrNull(), emptyList(), QuoteModel.Type.NORMAL, bodyRanges)
           expiresInMillis = message.expireTimerDuration
         } else {
-          warn(envelope.timestamp!!, "Story has replies disabled. Dropping reply.")
+          warn(envelope.clientTimestamp!!, "Story has replies disabled. Dropping reply.")
+          SignalDatabase.messages.setTransactionSuccessful()
           return null
         }
+
+        handlePossibleExpirationUpdate(envelope, metadata, senderRecipient, threadRecipient, groupId, message.expireTimerDuration, message.expireTimerVersion, receivedTime)
       } catch (e: NoSuchMessageException) {
-        warn(envelope.timestamp!!, "Couldn't find story for reply.", e)
+        warn(envelope.clientTimestamp!!, "Couldn't find story for reply.", e)
+        SignalDatabase.messages.setTransactionSuccessful()
         return null
       }
 
-      val bodyRanges: BodyRangeList? = message.bodyRanges.filter { Util.allAreNull(it.mentionAci, it.mentionAciBinary) }.toList().toBodyRangeList()
+      val cappedBodyRanges: List<BodyRange> = message.bodyRanges.take(BODY_RANGE_PROCESSING_LIMIT)
+      val bodyRanges: BodyRangeList? = cappedBodyRanges.filter { Util.allAreNull(it.mentionAci, it.mentionAciBinary) }.toList().toBodyRangeList()
 
       val mediaMessage = IncomingMessage(
         type = MessageType.NORMAL,
         from = senderRecipient.id,
-        sentTimeMillis = envelope.timestamp!!,
+        sentTimeMillis = envelope.clientTimestamp!!,
         serverTimeMillis = envelope.serverTimestamp!!,
         receivedTimeMillis = System.currentTimeMillis(),
         parentStoryId = parentStoryId,
@@ -819,16 +818,16 @@ object DataMessageProcessor {
         body = message.body,
         groupId = groupId,
         quote = quoteModel,
-        mentions = getMentions(message.bodyRanges),
+        mentions = getMentions(cappedBodyRanges),
         serverGuid = UuidUtil.getStringUUID(envelope.serverGuid, envelope.serverGuidBinary),
         messageRanges = bodyRanges
       )
 
       val insertResult: InsertResult? = SignalDatabase.messages.insertMessageInbox(mediaMessage, -1).orNull()
 
-      if (insertResult != null) {
-        SignalDatabase.messages.setTransactionSuccessful()
+      SignalDatabase.messages.setTransactionSuccessful()
 
+      if (insertResult != null) {
         if (parentStoryId.isGroupReply()) {
           AppDependencies.messageNotifier.updateNotification(context, ConversationId.fromThreadAndReply(insertResult.threadId, parentStoryId as GroupReply))
         } else {
@@ -842,7 +841,7 @@ object DataMessageProcessor {
           null
         }
       } else {
-        warn(envelope.timestamp!!, "Failed to insert story reply.")
+        warn(envelope.clientTimestamp!!, "Failed to insert story reply.")
         null
       }
     } catch (e: MmsException) {
@@ -867,7 +866,7 @@ object DataMessageProcessor {
     val giftBadge: DataMessage.GiftBadge = message.giftBadge!!
     check(giftBadge.receiptCredentialPresentation != null)
 
-    notifyTypingStoppedFromIncomingMessage(context, senderRecipient, threadRecipientId, metadata.sourceDeviceId)
+    notifyTypingStoppedFromIncomingMessage(senderRecipient, threadRecipientId, metadata.sourceDeviceId)
 
     val token = ReceiptCredentialPresentation(giftBadge.receiptCredentialPresentation!!.toByteArray()).serialize()
     val dbGiftBadge = GiftBadge.Builder()
@@ -879,7 +878,7 @@ object DataMessageProcessor {
       val mediaMessage = IncomingMessage(
         type = MessageType.NORMAL,
         from = senderRecipient.id,
-        sentTimeMillis = envelope.timestamp!!,
+        sentTimeMillis = envelope.clientTimestamp!!,
         serverTimeMillis = envelope.serverTimestamp!!,
         receivedTimeMillis = receivedTime,
         expiresIn = message.expireTimerDuration.inWholeMilliseconds,
@@ -916,28 +915,29 @@ object DataMessageProcessor {
     localMetrics: SignalLocalMetrics.MessageReceive?,
     batchCache: BatchCache
   ): InsertResult? {
-    log(envelope.timestamp!!, "Media message.")
+    log(envelope.clientTimestamp!!, "Media message.")
 
-    notifyTypingStoppedFromIncomingMessage(context, senderRecipient, threadRecipient.id, metadata.sourceDeviceId)
+    notifyTypingStoppedFromIncomingMessage(senderRecipient, threadRecipient.id, metadata.sourceDeviceId)
 
     val insertResult: InsertResult?
 
     SignalDatabase.messages.beginTransaction()
     try {
-      val quoteModel: QuoteModel? = getValidatedQuote(context, envelope.timestamp!!, message, senderRecipient, threadRecipient)
+      val quoteModel: QuoteModel? = getValidatedQuote(context, envelope.clientTimestamp!!, message, senderRecipient, threadRecipient)
       val contacts: List<Contact> = getContacts(message)
       val linkPreviews: List<LinkPreview> = getLinkPreviews(message.preview, message.body ?: "", false)
       val mentions: List<Mention> = getMentions(message.bodyRanges.take(BODY_RANGE_PROCESSING_LIMIT))
-      val sticker: Attachment? = getStickerAttachment(envelope.timestamp!!, message)
+      val sticker: Attachment? = getStickerAttachment(envelope.clientTimestamp!!, message)
       val attachments: List<Attachment> = message.attachments.toPointersWithinLimit()
-      val messageRanges: BodyRangeList? = if (message.bodyRanges.isNotEmpty()) message.bodyRanges.asSequence().take(BODY_RANGE_PROCESSING_LIMIT).filter { Util.allAreNull(it.mentionAci, it.mentionAciBinary) }.toList().toBodyRangeList() else null
+      val messageRanges: BodyRangeList? =
+        if (message.bodyRanges.isNotEmpty()) message.bodyRanges.asSequence().take(BODY_RANGE_PROCESSING_LIMIT).filter { Util.allAreNull(it.mentionAci, it.mentionAciBinary) }.toList().toBodyRangeList() else null
 
       handlePossibleExpirationUpdate(envelope, metadata, senderRecipient, threadRecipient, groupId, message.expireTimerDuration, message.expireTimerVersion, receivedTime)
 
       val mediaMessage = IncomingMessage(
         type = MessageType.NORMAL,
         from = senderRecipient.id,
-        sentTimeMillis = envelope.timestamp!!,
+        sentTimeMillis = envelope.clientTimestamp!!,
         serverTimeMillis = envelope.serverTimestamp!!,
         receivedTimeMillis = receivedTime,
         expiresIn = message.expireTimerDuration.inWholeMilliseconds,
@@ -955,11 +955,11 @@ object DataMessageProcessor {
       )
 
       insertResult = SignalDatabase.messages.insertMessageInbox(retrieved = mediaMessage, candidateThreadId = -1, skipThreadUpdate = batchCache.batchThreadUpdates).orNull()
-      if (insertResult != null) {
-        SignalDatabase.messages.setTransactionSuccessful()
-        if (insertResult.needsThreadUpdate) {
-          batchCache.addIncomingMessageInsertThreadUpdate(insertResult.threadId)
-        }
+
+      SignalDatabase.messages.setTransactionSuccessful()
+
+      if (insertResult != null && insertResult.needsThreadUpdate) {
+        batchCache.addIncomingMessageInsertThreadUpdate(insertResult.threadId)
       }
     } catch (e: MmsException) {
       throw StorageFailedException(e, metadata.sourceServiceId.toString(), metadata.sourceDeviceId)
@@ -972,14 +972,16 @@ object DataMessageProcessor {
       SignalDatabase.runPostSuccessfulTransaction {
         if (insertResult.insertedAttachments != null) {
           val downloadJobs: List<AttachmentDownloadJob> = insertResult.insertedAttachments.mapNotNull { (attachment, attachmentId) ->
-            if (attachment.isSticker) {
-              if (attachment.transferState != AttachmentTable.TRANSFER_PROGRESS_DONE) {
-                AttachmentDownloadJob(messageId = insertResult.messageId, attachmentId = attachmentId, forceDownload = true)
-              } else {
-                null
-              }
+            if (attachment.transferState != AttachmentTable.TRANSFER_PROGRESS_DONE) {
+              AttachmentDownloadJob(
+                messageId = insertResult.messageId,
+                attachmentId = attachmentId,
+                forceDownload = false,
+                skipInCallConstraint = attachment.isSticker,
+                isHighPriority = attachment.isSticker
+              )
             } else {
-              AttachmentDownloadJob(messageId = insertResult.messageId, attachmentId = attachmentId, forceDownload = false)
+              null
             }
           }
           AppDependencies.jobManager.addAll(downloadJobs)
@@ -1017,18 +1019,18 @@ object DataMessageProcessor {
     localMetrics: SignalLocalMetrics.MessageReceive?,
     batchCache: BatchCache
   ): InsertResult? {
-    log(envelope.timestamp!!, "Text message.")
+    log(envelope.clientTimestamp!!, "Text message.")
 
     val body = message.body ?: ""
 
     handlePossibleExpirationUpdate(envelope, metadata, senderRecipient, threadRecipient, groupId, message.expireTimerDuration, message.expireTimerVersion, receivedTime)
 
-    notifyTypingStoppedFromIncomingMessage(context, senderRecipient, threadRecipient.id, metadata.sourceDeviceId)
+    notifyTypingStoppedFromIncomingMessage(senderRecipient, threadRecipient.id, metadata.sourceDeviceId)
 
     val textMessage = IncomingMessage(
       type = MessageType.NORMAL,
       from = senderRecipient.id,
-      sentTimeMillis = envelope.timestamp!!,
+      sentTimeMillis = envelope.clientTimestamp!!,
       serverTimeMillis = envelope.serverTimestamp!!,
       receivedTimeMillis = receivedTime,
       body = body,
@@ -1055,23 +1057,24 @@ object DataMessageProcessor {
   fun handleGroupCallUpdateMessage(
     envelope: Envelope,
     senderRecipientId: RecipientId,
-    groupId: GroupId.V2?
+    groupId: GroupId.V2?,
+    batchCache: BatchCache
   ) {
-    log(envelope.timestamp!!, "Group call update message.")
+    log(envelope.clientTimestamp!!, "Group call update message.")
 
     if (groupId == null) {
-      warn(envelope.timestamp!!, "Invalid group for group call update message")
+      warn(envelope.clientTimestamp!!, "Invalid group for group call update message")
       return
     }
 
     if (!SignalDatabase.groups.groupExists(groupId)) {
-      warn(envelope.timestamp!!, "Received group call update message for unknown groupId: $groupId")
+      warn(envelope.clientTimestamp!!, "Received group call update message for unknown groupId: $groupId")
       return
     }
 
     val groupRecipientId = SignalDatabase.recipients.getOrInsertFromPossiblyMigratedGroupId(groupId)
 
-    GroupCallPeekJob.enqueue(
+    batchCache.addGroupCallPeek(
       GroupCallPeekJobData(
         groupRecipientId.toLong(),
         senderRecipientId.toLong(),
@@ -1090,7 +1093,7 @@ object DataMessageProcessor {
     groupId: GroupId.V2?,
     receivedTime: Long
   ): InsertResult? {
-    log(envelope.timestamp!!, "Handle poll creation")
+    log(envelope.clientTimestamp!!, "Handle poll creation")
     val poll: DataMessage.PollCreate = message.pollCreate!!
 
     handlePossibleExpirationUpdate(envelope, metadata, senderRecipient, threadRecipient, groupId, message.expireTimerDuration, message.expireTimerVersion, receivedTime)
@@ -1098,28 +1101,28 @@ object DataMessageProcessor {
     if (groupId != null) {
       val groupRecord = SignalDatabase.groups.getGroup(groupId).orNull()
       if (groupRecord != null && !groupRecord.members.contains(senderRecipient.id)) {
-        warn(envelope.timestamp!!, "[handlePollCreate] Poll author is not in the group. author $senderRecipient")
+        warn(envelope.clientTimestamp!!, "[handlePollCreate] Poll author is not in the group. author $senderRecipient")
         return null
       }
     } else if (senderRecipient.id != threadRecipient.id && senderRecipient.id != Recipient.self().id) {
-      warn(envelope.timestamp!!, "[handlePollCreate] Sender is not a part of the 1:1 thread!")
+      warn(envelope.clientTimestamp!!, "[handlePollCreate] Sender is not a part of the 1:1 thread!")
       return null
     }
 
     if (poll.question == null || poll.question!!.isEmpty() || poll.question!!.length > POLL_QUESTION_CHARACTER_LIMIT) {
-      warn(envelope.timestamp!!, "[handlePollCreate] Poll question is invalid.")
+      warn(envelope.clientTimestamp!!, "[handlePollCreate] Poll question is invalid.")
       return null
     }
 
     if (poll.options.isEmpty() || poll.options.size > POLL_OPTIONS_LIMIT || poll.options.any { it.isEmpty() || it.length > POLL_CHARACTER_LIMIT }) {
-      warn(envelope.timestamp!!, "[handlePollCreate] Poll option is invalid.")
+      warn(envelope.clientTimestamp!!, "[handlePollCreate] Poll option is invalid.")
       return null
     }
 
     val pollMessage = IncomingMessage(
       type = MessageType.NORMAL,
       from = senderRecipient.id,
-      sentTimeMillis = envelope.timestamp!!,
+      sentTimeMillis = envelope.clientTimestamp!!,
       serverTimeMillis = envelope.serverTimestamp!!,
       receivedTimeMillis = receivedTime,
       groupId = groupId,
@@ -1153,30 +1156,39 @@ object DataMessageProcessor {
     earlyMessageCacheEntry: EarlyMessageCacheEntry? = null,
     threadRecipient: Recipient,
     groupId: GroupId.V2?,
-    receivedTime: Long
+    receivedTime: Long,
+    batchCache: BatchCache
   ): InsertResult? {
     val pollTerminate: DataMessage.PollTerminate = message.pollTerminate!!
     val targetSentTimestamp = pollTerminate.targetSentTimestamp!!
 
-    log(envelope.timestamp!!, "Handle poll termination for poll $targetSentTimestamp")
+    log(envelope.clientTimestamp!!, "Handle poll termination for poll $targetSentTimestamp")
 
     handlePossibleExpirationUpdate(envelope, metadata, senderRecipient, threadRecipient, groupId, message.expireTimerDuration, message.expireTimerVersion, receivedTime)
 
-    val messageId = handlePollValidation(envelope = envelope, targetSentTimestamp = targetSentTimestamp, senderRecipient = senderRecipient, earlyMessageCacheEntry = earlyMessageCacheEntry, targetAuthor = senderRecipient)
+    val messageId = handlePollValidation(
+      envelope = envelope,
+      targetSentTimestamp = targetSentTimestamp,
+      senderRecipient = senderRecipient,
+      earlyMessageCacheEntry = earlyMessageCacheEntry,
+      targetAuthor = senderRecipient,
+      threadRecipient = threadRecipient,
+      batchCache = batchCache
+    )
     if (messageId == null) {
       return null
     }
 
     val poll = SignalDatabase.polls.getPoll(messageId.id)
     if (poll == null) {
-      warn(envelope.timestamp!!, "[handlePollTerminate] Poll was not found. timestamp: $targetSentTimestamp  author: ${senderRecipient.id}")
+      warn(envelope.clientTimestamp!!, "[handlePollTerminate] Poll was not found. timestamp: $targetSentTimestamp  author: ${senderRecipient.id}")
       return null
     }
 
     val pollMessage = IncomingMessage(
       type = MessageType.POLL_TERMINATE,
       from = senderRecipient.id,
-      sentTimeMillis = envelope.timestamp!!,
+      sentTimeMillis = envelope.clientTimestamp!!,
       serverTimeMillis = envelope.serverTimestamp!!,
       receivedTimeMillis = receivedTime,
       groupId = groupId,
@@ -1201,20 +1213,22 @@ object DataMessageProcessor {
     envelope: Envelope,
     message: DataMessage,
     senderRecipient: Recipient,
-    earlyMessageCacheEntry: EarlyMessageCacheEntry?
+    threadRecipient: Recipient,
+    earlyMessageCacheEntry: EarlyMessageCacheEntry?,
+    batchCache: BatchCache
   ): MessageId? {
     val pollVote: DataMessage.PollVote = message.pollVote!!
     val targetSentTimestamp = pollVote.targetSentTimestamp!!
 
-    log(envelope.timestamp!!, "Handle poll vote for poll $targetSentTimestamp")
+    log(envelope.clientTimestamp!!, "Handle poll vote for poll $targetSentTimestamp")
 
     val targetAuthorServiceId: ServiceId = ServiceId.parseOrThrow(pollVote.targetAuthorAciBinary!!)
     if (targetAuthorServiceId.isUnknown) {
-      warn(envelope.timestamp!!, "[handlePollVote] Vote was to an unknown UUID! Ignoring the message.")
+      warn(envelope.clientTimestamp!!, "[handlePollVote] Vote was to an unknown UUID! Ignoring the message.")
       return null
     }
 
-    val messageId = handlePollValidation(envelope, targetSentTimestamp, senderRecipient, earlyMessageCacheEntry, Recipient.externalPush(targetAuthorServiceId))
+    val messageId = handlePollValidation(envelope, targetSentTimestamp, senderRecipient, earlyMessageCacheEntry, Recipient.externalPush(targetAuthorServiceId), threadRecipient, batchCache)
     if (messageId == null) {
       return null
     }
@@ -1222,36 +1236,36 @@ object DataMessageProcessor {
     val targetMessage = SignalDatabase.messages.getMessageRecord(messageId.id)
     val pollId = SignalDatabase.polls.getPollId(messageId.id)
     if (pollId == null) {
-      warn(envelope.timestamp!!, "[handlePollVote] Poll was not found. timestamp: $targetSentTimestamp  author: ${senderRecipient.id}")
+      warn(envelope.clientTimestamp!!, "[handlePollVote] Poll was not found. timestamp: $targetSentTimestamp  author: ${senderRecipient.id}")
       return null
     }
 
     val existingVoteCount = SignalDatabase.polls.getCurrentPollVoteCount(pollId, senderRecipient.id.toLong())
     val currentVoteCount = pollVote.voteCount?.toLong() ?: 0
     if (currentVoteCount <= existingVoteCount) {
-      warn(envelope.timestamp!!, "[handlePollVote] Incoming vote count was not higher. timestamp: $targetSentTimestamp author: ${senderRecipient.id}")
+      warn(envelope.clientTimestamp!!, "[handlePollVote] Incoming vote count was not higher. timestamp: $targetSentTimestamp author: ${senderRecipient.id}")
       return null
     }
 
     val allOptionIds = SignalDatabase.polls.getPollOptionIds(pollId)
     if (pollVote.optionIndexes.any { it < 0 || it >= allOptionIds.size }) {
-      warn(envelope.timestamp!!, "[handlePollVote] Invalid option indexes. timestamp: $targetSentTimestamp author: ${senderRecipient.id}")
+      warn(envelope.clientTimestamp!!, "[handlePollVote] Invalid option indexes. timestamp: $targetSentTimestamp author: ${senderRecipient.id}")
       return null
     }
 
     if (!SignalDatabase.polls.canAllowMultipleVotes(pollId) && pollVote.optionIndexes.size > 1) {
-      warn(envelope.timestamp!!, "[handlePollVote] Can not vote multiple times. timestamp: $targetSentTimestamp author: ${senderRecipient.id}")
+      warn(envelope.clientTimestamp!!, "[handlePollVote] Can not vote multiple times. timestamp: $targetSentTimestamp author: ${senderRecipient.id}")
       return null
     }
 
     if (SignalDatabase.polls.hasEnded(pollId)) {
-      warn(envelope.timestamp!!, "[handlePollVote] Poll has already ended. timestamp: $targetSentTimestamp author: ${senderRecipient.id}")
+      warn(envelope.clientTimestamp!!, "[handlePollVote] Poll has already ended. timestamp: $targetSentTimestamp author: ${senderRecipient.id}")
       return null
     }
 
     SignalDatabase.polls.insertVotes(
       pollId = pollId,
-      pollOptionIds = pollVote.optionIndexes.map { index -> allOptionIds[index] },
+      pollOptionIds = pollVote.optionIndexes.distinct().map { index -> allOptionIds[index] },
       voterId = senderRecipient.id.toLong(),
       voteCount = pollVote.voteCount?.toLong() ?: 0,
       messageId = messageId
@@ -1270,21 +1284,17 @@ object DataMessageProcessor {
     threadRecipient: Recipient,
     groupId: GroupId.V2?,
     receivedTime: Long,
-    earlyMessageCacheEntry: EarlyMessageCacheEntry? = null
+    earlyMessageCacheEntry: EarlyMessageCacheEntry? = null,
+    batchCache: BatchCache
   ): InsertResult? {
-    if (!RemoteConfig.receivePinnedMessages) {
-      log(envelope.timestamp!!, "Pinned message not allowed due to remote config.")
-      return null
-    }
-
     val pinMessage = message.pinMessage!!
-    log(envelope.timestamp!!, "[handlePinMessage] Pin message for " + pinMessage.targetSentTimestamp)
+    log(envelope.clientTimestamp!!, "[handlePinMessage] Pin message for " + pinMessage.targetSentTimestamp)
 
     handlePossibleExpirationUpdate(envelope, metadata, senderRecipient, threadRecipient, groupId, message.expireTimerDuration, message.expireTimerVersion, receivedTime)
 
     val targetAuthorServiceId: ServiceId = ACI.parseOrThrow(pinMessage.targetAuthorAciBinary!!)
     if (targetAuthorServiceId.isUnknown) {
-      warn(envelope.timestamp!!, "[handlePinMessage] Unknown target author! Ignoring the message.")
+      warn(envelope.clientTimestamp!!, "[handlePinMessage] Unknown target author! Ignoring the message.")
       return null
     }
 
@@ -1292,42 +1302,47 @@ object DataMessageProcessor {
 
     val targetMessage: MmsMessageRecord? = SignalDatabase.messages.getMessageFor(pinMessage.targetSentTimestamp!!, targetAuthor.id) as? MmsMessageRecord
     if (targetMessage == null) {
-      warn(envelope.timestamp!!, "[handlePinMessage] Could not find matching message! Putting it in the early message cache. timestamp: ${pinMessage.targetSentTimestamp}")
+      warn(envelope.clientTimestamp!!, "[handlePinMessage] Could not find matching message! Putting it in the early message cache. timestamp: ${pinMessage.targetSentTimestamp}")
       if (earlyMessageCacheEntry != null) {
         AppDependencies.earlyMessageCache.store(targetAuthor.id, pinMessage.targetSentTimestamp!!, earlyMessageCacheEntry)
-        PushProcessEarlyMessagesJob.enqueue()
+        batchCache.requiresEarlyMessageProcessing()
       }
       return null
     }
 
     if (targetMessage.isRemoteDelete) {
-      warn(envelope.timestamp!!, "[handlePinMessage] Found a matching message, but it's flagged as remotely deleted. timestamp: ${pinMessage.targetSentTimestamp}")
+      warn(envelope.clientTimestamp!!, "[handlePinMessage] Found a matching message, but it's flagged as remotely deleted. timestamp: ${pinMessage.targetSentTimestamp}")
       return null
     }
 
     if (targetMessage.hasGiftBadge()) {
-      warn(envelope.timestamp!!, "[handlePinMessage] Cannot pin a gift badge")
+      warn(envelope.clientTimestamp!!, "[handlePinMessage] Cannot pin a gift badge")
       return null
     }
 
-    val targetThread = SignalDatabase.threads.getThreadRecord(targetMessage.threadId)
-    if (targetThread == null) {
-      warn(envelope.timestamp!!, "[handlePinMessage] Could not find a thread for the message! timestamp: ${pinMessage.targetSentTimestamp}")
+    val targetThreadRecipientId = SignalDatabase.threads.getRecipientIdForThreadId(targetMessage.threadId)
+    if (targetThreadRecipientId == null) {
+      warn(envelope.clientTimestamp!!, "[handlePinMessage] Could not find a thread for the message! timestamp: ${pinMessage.targetSentTimestamp}")
+      return null
+    }
+
+    if (targetThreadRecipientId != threadRecipient.id) {
+      warn(envelope.clientTimestamp!!, "[handlePinMessage] Target message is in a different thread than the thread recipient! timestamp: ${pinMessage.targetSentTimestamp}")
       return null
     }
 
     val groupRecord = SignalDatabase.groups.getGroup(threadRecipient.id).orNull()
     if (groupRecord != null && !groupRecord.members.contains(senderRecipient.id)) {
-      warn(envelope.timestamp!!, "[handlePinMessage] Sender is not in the group! timestamp: ${pinMessage.targetSentTimestamp}")
+      warn(envelope.clientTimestamp!!, "[handlePinMessage] Sender is not in the group! timestamp: ${pinMessage.targetSentTimestamp}")
       return null
     }
     if (groupRecord != null && groupRecord.attributesAccessControl == GroupAccessControl.ONLY_ADMINS && !groupRecord.isAdmin(senderRecipient)) {
-      warn(envelope.timestamp!!, "[handlePinMessage] Sender needs to be an admin! timestamp: ${pinMessage.targetSentTimestamp}")
+      warn(envelope.clientTimestamp!!, "[handlePinMessage] Sender needs to be an admin! timestamp: ${pinMessage.targetSentTimestamp}")
       return null
     }
 
     if (groupRecord == null && senderRecipient.id != threadRecipient.id && Recipient.self().id != senderRecipient.id) {
-      warn(envelope.timestamp!!, "[handlePinMessage] Sender is not a part of the 1:1 thread! timestamp: ${pinMessage.targetSentTimestamp}")
+      warn(envelope.clientTimestamp!!, "[handlePinMessage] Sender is not a part of the 1:1 thread! timestamp: ${pinMessage.targetSentTimestamp}")
       return null
     }
 
@@ -1336,7 +1351,7 @@ object DataMessageProcessor {
     val pinnedMessage = IncomingMessage(
       type = MessageType.PINNED_MESSAGE,
       from = senderRecipient.id,
-      sentTimeMillis = envelope.timestamp!!,
+      sentTimeMillis = envelope.clientTimestamp!!,
       serverTimeMillis = envelope.serverTimestamp!!,
       receivedTimeMillis = receivedTime,
       expiresIn = message.expireTimerDuration.inWholeMilliseconds,
@@ -1349,7 +1364,7 @@ object DataMessageProcessor {
     val insertResult: InsertResult? = SignalDatabase.messages.insertMessageInbox(pinnedMessage).orNull()
 
     return if (insertResult != null) {
-      log(envelope.timestamp!!, "Inserted a pinned message update at ${insertResult.messageId}")
+      log(envelope.clientTimestamp!!, "Inserted a pinned message update at ${insertResult.messageId}")
       if (duration != MessageTable.PIN_FOREVER) {
         AppDependencies.pinnedMessageManager.scheduleIfNecessary()
       }
@@ -1364,19 +1379,15 @@ object DataMessageProcessor {
     message: DataMessage,
     senderRecipient: Recipient,
     threadRecipient: Recipient,
-    earlyMessageCacheEntry: EarlyMessageCacheEntry? = null
+    earlyMessageCacheEntry: EarlyMessageCacheEntry? = null,
+    batchCache: BatchCache
   ): MessageId? {
-    if (!RemoteConfig.receivePinnedMessages) {
-      log(envelope.timestamp!!, "Unpinning message is not allowed due to remote config.")
-      return null
-    }
-
     val unpinMessage = message.unpinMessage!!
-    log(envelope.timestamp!!, "[handleUnpinMessage] Unpin message for ${unpinMessage.targetSentTimestamp}")
+    log(envelope.clientTimestamp!!, "[handleUnpinMessage] Unpin message for ${unpinMessage.targetSentTimestamp}")
 
     val targetAuthorServiceId: ServiceId = ACI.parseOrThrow(unpinMessage.targetAuthorAciBinary!!)
     if (targetAuthorServiceId.isUnknown) {
-      warn(envelope.timestamp!!, "[handleUnpinMessage] Unknown target author! Ignoring the message.")
+      warn(envelope.clientTimestamp!!, "[handleUnpinMessage] Unknown target author! Ignoring the message.")
       return null
     }
 
@@ -1384,42 +1395,47 @@ object DataMessageProcessor {
 
     val targetMessage: MmsMessageRecord? = SignalDatabase.messages.getMessageFor(unpinMessage.targetSentTimestamp!!, targetAuthor.id) as? MmsMessageRecord
     if (targetMessage == null) {
-      warn(envelope.timestamp!!, "[handleUnpinMessage] Could not find matching message! Putting it in the early message cache. timestamp: ${unpinMessage.targetSentTimestamp}")
+      warn(envelope.clientTimestamp!!, "[handleUnpinMessage] Could not find matching message! Putting it in the early message cache. timestamp: ${unpinMessage.targetSentTimestamp}")
       if (earlyMessageCacheEntry != null) {
         AppDependencies.earlyMessageCache.store(targetAuthor.id, unpinMessage.targetSentTimestamp!!, earlyMessageCacheEntry)
-        PushProcessEarlyMessagesJob.enqueue()
+        batchCache.requiresEarlyMessageProcessing()
       }
       return null
     }
 
     if (targetMessage.isRemoteDelete) {
-      warn(envelope.timestamp!!, "[handleUnpinMessage] Found a matching message, but it's flagged as remotely deleted. timestamp: ${unpinMessage.targetSentTimestamp}")
+      warn(envelope.clientTimestamp!!, "[handleUnpinMessage] Found a matching message, but it's flagged as remotely deleted. timestamp: ${unpinMessage.targetSentTimestamp}")
       return null
     }
 
     if (targetMessage.hasGiftBadge()) {
-      warn(envelope.timestamp!!, "[handleUnpinMessage] Cannot pin a gift badge")
+      warn(envelope.clientTimestamp!!, "[handleUnpinMessage] Cannot pin a gift badge")
       return null
     }
 
-    val targetThread = SignalDatabase.threads.getThreadRecord(targetMessage.threadId)
-    if (targetThread == null) {
-      warn(envelope.timestamp!!, "[handleUnpinMessage] Could not find a thread for the message! timestamp: ${unpinMessage.targetSentTimestamp}")
+    val targetThreadRecipientId = SignalDatabase.threads.getRecipientIdForThreadId(targetMessage.threadId)
+    if (targetThreadRecipientId == null) {
+      warn(envelope.clientTimestamp!!, "[handleUnpinMessage] Could not find a thread for the message! timestamp: ${unpinMessage.targetSentTimestamp}")
+      return null
+    }
+
+    if (targetThreadRecipientId != threadRecipient.id) {
+      warn(envelope.clientTimestamp!!, "[handleUnpinMessage] Target message is in a different thread than the thread recipient! timestamp: ${unpinMessage.targetSentTimestamp}")
       return null
     }
 
     val groupRecord = SignalDatabase.groups.getGroup(threadRecipient.id).orNull()
     if (groupRecord != null && !groupRecord.members.contains(senderRecipient.id)) {
-      warn(envelope.timestamp!!, "[handleUnpinMessage] Sender is not in the group! timestamp: ${unpinMessage.targetSentTimestamp}")
+      warn(envelope.clientTimestamp!!, "[handleUnpinMessage] Sender is not in the group! timestamp: ${unpinMessage.targetSentTimestamp}")
       return null
     }
     if (groupRecord != null && groupRecord.attributesAccessControl == GroupAccessControl.ONLY_ADMINS && !groupRecord.isAdmin(senderRecipient)) {
-      warn(envelope.timestamp!!, "[handleUnpinMessage] Sender needs to be an admin! timestamp: ${unpinMessage.targetSentTimestamp}")
+      warn(envelope.clientTimestamp!!, "[handleUnpinMessage] Sender needs to be an admin! timestamp: ${unpinMessage.targetSentTimestamp}")
       return null
     }
 
     if (groupRecord == null && senderRecipient.id != threadRecipient.id && Recipient.self().id != senderRecipient.id) {
-      warn(envelope.timestamp!!, "[handleUnpinMessage] Sender is not a part of the 1:1 thread! timestamp: ${unpinMessage.targetSentTimestamp}")
+      warn(envelope.clientTimestamp!!, "[handleUnpinMessage] Sender is not a part of the 1:1 thread! timestamp: ${unpinMessage.targetSentTimestamp}")
       return null
     }
 
@@ -1429,53 +1445,65 @@ object DataMessageProcessor {
     return MessageId(targetMessageId)
   }
 
-  fun handleAdminRemoteDelete(context: Context, envelope: Envelope, message: DataMessage, senderRecipient: Recipient, threadRecipient: Recipient, earlyMessageCacheEntry: EarlyMessageCacheEntry?): MessageId? {
-    if (!RemoteConfig.receiveAdminDelete) {
-      log(envelope.timestamp!!, "Admin delete is not allowed due to remote config.")
-      return null
-    }
-
+  fun handleAdminRemoteDelete(context: Context, envelope: Envelope, message: DataMessage, senderRecipient: Recipient, threadRecipient: Recipient, earlyMessageCacheEntry: EarlyMessageCacheEntry?, batchCache: BatchCache): MessageId? {
     val delete = message.adminDelete!!
 
-    log(envelope.timestamp!!, "Admin delete for message ${delete.targetSentTimestamp}")
+    log(envelope.clientTimestamp!!, "Admin delete for message ${delete.targetSentTimestamp}")
 
     val targetSentTimestamp: Long = delete.targetSentTimestamp!!
     val targetAuthorServiceId: ServiceId = ACI.parseOrThrow(delete.targetAuthorAciBinary!!)
     if (targetAuthorServiceId.isUnknown) {
-      warn(envelope.timestamp!!, "[handleAdminRemoteDelete] Invalid author.")
+      warn(envelope.clientTimestamp!!, "[handleAdminRemoteDelete] Invalid author.")
       return null
     }
     val targetAuthor = Recipient.externalPush(targetAuthorServiceId)
 
     val targetMessage: MessageRecord? = SignalDatabase.messages.getMessageFor(targetSentTimestamp, targetAuthor.id)
-
-    val groupRecord = SignalDatabase.groups.getGroup(threadRecipient.id).orNull()
-    if (groupRecord == null || !groupRecord.isV2Group) {
-      warn(envelope.timestamp!!, "[handleAdminRemoteDelete] Invalid group.")
+    if (targetMessage == null) {
+      warn(envelope.clientTimestamp!!, "[handleAdminRemoteDelete] Could not find matching message! timestamp: $targetSentTimestamp")
+      if (earlyMessageCacheEntry != null) {
+        AppDependencies.earlyMessageCache.store(targetAuthor.id, targetSentTimestamp, earlyMessageCacheEntry)
+        batchCache.requiresEarlyMessageProcessing()
+      }
       return null
     }
 
-    return if (targetMessage != null && MessageConstraintsUtil.isValidAdminDeleteReceive(targetMessage, senderRecipient, envelope.serverTimestamp!!, groupRecord)) {
+    val targetThreadRecipientId = SignalDatabase.threads.getRecipientIdForThreadId(targetMessage.threadId)
+    if (targetThreadRecipientId == null) {
+      warn(envelope.clientTimestamp!!, "[handleAdminRemoteDelete] Could not find a thread for the message! timestamp: $targetSentTimestamp author: ${targetAuthor.id}")
+      return null
+    }
+
+    if (targetThreadRecipientId != threadRecipient.id) {
+      warn(envelope.clientTimestamp!!, "[handleAdminRemoteDelete] Target message is in a different thread than the admin delete! timestamp: $targetSentTimestamp")
+      return null
+    }
+
+    val groupRecord = SignalDatabase.groups.getGroup(targetThreadRecipientId).orNull()
+    if (groupRecord == null || !groupRecord.hasV2GroupProperties) {
+      warn(envelope.clientTimestamp!!, "[handleAdminRemoteDelete] Invalid group.")
+      return null
+    }
+
+    return if (MessageConstraintsUtil.isValidAdminDeleteReceive(targetMessage, senderRecipient, envelope.serverTimestamp!!, groupRecord)) {
       SignalDatabase.messages.markAsRemoteDelete(targetMessage, senderRecipient.id)
       AppDependencies.messageNotifier.updateNotification(context, ConversationId.fromMessageRecord(targetMessage))
       MessageId(targetMessage.id)
-    } else if (targetMessage == null) {
-      warn(envelope.timestamp!!, "[handleAdminRemoteDelete] Could not find matching message! timestamp: $targetSentTimestamp")
-      if (earlyMessageCacheEntry != null) {
-        AppDependencies.earlyMessageCache.store(targetAuthor.id, targetSentTimestamp, earlyMessageCacheEntry)
-        PushProcessEarlyMessagesJob.enqueue()
-      }
-      null
     } else {
-      warn(envelope.timestamp!!, "[handleAdminRemoteDelete] Invalid admin delete! deleteTime: ${envelope.serverTimestamp!!}, targetTime: ${targetMessage.serverTimestamp}, deleteAuthor: ${senderRecipient.id}, targetAuthor: ${targetMessage.fromRecipient.id}, isAdmin: ${groupRecord.isAdmin(senderRecipient)}")
+      warn(
+        envelope.clientTimestamp!!,
+        "[handleAdminRemoteDelete] Invalid admin delete! deleteTime: ${envelope.serverTimestamp!!}, targetTime: ${targetMessage.serverTimestamp}, deleteAuthor: ${senderRecipient.id}, targetAuthor: ${targetMessage.fromRecipient.id}, isAdmin: ${
+          groupRecord.isAdmin(senderRecipient)
+        }"
+      )
       null
     }
   }
 
-  fun notifyTypingStoppedFromIncomingMessage(context: Context, senderRecipient: Recipient, threadRecipientId: RecipientId, device: Int) {
+  fun notifyTypingStoppedFromIncomingMessage(senderRecipient: Recipient, threadRecipientId: RecipientId, device: Int) {
     val threadId = SignalDatabase.threads.getThreadIdIfExistsFor(threadRecipientId)
 
-    if (threadId > 0 && TextSecurePreferences.isTypingIndicatorsEnabled(context)) {
+    if (threadId > 0 && SignalStore.settings.isTypingIndicatorsEnabled) {
       debug("Typing stopped on thread $threadId due to an incoming message.")
       AppDependencies.typingStatusRepository.onTypingStopped(threadId, senderRecipient, device, true)
     }
@@ -1519,18 +1547,41 @@ object DataMessageProcessor {
     }
 
     val authorId = Recipient.externalPush(ACI.parseOrThrow(quote.authorAci, quote.authorAciBinary)).id
+
+    if (quote.groupId != null && !isPrivateReplyAllowed(timestamp, authorId, senderRecipient, threadRecipient)) {
+      return null
+    }
+
+    val quoteGroupRecipientId = quote.groupId?.let { getKnownGroupRecipientId(it) }
+
+    if (quote.groupId != null && quoteGroupRecipientId == null) {
+      warn(timestamp, "Quote is from an unknown group. Not looking for the quoted message.")
+      return quote.toMissingQuoteModel(authorId = authorId, groupRecipientId = null, missingState = QuoteMissingState.OriginalAndGroup)
+    }
+
     var quotedMessage = SignalDatabase.messages.getMessageFor(quote.id!!, authorId) as? MmsMessageRecord
 
-    if (quotedMessage != null && isSenderValid(quotedMessage, timestamp, senderRecipient, threadRecipient) && !quotedMessage.isRemoteDelete && !quotedMessage.isUnsupported) {
+    val isTargetValid = quotedMessage != null &&
+      when {
+        quotedMessage.isRemoteDelete -> {
+          warn(timestamp, "Found the target for the quote, but it's flagged as remotely deleted.")
+          false
+        }
+        quotedMessage.isUnsupported -> false
+        quoteGroupRecipientId != null -> isInQuotedGroup(quotedMessage, timestamp, quoteGroupRecipientId)
+        else -> isSenderValid(quotedMessage, timestamp, senderRecipient, threadRecipient)
+      }
+
+    if (isTargetValid) {
       log(timestamp, "Found matching message record...")
 
       var thumbnailAttachment: Attachment? = null
       val targetMessageAttachments = SignalDatabase.attachments.getAttachmentsForMessage(quotedMessage.id)
       val mentions: List<Mention> = SignalDatabase.mentions.getMentionsForMessage(quotedMessage.id)
 
-      // We want our thumbnail attachment to be the first "thumbnailable" item from the target message.
-      // That means we want to pick the earliest image/video that has data.
+      // The quote's thumbnail is the earliest image/video with data from the target message, but not from the target's own quote attachments to prevent propagating thumbnails.
       thumbnailAttachment = targetMessageAttachments
+        .filterNot { it.quote }
         .sortedBy { it.displayOrder }
         .sortedBy {
           if (MediaUtil.isImageType(it.contentType) || MediaUtil.isVideoType(it.contentType)) {
@@ -1543,6 +1594,8 @@ object DataMessageProcessor {
 
       if (quotedMessage.isViewOnce) {
         thumbnailAttachment = TombstoneAttachment.forQuote()
+      } else if (quotedMessage.sharedContacts.isNotEmpty()) {
+        thumbnailAttachment = null
       } else if (thumbnailAttachment == null) {
         thumbnailAttachment = quotedMessage
           .linkPreviews
@@ -1555,43 +1608,105 @@ object DataMessageProcessor {
         quotedMessage = SignalDatabase.payments.updateMessageWithPayment(quotedMessage) as MmsMessageRecord
       }
 
-      val body = if (quotedMessage.isPaymentNotification) quotedMessage.getDisplayBody(context).toString() else quotedMessage.body
+      val sharedContact = quotedMessage.sharedContacts.firstOrNull()
+      val body = when {
+        quotedMessage.isPaymentNotification -> quotedMessage.getDisplayBody(context).toString()
+        sharedContact != null -> sharedContact.quoteText(context)
+        else -> quotedMessage.body
+      }
 
       return QuoteModel(
         id = quote.id!!,
         author = authorId,
         text = body,
-        isOriginalMissing = false,
+        missingState = QuoteMissingState.None,
         attachment = thumbnailAttachment,
         mentions = mentions,
         type = QuoteModel.Type.fromProto(quote.type),
-        bodyRanges = quotedMessage.messageRanges
+        bodyRanges = quotedMessage.messageRanges,
+        groupRecipientId = quoteGroupRecipientId
       )
-    } else if (quotedMessage != null && quotedMessage.isRemoteDelete) {
-      warn(timestamp, "Found the target for the quote, but it's flagged as remotely deleted.")
     }
 
     warn(timestamp, "Didn't find matching message record...")
+    return quote.toMissingQuoteModel(authorId = authorId, groupRecipientId = quoteGroupRecipientId, missingState = QuoteMissingState.Original)
+  }
+
+  private fun DataMessage.Quote.toMissingQuoteModel(authorId: RecipientId, groupRecipientId: RecipientId?, missingState: QuoteMissingState): QuoteModel {
+    val cappedQuoteRanges = bodyRanges.take(BODY_RANGE_PROCESSING_LIMIT)
     return QuoteModel(
-      id = quote.id!!,
+      id = id!!,
       author = authorId,
-      text = quote.text ?: "",
-      isOriginalMissing = true,
-      attachment = quote.attachments.firstNotNullOfOrNull { PointerAttachment.forPointer(it).orNull() },
-      mentions = getMentions(quote.bodyRanges),
-      type = QuoteModel.Type.fromProto(quote.type),
-      bodyRanges = quote.bodyRanges.filter { Util.allAreNull(it.mentionAci, it.mentionAciBinary) }.toBodyRangeList()
+      text = text ?: "",
+      missingState = missingState,
+      attachment = attachments.firstNotNullOfOrNull { PointerAttachment.forPointer(it).orNull() },
+      mentions = getMentions(cappedQuoteRanges),
+      type = QuoteModel.Type.fromProto(type),
+      bodyRanges = cappedQuoteRanges.filter { Util.allAreNull(it.mentionAci, it.mentionAciBinary) }.toBodyRangeList(),
+      groupRecipientId = groupRecipientId
     )
   }
 
+  /**
+   * The group recipient, including from groups we have left, or null if this device has no record of that group.
+   */
+  private fun getKnownGroupRecipientId(groupIdBytes: ByteString): RecipientId? {
+    val groupId = GroupId.pushOrNull(groupIdBytes.toByteArray()) ?: return null
+    if (!SignalDatabase.groups.groupExists(groupId)) {
+      return null
+    }
+
+    return SignalDatabase.recipients.getByGroupId(groupId).orNull()
+  }
+
+  /**
+   * A quote that names a group is only allowed in a 1:1 chat, quoting the other person in that chat.
+   */
+  private fun isPrivateReplyAllowed(timestamp: Long, quoteAuthorId: RecipientId, senderRecipient: Recipient, threadRecipient: Recipient): Boolean {
+    if (!threadRecipient.isIndividual) {
+      warn(timestamp, "Private reply quote isn't in a 1:1 chat! Dropping the quote. Thread: ${threadRecipient.id}")
+      return false
+    }
+
+    if (threadRecipient.isSelf) {
+      warn(timestamp, "Private reply quote is in Note to Self! Dropping the quote.")
+      return false
+    }
+
+    val expectedAuthorId = if (senderRecipient.isSelf) threadRecipient.id else Recipient.self().id
+    if (quoteAuthorId != expectedAuthorId) {
+      warn(timestamp, "Private reply quote isn't of the other person in the chat! Dropping the quote. Author: $quoteAuthorId Expected: $expectedAuthorId")
+      return false
+    }
+
+    return true
+  }
+
+  private fun isInQuotedGroup(quotedMessage: MmsMessageRecord, timestamp: Long, groupRecipientId: RecipientId): Boolean {
+    val groupThreadId = SignalDatabase.threads.getThreadIdIfExistsFor(groupRecipientId)
+    if (quotedMessage.threadId != groupThreadId) {
+      warn(timestamp, "Quoted message is not in the quote's group! QuotedThread: ${quotedMessage.threadId} GroupThread: $groupThreadId")
+      return false
+    }
+
+    return true
+  }
+
   private fun isSenderValid(quotedMessage: MmsMessageRecord, timestamp: Long, senderRecipient: Recipient, threadRecipient: Recipient): Boolean {
+    val destinationThreadId = SignalDatabase.threads.getThreadIdIfExistsFor(threadRecipient.id)
+    if (quotedMessage.threadId != destinationThreadId) {
+      warn(timestamp, "Quoted message is in a different thread! QuotedThread: ${quotedMessage.threadId} DestinationThread: $destinationThreadId")
+      return false
+    }
+
     if (threadRecipient.isGroup) {
+      // e.g. a download that failed mid-playback. Refreshing would drop it out from under the user.
       val groupRecord = SignalDatabase.groups.getGroup(threadRecipient.id).orNull()
       if (groupRecord != null && !groupRecord.members.contains(senderRecipient.id)) {
         warn(timestamp, "Sender is not in the group! Thread: ${quotedMessage.threadId} Sender: ${senderRecipient.id}")
         return false
       }
-    } else if (senderRecipient.id != threadRecipient.id) {
+    } else if (senderRecipient.id != threadRecipient.id && !senderRecipient.isSelf) {
       warn(timestamp, "Sender is not a part of the 1:1 thread! Thread: ${quotedMessage.threadId} Sender: ${senderRecipient.id}")
       return false
     }
@@ -1609,35 +1724,42 @@ object DataMessageProcessor {
     targetSentTimestamp: Long,
     senderRecipient: Recipient,
     earlyMessageCacheEntry: EarlyMessageCacheEntry?,
-    targetAuthor: Recipient
+    targetAuthor: Recipient,
+    threadRecipient: Recipient,
+    batchCache: BatchCache
   ): MessageId? {
     val targetMessage = SignalDatabase.messages.getMessageFor(targetSentTimestamp, targetAuthor.id)
     if (targetMessage == null) {
-      warn(envelope.timestamp!!, "[handlePollValidation] Could not find matching message! Putting it in the early message cache. timestamp: $targetSentTimestamp  author: ${targetAuthor.id}")
+      warn(envelope.clientTimestamp!!, "[handlePollValidation] Could not find matching message! Putting it in the early message cache. timestamp: $targetSentTimestamp  author: ${targetAuthor.id}")
       if (earlyMessageCacheEntry != null) {
-        AppDependencies.earlyMessageCache.store(senderRecipient.id, targetSentTimestamp, earlyMessageCacheEntry)
-        PushProcessEarlyMessagesJob.enqueue()
+        AppDependencies.earlyMessageCache.store(targetAuthor.id, targetSentTimestamp, earlyMessageCacheEntry)
+        batchCache.requiresEarlyMessageProcessing()
       }
       return null
     }
 
     if (targetMessage.isRemoteDelete) {
-      warn(envelope.timestamp!!, "[handlePollValidation] Found a matching message, but it's flagged as remotely deleted. timestamp: $targetSentTimestamp  author: ${targetAuthor.id}")
+      warn(envelope.clientTimestamp!!, "[handlePollValidation] Found a matching message, but it's flagged as remotely deleted. timestamp: $targetSentTimestamp  author: ${targetAuthor.id}")
       return null
     }
 
-    val targetThread = SignalDatabase.threads.getThreadRecord(targetMessage.threadId)
-    if (targetThread == null) {
-      warn(envelope.timestamp!!, "[handlePollValidation] Could not find a thread for the message. timestamp: $targetSentTimestamp  author: ${targetAuthor.id}")
+    val targetThreadRecipientId = SignalDatabase.threads.getRecipientIdForThreadId(targetMessage.threadId)
+    if (targetThreadRecipientId == null) {
+      warn(envelope.clientTimestamp!!, "[handlePollValidation] Could not find a thread for the message. timestamp: $targetSentTimestamp  author: ${targetAuthor.id}")
       return null
     }
 
-    val groupRecord = SignalDatabase.groups.getGroup(targetThread.recipient.id).orNull()
+    if (targetThreadRecipientId != threadRecipient.id) {
+      warn(envelope.clientTimestamp!!, "[handlePollValidation] Target poll belongs to a different conversation than the message. timestamp: $targetSentTimestamp  author: ${targetAuthor.id}")
+      return null
+    }
+
+    val groupRecord = SignalDatabase.groups.getGroup(targetThreadRecipientId).orNull()
     if (groupRecord != null && !groupRecord.members.contains(senderRecipient.id)) {
-      warn(envelope.timestamp!!, "[handlePollValidation] Sender is not in the group. timestamp: $targetSentTimestamp author: ${targetAuthor.id}")
+      warn(envelope.clientTimestamp!!, "[handlePollValidation] Sender is not in the group. timestamp: $targetSentTimestamp author: ${targetAuthor.id}")
       return null
-    } else if (groupRecord == null && senderRecipient.id != targetThread.recipient.id && senderRecipient.id != Recipient.self().id) {
-      warn(envelope.timestamp!!, "[handlePollValidation] Sender is not a part of the 1:1 thread!")
+    } else if (groupRecord == null && senderRecipient.id != targetThreadRecipientId && senderRecipient.id != Recipient.self().id) {
+      warn(envelope.clientTimestamp!!, "[handlePollValidation] Sender is not a part of the 1:1 thread!")
       return null
     }
 
@@ -1687,7 +1809,7 @@ object DataMessageProcessor {
     val packId: String = Hex.toStringCondensed(sticker.packId!!.toByteArray())
     val packKey: String = Hex.toStringCondensed(sticker.packKey!!.toByteArray())
     val stickerId: Int = sticker.stickerId!!
-    val emoji: String? = sticker.emoji
+    val emoji: String? = sticker.emoji?.takeIf { EmojiUtil.isEmoji(it) }
 
     val stickerLocator = StickerLocator(packId, packKey, stickerId, emoji)
     val stickerRecord: StickerRecord? = SignalDatabase.stickers.getSticker(stickerLocator.packId, stickerLocator.stickerId, false)

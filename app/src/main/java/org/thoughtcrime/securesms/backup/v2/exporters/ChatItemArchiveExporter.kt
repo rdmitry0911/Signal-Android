@@ -6,13 +6,50 @@
 package org.thoughtcrime.securesms.backup.v2.exporters
 
 import android.database.Cursor
+import androidx.annotation.VisibleForTesting
+import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import org.json.JSONArray
 import org.json.JSONException
+import org.signal.archive.proto.AdminDeletedMessage
+import org.signal.archive.proto.ChatItem
+import org.signal.archive.proto.ChatUpdateMessage
+import org.signal.archive.proto.ContactAttachment
+import org.signal.archive.proto.ContactMessage
+import org.signal.archive.proto.DirectStoryReplyMessage
+import org.signal.archive.proto.ExpirationTimerChatUpdate
+import org.signal.archive.proto.GenericGroupUpdate
+import org.signal.archive.proto.GroupCall
+import org.signal.archive.proto.GroupChangeChatUpdate
+import org.signal.archive.proto.GroupExpirationTimerUpdate
+import org.signal.archive.proto.GroupV2MigrationUpdate
+import org.signal.archive.proto.IndividualCall
+import org.signal.archive.proto.LearnedProfileChatUpdate
+import org.signal.archive.proto.MessageAttachment
+import org.signal.archive.proto.PaymentNotification
+import org.signal.archive.proto.PinMessageUpdate
+import org.signal.archive.proto.Poll
+import org.signal.archive.proto.PollTerminateUpdate
+import org.signal.archive.proto.ProfileChangeChatUpdate
+import org.signal.archive.proto.Quote
+import org.signal.archive.proto.Reaction
+import org.signal.archive.proto.RemoteDeletedMessage
+import org.signal.archive.proto.SendStatus
+import org.signal.archive.proto.SessionSwitchoverChatUpdate
+import org.signal.archive.proto.SimpleChatUpdate
+import org.signal.archive.proto.StandardMessage
+import org.signal.archive.proto.Sticker
+import org.signal.archive.proto.StickerMessage
+import org.signal.archive.proto.Text
+import org.signal.archive.proto.ThreadMergeChatUpdate
+import org.signal.archive.proto.ViewOnceMessage
 import org.signal.core.models.ServiceId
+import org.signal.core.models.database.AttachmentId
+import org.signal.core.models.recipients.RecipientId
 import org.signal.core.util.Base64
 import org.signal.core.util.EventTimer
 import org.signal.core.util.Hex
+import org.signal.core.util.JsonUtils
 import org.signal.core.util.ParallelEventTimer
 import org.signal.core.util.StringUtil
 import org.signal.core.util.UuidUtil
@@ -35,44 +72,13 @@ import org.signal.core.util.requireLong
 import org.signal.core.util.requireLongOrNull
 import org.signal.core.util.requireString
 import org.signal.core.util.toByteArray
-import org.thoughtcrime.securesms.attachments.AttachmentId
+import org.signal.libsignal.zkgroup.InvalidInputException
+import org.signal.libsignal.zkgroup.receipts.ReceiptCredentialPresentation
 import org.thoughtcrime.securesms.attachments.DatabaseAttachment
 import org.thoughtcrime.securesms.backup.v2.BackupMode
 import org.thoughtcrime.securesms.backup.v2.ExportOddities
 import org.thoughtcrime.securesms.backup.v2.ExportSkips
 import org.thoughtcrime.securesms.backup.v2.ExportState
-import org.thoughtcrime.securesms.backup.v2.proto.AdminDeletedMessage
-import org.thoughtcrime.securesms.backup.v2.proto.ChatItem
-import org.thoughtcrime.securesms.backup.v2.proto.ChatUpdateMessage
-import org.thoughtcrime.securesms.backup.v2.proto.ContactAttachment
-import org.thoughtcrime.securesms.backup.v2.proto.ContactMessage
-import org.thoughtcrime.securesms.backup.v2.proto.DirectStoryReplyMessage
-import org.thoughtcrime.securesms.backup.v2.proto.ExpirationTimerChatUpdate
-import org.thoughtcrime.securesms.backup.v2.proto.GenericGroupUpdate
-import org.thoughtcrime.securesms.backup.v2.proto.GroupCall
-import org.thoughtcrime.securesms.backup.v2.proto.GroupChangeChatUpdate
-import org.thoughtcrime.securesms.backup.v2.proto.GroupExpirationTimerUpdate
-import org.thoughtcrime.securesms.backup.v2.proto.GroupV2MigrationUpdate
-import org.thoughtcrime.securesms.backup.v2.proto.IndividualCall
-import org.thoughtcrime.securesms.backup.v2.proto.LearnedProfileChatUpdate
-import org.thoughtcrime.securesms.backup.v2.proto.MessageAttachment
-import org.thoughtcrime.securesms.backup.v2.proto.PaymentNotification
-import org.thoughtcrime.securesms.backup.v2.proto.PinMessageUpdate
-import org.thoughtcrime.securesms.backup.v2.proto.Poll
-import org.thoughtcrime.securesms.backup.v2.proto.PollTerminateUpdate
-import org.thoughtcrime.securesms.backup.v2.proto.ProfileChangeChatUpdate
-import org.thoughtcrime.securesms.backup.v2.proto.Quote
-import org.thoughtcrime.securesms.backup.v2.proto.Reaction
-import org.thoughtcrime.securesms.backup.v2.proto.RemoteDeletedMessage
-import org.thoughtcrime.securesms.backup.v2.proto.SendStatus
-import org.thoughtcrime.securesms.backup.v2.proto.SessionSwitchoverChatUpdate
-import org.thoughtcrime.securesms.backup.v2.proto.SimpleChatUpdate
-import org.thoughtcrime.securesms.backup.v2.proto.StandardMessage
-import org.thoughtcrime.securesms.backup.v2.proto.Sticker
-import org.thoughtcrime.securesms.backup.v2.proto.StickerMessage
-import org.thoughtcrime.securesms.backup.v2.proto.Text
-import org.thoughtcrime.securesms.backup.v2.proto.ThreadMergeChatUpdate
-import org.thoughtcrime.securesms.backup.v2.proto.ViewOnceMessage
 import org.thoughtcrime.securesms.backup.v2.util.clampToValidBackupRange
 import org.thoughtcrime.securesms.backup.v2.util.toRemoteFilePointer
 import org.thoughtcrime.securesms.contactshare.Contact
@@ -100,12 +106,11 @@ import org.thoughtcrime.securesms.dependencies.AppDependencies
 import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.linkpreview.LinkPreview
 import org.thoughtcrime.securesms.mms.PartAuthority
+import org.thoughtcrime.securesms.mms.QuoteMissingState
 import org.thoughtcrime.securesms.mms.QuoteModel
 import org.thoughtcrime.securesms.payments.FailureReason
 import org.thoughtcrime.securesms.payments.State
 import org.thoughtcrime.securesms.polls.PollRecord
-import org.thoughtcrime.securesms.recipients.RecipientId
-import org.thoughtcrime.securesms.util.JsonUtils
 import org.thoughtcrime.securesms.util.MediaUtil
 import org.thoughtcrime.securesms.util.mb
 import java.io.Closeable
@@ -117,15 +122,15 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Future
 import kotlin.math.max
 import kotlin.time.Duration.Companion.days
-import org.thoughtcrime.securesms.backup.v2.proto.BodyRange as BackupBodyRange
-import org.thoughtcrime.securesms.backup.v2.proto.GiftBadge as BackupGiftBadge
+import org.signal.archive.proto.BodyRange as BackupBodyRange
+import org.signal.archive.proto.GiftBadge as BackupGiftBadge
 
 private val TAG = Log.tag(ChatItemArchiveExporter::class.java)
 private val MAX_INLINED_BODY_SIZE = 128.kibiBytes.bytes.toInt()
 private val MAX_INLINED_BODY_SIZE_WITH_LONG_ATTACHMENT_POINTER = 2.kibiBytes.bytes.toInt()
 private val MAX_INLINED_QUOTE_BODY_SIZE = 2.kibiBytes.bytes.toInt()
-private const val MAX_POLL_QUESTION_CHARACTER_LENGTH = 200
-private const val MAX_POLL_CHARACTER_LENGTH = 100
+private const val MAX_POLL_QUESTION_GRAPHEME_LENGTH = 200
+private const val MAX_POLL_OPTION_GRAPHEME_LENGTH = 100
 private const val MAX_POLL_OPTIONS = 10
 
 /**
@@ -142,12 +147,19 @@ class ChatItemArchiveExporter(
   private val backupStartTime: Long,
   private val batchSize: Int,
   private val exportState: ExportState,
-  private val cursorGenerator: (Long, Int) -> Cursor
+  private val cursorGenerator: (Long, Int) -> Cursor,
+  private val maxBufferMemorySize: Int = MAX_BUFFER_MEMORY_SIZE
 ) : Iterator<ChatItem?>, Closeable {
 
   companion object {
     val EXPIRATION_CUTOFF = 1.days
     private val MAX_BUFFER_MEMORY_SIZE = 15.mb
+
+    /** Never ask the database for fewer rows than this, no matter how large the individual records are. */
+    private const val MIN_ROW_LIMIT = 100
+
+    /** How many extra rows to ask for beyond what we expect to consume, to account for records getting smaller. */
+    private const val ROW_LIMIT_HEADROOM = 1.5
   }
 
   /** Timer for more macro-level events, like fetching extra data vs transforming the data. */
@@ -169,7 +181,19 @@ class ChatItemArchiveExporter(
 
   private var lastSeenReceivedTime = 0L
 
-  private var records: LinkedHashMap<Long, BackupMessageRecord> = readNextMessageRecordBatch(emptySet())
+  /**
+   * The ids of every record we've already exported that shares [lastSeenReceivedTime].
+   */
+  private val lastSeenReceivedTimeIds: MutableSet<Long> = hashSetOf()
+
+  /**
+   * The number of rows we ask the database for when reading the next batch. Starts with max and then adjusts
+   * up and down to account for changes in message sizes.
+   */
+  private var rowLimit = batchSize
+
+  @VisibleForTesting
+  internal var records: LinkedHashMap<Long, BackupMessageRecord> = readNextMessageRecordBatch()
 
   override fun hasNext(): Boolean {
     return buffer.isNotEmpty() || records.isNotEmpty()
@@ -193,14 +217,24 @@ class ChatItemArchiveExporter(
       }
 
       when {
-        record.deletedBy == record.fromRecipientId -> {
-          builder.remoteDeletedMessage = RemoteDeletedMessage()
-          transformTimer.emit("remote-delete")
-        }
-
         record.deletedBy != null -> {
-          builder.adminDeletedMessage = AdminDeletedMessage(adminId = record.deletedBy)
-          transformTimer.emit("admin-delete")
+          val deletedByAuthor = record.deletedBy == builder.authorId
+          val isGroupChat = exportState.threadIdToRecipientId[record.threadId] in exportState.groupRecipientIds
+
+          val adminExported = record.deletedBy in exportState.recipientIds
+
+          if (!deletedByAuthor && isGroupChat && adminExported) {
+            builder.adminDeletedMessage = AdminDeletedMessage(adminId = record.deletedBy)
+            transformTimer.emit("admin-delete")
+          } else {
+            if (!deletedByAuthor && !isGroupChat) {
+              Log.w(TAG, ExportOddities.adminDeleteInNonGroupChat(record.dateSent))
+            } else if (!deletedByAuthor) {
+              Log.w(TAG, ExportOddities.adminDeleteByUnexportedRecipient(record.dateSent))
+            }
+            builder.remoteDeletedMessage = RemoteDeletedMessage()
+            transformTimer.emit("remote-delete")
+          }
         }
 
         MessageTypes.isJoinedType(record.type) -> {
@@ -241,6 +275,10 @@ class ChatItemArchiveExporter(
         }
 
         MessageTypes.isReleaseChannelDonationRequest(record.type) -> {
+          if (exportState.threadIdToRecipientId[builder.chatId] != exportState.releaseNoteRecipientId) {
+            Log.w(TAG, ExportSkips.donationRequestNotInReleaseNotesChat(builder.dateSent))
+            continue
+          }
           builder.updateMessage = simpleUpdate(SimpleChatUpdate.Type.RELEASE_CHANNEL_DONATION_REQUEST)
           transformTimer.emit("simple-update")
         }
@@ -318,7 +356,7 @@ class ChatItemArchiveExporter(
         }
 
         MessageTypes.isSessionSwitchoverType(record.type) -> {
-          builder.updateMessage = record.toRemoteSessionSwitchoverUpdate(record.dateSent) ?: continue
+          builder.updateMessage = record.toRemoteSessionSwitchoverUpdate(record.dateSent)?.takeIf { builder.authorIsAciContact(exportState) } ?: continue
           transformTimer.emit("sse")
         }
 
@@ -407,11 +445,11 @@ class ChatItemArchiveExporter(
 
         extraData.pollsById[record.id] != null -> {
           val poll = extraData.pollsById[record.id]!!
-          if (poll.question.isEmpty() || poll.question.length > MAX_POLL_QUESTION_CHARACTER_LENGTH) {
+          if (!poll.hasValidQuestionForExport()) {
             Log.w(TAG, ExportSkips.invalidPollQuestion(record.dateSent))
             continue
           }
-          if (poll.pollOptions.isEmpty() || poll.pollOptions.size > MAX_POLL_OPTIONS || poll.pollOptions.any { it.text.isEmpty() || it.text.length > MAX_POLL_CHARACTER_LENGTH }) {
+          if (!poll.hasValidOptionsForExport()) {
             Log.w(TAG, ExportSkips.invalidPollOption(record.dateSent))
             continue
           }
@@ -431,13 +469,14 @@ class ChatItemArchiveExporter(
 
         else -> {
           val attachments = extraData.attachmentsById[record.id]
-          val sticker = attachments?.firstOrNull { dbAttachment -> dbAttachment.isSticker }
+          val sticker = attachments?.firstOrNull { dbAttachment -> dbAttachment.isSticker && !dbAttachment.quote }
 
           if (sticker?.stickerLocator != null) {
             builder.stickerMessage = sticker.toRemoteStickerMessage(sentTimestamp = record.dateSent, reactions = extraData.reactionsById[id], exportState = exportState)
           } else {
             val standardMessage = record.toRemoteStandardMessage(
               exportState = exportState,
+              chatItemAuthorId = builder.authorId,
               reactionRecords = extraData.reactionsById[id],
               mentions = extraData.mentionsById[id],
               attachments = extraData.attachmentsById[record.id]
@@ -470,10 +509,9 @@ class ChatItemArchiveExporter(
     }
     eventTimer.emit("transform")
 
-    val recordIds = HashSet(records.keys)
     records.clear()
 
-    records = readNextMessageRecordBatch(recordIds)
+    records = readNextMessageRecordBatch()
     eventTimer.emit("messages")
 
     return if (buffer.isNotEmpty()) {
@@ -489,22 +527,55 @@ class ChatItemArchiveExporter(
     Log.d(TAG, "[ChatItemArchiveExporterExtraData][batchSize = $batchSize] ${extraDataTimer.stop().summary}")
   }
 
-  private fun readNextMessageRecordBatch(pastIds: Set<Long>): LinkedHashMap<Long, BackupMessageRecord> {
-    return cursorGenerator(lastSeenReceivedTime, batchSize).use { cursor ->
-      val records: LinkedHashMap<Long, BackupMessageRecord> = LinkedHashMap(batchSize)
-      var estimatedRecordsMemorySize = 0
-      while (cursor.moveToNext() && estimatedRecordsMemorySize < MAX_BUFFER_MEMORY_SIZE) {
-        cursor.toBackupMessageRecord(pastIds, backupStartTime)?.let { record ->
-          records[record.id] = record
-          lastSeenReceivedTime = record.dateReceived
-          estimatedRecordsMemorySize += record.estimatedSizeInBytes
+  @VisibleForTesting
+  internal fun readNextMessageRecordBatch(): LinkedHashMap<Long, BackupMessageRecord> {
+    var limit = rowLimit
+
+    while (true) {
+      val batch: LinkedHashMap<Long, BackupMessageRecord> = LinkedHashMap(limit.coerceAtMost(batchSize))
+      var estimatedBatchMemorySize = 0
+      var rowsRead = 0
+
+      cursorGenerator(lastSeenReceivedTime, limit).use { cursor ->
+        while (cursor.moveToNext()) {
+          rowsRead++
+
+          val record = cursor.toBackupMessageRecord(lastSeenReceivedTimeIds, backupStartTime) ?: continue
+
+          if (record.dateReceived != lastSeenReceivedTime) {
+            lastSeenReceivedTime = record.dateReceived
+            lastSeenReceivedTimeIds.clear()
+          }
+          lastSeenReceivedTimeIds += record.id
+
+          batch[record.id] = record
+          estimatedBatchMemorySize += record.estimatedSizeInBytes
+
+          if (estimatedBatchMemorySize >= maxBufferMemorySize) {
+            break
+          }
         }
       }
 
-      if (estimatedRecordsMemorySize > MAX_BUFFER_MEMORY_SIZE) {
-        Log.d(TAG, "[readNextMessageRecordBatch] recordsSize = ${records.size} recordsMemSize: ${estimatedRecordsMemorySize.bytes.toUnitString(spaced = false)}")
+      if (batch.isEmpty() && rowsRead >= limit) {
+        limit = lastSeenReceivedTimeIds.size + MIN_ROW_LIMIT
+        Log.w(TAG, "[readNextMessageRecordBatch] All $rowsRead rows read were already exported. Retrying with a limit of $limit.")
+        continue
       }
-      records
+
+      if (batch.isNotEmpty()) {
+        val previousRowLimit = rowLimit
+        val averageRecordSize = max(1, estimatedBatchMemorySize / batch.size)
+        val sizeBasedLimit = ((maxBufferMemorySize / averageRecordSize) * ROW_LIMIT_HEADROOM).toInt()
+
+        rowLimit = sizeBasedLimit.coerceIn(MIN_ROW_LIMIT, max(MIN_ROW_LIMIT, batchSize)) + lastSeenReceivedTimeIds.size
+
+        if (rowLimit != previousRowLimit) {
+          Log.d(TAG, "[readNextMessageRecordBatch] recordsSize = ${batch.size}, recordsMemSize = ${estimatedBatchMemorySize.bytes.toUnitString(spaced = false)}, avgRecordSize = ${averageRecordSize.bytes.toUnitString(spaced = false)}. Adjusting rowLimit $previousRowLimit -> $rowLimit")
+        }
+      }
+
+      return batch
     }
   }
 
@@ -555,6 +626,16 @@ class ChatItemArchiveExporter(
       pollsById = pollsResult
     )
   }
+}
+
+@VisibleForTesting
+internal fun PollRecord.hasValidQuestionForExport(): Boolean {
+  return question.isNotEmpty() && StringUtil.getGraphemeCount(question) <= MAX_POLL_QUESTION_GRAPHEME_LENGTH
+}
+
+@VisibleForTesting
+internal fun PollRecord.hasValidOptionsForExport(): Boolean {
+  return pollOptions.isNotEmpty() && pollOptions.size <= MAX_POLL_OPTIONS && pollOptions.all { it.text.isNotEmpty() && StringUtil.getGraphemeCount(it.text) <= MAX_POLL_OPTION_GRAPHEME_LENGTH }
 }
 
 private fun simpleUpdate(type: SimpleChatUpdate.Type): ChatUpdateMessage {
@@ -643,14 +724,21 @@ private fun BackupMessageRecord.toBasicChatItemBuilder(selfRecipientId: Recipien
     }
   }
 
-  if (!MessageTypes.isExpirationTimerUpdate(record.type) && builder.expiresInMs != null && builder.expireStartDate != null) {
-    val cutoffDuration = ChatItemArchiveExporter.EXPIRATION_CUTOFF.inWholeMilliseconds
-    val expiresAt = builder.expireStartDate!! + builder.expiresInMs!!
-    val threshold = if (exportState.backupMode.isLinkAndSync) backupStartTime else backupStartTime + cutoffDuration
-
-    if (expiresAt < threshold || (builder.expiresInMs!! <= cutoffDuration && !exportState.backupMode.isLinkAndSync)) {
+  if (!MessageTypes.isExpirationTimerUpdate(record.type) && builder.expiresInMs != null) {
+    if (exportState.backupMode.isPlaintextExport) {
       Log.w(TAG, ExportSkips.messageExpiresTooSoon(record.dateSent))
       return null
+    }
+
+    if (builder.expireStartDate != null) {
+      val cutoffDuration = ChatItemArchiveExporter.EXPIRATION_CUTOFF.inWholeMilliseconds
+      val expiresAt = builder.expireStartDate!! + builder.expiresInMs!!
+      val threshold = if (exportState.backupMode.isLinkAndSync) backupStartTime else backupStartTime + cutoffDuration
+
+      if (expiresAt < threshold || (builder.expiresInMs!! <= cutoffDuration && !exportState.backupMode.isLinkAndSync)) {
+        Log.w(TAG, ExportSkips.messageExpiresTooSoon(record.dateSent))
+        return null
+      }
     }
   }
 
@@ -675,8 +763,9 @@ private fun BackupMessageRecord.toRemoteProfileChangeUpdate(): ChatUpdateMessage
   } else if (profileChangeDetails?.learnedProfileName != null) {
     val e164 = profileChangeDetails.learnedProfileName.e164?.e164ToLong()
     val username = profileChangeDetails.learnedProfileName.username
-    if (e164 != null || username.isNotNullOrBlank()) {
-      ChatUpdateMessage(learnedProfileChange = LearnedProfileChatUpdate(e164 = e164, username = username))
+    val sharedName = profileChangeDetails.learnedProfileName.sharedName
+    if (e164 != null || username.isNotNullOrBlank() || sharedName.isNotNullOrBlank()) {
+      ChatUpdateMessage(learnedProfileChange = LearnedProfileChatUpdate(e164 = e164, username = username, sharedName = sharedName))
     } else {
       Log.w(TAG, ExportSkips.emptyLearnedProfileChange(this.dateSent))
       null
@@ -848,8 +937,8 @@ private fun BackupMessageRecord.toRemotePaymentNotificationUpdate(db: SignalData
     PaymentNotification()
   } else {
     PaymentNotification(
-      amountMob = payment.amount.serializeAmountString(),
-      feeMob = payment.fee.serializeAmountString(),
+      amountMob = payment.amount.requireMobileCoin().amountDecimalString,
+      feeMob = payment.fee.requireMobileCoin().amountDecimalString,
       note = payment.note.takeUnless { it.isEmpty() },
       transactionDetails = payment.toRemoteTransactionDetails()
     )
@@ -958,8 +1047,8 @@ private fun BackupMessageRecord.toRemoteLinkPreviews(attachments: List<DatabaseA
   return emptyList()
 }
 
-private fun LinkPreview.toRemoteLinkPreview(backupMode: BackupMode): org.thoughtcrime.securesms.backup.v2.proto.LinkPreview {
-  return org.thoughtcrime.securesms.backup.v2.proto.LinkPreview(
+private fun LinkPreview.toRemoteLinkPreview(backupMode: BackupMode): org.signal.archive.proto.LinkPreview {
+  return org.signal.archive.proto.LinkPreview(
     url = url,
     title = title.nullIfEmpty(),
     image = (thumbnail.orNull() as? DatabaseAttachment)?.toRemoteMessageAttachment(backupMode = backupMode)?.pointer,
@@ -1018,9 +1107,23 @@ private fun BackupMessageRecord.toRemoteContactMessage(reactionRecords: List<Rea
           postcode = address.postalCode ?: "",
           country = address.country ?: ""
         ).takeUnless { it.street.isBlank() && it.pobox.isBlank() && it.neighborhood.isBlank() && it.city.isBlank() && it.region.isBlank() && it.postcode.isBlank() && it.country.isBlank() }
-      }
+      },
+      aci = ServiceId.ACI.parseOrNull(sharedContact.aci)?.takeIf { it.isValid }?.toByteString() ?: ByteString.EMPTY,
+      nickname = sharedContact.nickname.toRemote(),
+      note = sharedContact.note ?: ""
     ),
     reactions = reactionRecords.toRemote(exportState)
+  )
+}
+
+private fun Contact.SignalNickname?.toRemote(): ContactAttachment.SignalNickname? {
+  if (this == null || this.isEmpty) {
+    return null
+  }
+
+  return ContactAttachment.SignalNickname(
+    given = this.given ?: "",
+    family = this.family ?: ""
   )
 }
 
@@ -1102,7 +1205,7 @@ private fun BackupMessageRecord.toRemoteDirectStoryReplyMessage(reactionRecords:
   )
 }
 
-private fun BackupMessageRecord.toRemoteStandardMessage(exportState: ExportState, reactionRecords: List<ReactionRecord>?, mentions: List<Mention>?, attachments: List<DatabaseAttachment>?): StandardMessage {
+private fun BackupMessageRecord.toRemoteStandardMessage(exportState: ExportState, chatItemAuthorId: Long, reactionRecords: List<ReactionRecord>?, mentions: List<Mention>?, attachments: List<DatabaseAttachment>?): StandardMessage {
   val linkPreviews = this.toRemoteLinkPreviews(attachments)
   val linkPreviewAttachments = linkPreviews.mapNotNull { it.thumbnail.orElse(null) }.toSet()
   val quotedAttachments = attachments?.filter { it.quote } ?: emptyList()
@@ -1123,7 +1226,7 @@ private fun BackupMessageRecord.toRemoteStandardMessage(exportState: ExportState
   }
 
   return StandardMessage(
-    quote = this.toRemoteQuote(exportState, quotedAttachments),
+    quote = this.toRemoteQuote(exportState, chatItemAuthorId, quotedAttachments),
     text = text.takeUnless { hasVoiceNote },
     attachments = messageAttachments.toRemoteAttachments(exportState.backupMode).withFixedVoiceNotes(textPresent = text != null || longTextAttachment != null),
     linkPreview = linkPreviews.map { it.toRemoteLinkPreview(exportState.backupMode) },
@@ -1169,7 +1272,8 @@ private fun BackupMessageRecord.getBodyText(attachments: List<DatabaseAttachment
   return trimmed to null
 }
 
-private fun BackupMessageRecord.toRemoteQuote(exportState: ExportState, attachments: List<DatabaseAttachment>? = null): Quote? {
+@VisibleForTesting
+internal fun BackupMessageRecord.toRemoteQuote(exportState: ExportState, chatItemAuthorId: Long, attachments: List<DatabaseAttachment>? = null): Quote? {
   if (this.quoteTargetSentTimestamp == MessageTable.QUOTE_NOT_PRESENT_ID || this.quoteAuthor <= 0 || exportState.groupRecipientIds.contains(this.quoteAuthor)) {
     return null
   }
@@ -1216,13 +1320,55 @@ private fun BackupMessageRecord.toRemoteQuote(exportState: ExportState, attachme
     return null
   }
 
+  val privateReplyExport = this.toPrivateReplyExport(exportState, chatItemAuthorId)
+  if (privateReplyExport == PrivateReplyExport.Dropped) {
+    return null
+  }
+
+  val isTargetExported = this.quoteMissingState == QuoteMissingState.None && privateReplyExport != PrivateReplyExport.UnknownGroup
+
   return Quote(
-    targetSentTimestamp = this.quoteTargetSentTimestamp.takeIf { !this.quoteMissing && it != MessageTable.QUOTE_TARGET_MISSING_ID }?.clampToValidBackupRange(),
+    targetSentTimestamp = this.quoteTargetSentTimestamp.takeIf { isTargetExported && it != MessageTable.QUOTE_TARGET_MISSING_ID }?.clampToValidBackupRange(),
     authorId = this.quoteAuthor,
     text = body,
     attachments = attachments,
-    type = remoteType
+    type = remoteType,
+    unknownPrivateReply = if (privateReplyExport == PrivateReplyExport.UnknownGroup) true else null,
+    privateReplyGroupRecipientId = (privateReplyExport as? PrivateReplyExport.KnownGroup)?.groupRecipientId
   )
+}
+
+private fun BackupMessageRecord.toPrivateReplyExport(exportState: ExportState, chatItemAuthorId: Long): PrivateReplyExport {
+  val quoteGroupRecipientId = this.quoteGroupRecipientId
+  val isGroupMissing = this.quoteMissingState == QuoteMissingState.OriginalAndGroup
+
+  if (quoteGroupRecipientId == null && !isGroupMissing) {
+    return PrivateReplyExport.None
+  }
+
+  val selfRecipientId = exportState.selfRecipientId.toLong()
+  val threadRecipientId = exportState.threadIdToRecipientId[this.threadId]
+  if (threadRecipientId == null || threadRecipientId !in exportState.contactRecipientIds || threadRecipientId == selfRecipientId || threadRecipientId == exportState.releaseNoteRecipientId) {
+    Log.w(TAG, ExportOddities.privateReplyNotInContactChat(this.dateSent))
+    return PrivateReplyExport.Dropped
+  }
+
+  val expectedQuoteAuthor = if (chatItemAuthorId == selfRecipientId) threadRecipientId else selfRecipientId
+  if (this.quoteAuthor != expectedQuoteAuthor) {
+    Log.w(TAG, ExportOddities.privateReplyQuoteAuthorMismatch(this.dateSent))
+    return PrivateReplyExport.Dropped
+  }
+
+  if (quoteGroupRecipientId == null) {
+    return PrivateReplyExport.UnknownGroup
+  }
+
+  if (quoteGroupRecipientId !in exportState.groupRecipientIds) {
+    Log.w(TAG, ExportOddities.privateReplyGroupNotExported(this.dateSent))
+    return PrivateReplyExport.UnknownGroup
+  }
+
+  return PrivateReplyExport.KnownGroup(quoteGroupRecipientId)
 }
 
 private fun BackupMessageRecord.toRemoteGiftBadgeUpdate(): BackupGiftBadge? {
@@ -1233,15 +1379,42 @@ private fun BackupMessageRecord.toRemoteGiftBadgeUpdate(): BackupGiftBadge? {
     return null
   }
 
-  return BackupGiftBadge(
-    receiptCredentialPresentation = giftBadge.redemptionToken,
-    state = when (giftBadge.redemptionState) {
-      GiftBadge.RedemptionState.REDEEMED -> BackupGiftBadge.State.REDEEMED
-      GiftBadge.RedemptionState.FAILED -> BackupGiftBadge.State.FAILED
-      GiftBadge.RedemptionState.PENDING -> BackupGiftBadge.State.UNOPENED
-      GiftBadge.RedemptionState.STARTED -> BackupGiftBadge.State.OPENED
+  val backupGiftBadge = giftBadge.toBackupGiftBadgeOrNull()
+  if (backupGiftBadge == null) {
+    Log.w(TAG, ExportSkips.invalidGiftBadgeReceiptCredentialPresentation(this.dateSent))
+  }
+
+  return backupGiftBadge
+}
+
+/**
+ * Returns null if the redemption token is not a valid [ReceiptCredentialPresentation]. Failed gift badges are exported
+ * with an empty presentation, as required by the backup spec.
+ */
+@VisibleForTesting
+internal fun GiftBadge.toBackupGiftBadgeOrNull(): BackupGiftBadge? {
+  val state = when (redemptionState) {
+    GiftBadge.RedemptionState.REDEEMED -> {
+      BackupGiftBadge.State.REDEEMED
     }
-  )
+    GiftBadge.RedemptionState.PENDING -> {
+      BackupGiftBadge.State.UNOPENED
+    }
+    GiftBadge.RedemptionState.STARTED -> {
+      BackupGiftBadge.State.OPENED
+    }
+    GiftBadge.RedemptionState.FAILED -> {
+      return BackupGiftBadge(receiptCredentialPresentation = ByteString.EMPTY, state = BackupGiftBadge.State.FAILED)
+    }
+  }
+
+  try {
+    ReceiptCredentialPresentation(redemptionToken.toByteArray())
+  } catch (e: InvalidInputException) {
+    return null
+  }
+
+  return BackupGiftBadge(receiptCredentialPresentation = redemptionToken, state = state)
 }
 
 private fun PollRecord.toRemotePollMessage(reactionRecords: List<ReactionRecord>?, exportState: ExportState): Poll {
@@ -1685,17 +1858,18 @@ private fun ChatItem.validateChatItem(exportState: ExportState, selfRecipientId:
     return null
   }
 
-  if (this.updateMessage != null && this.updateMessage.isOnlyForIndividualChats() && exportState.threadIdToRecipientId[this.chatId] !in exportState.contactRecipientIds) {
+  val validatedUpdateMessage = this.updateMessage
+  if (validatedUpdateMessage != null && validatedUpdateMessage.isOnlyForIndividualChats() && exportState.threadIdToRecipientId[this.chatId] !in exportState.contactRecipientIds) {
     Log.w(TAG, ExportSkips.individualChatUpdateInWrongTypeOfChat(this.dateSent))
     return null
   }
 
-  if (this.updateMessage != null && this.updateMessage.isOnlyForGroupChats() && exportState.threadIdToRecipientId[this.chatId] !in exportState.groupRecipientIds) {
+  if (validatedUpdateMessage != null && validatedUpdateMessage.isOnlyForGroupChats() && exportState.threadIdToRecipientId[this.chatId] !in exportState.groupRecipientIds) {
     Log.w(TAG, ExportSkips.groupChatUpdateInWrongTypeOfChat(this.dateSent))
     return null
   }
 
-  if (this.updateMessage != null && this.updateMessage.canOnlyBeAuthoredBySelf() && this.authorId != selfRecipientId.toLong()) {
+  if (validatedUpdateMessage != null && validatedUpdateMessage.canOnlyBeAuthoredBySelf() && this.authorId != selfRecipientId.toLong()) {
     Log.w(TAG, ExportSkips.individualChatUpdateNotAuthoredBySelf(this.dateSent))
     return null
   }
@@ -1723,7 +1897,9 @@ private fun ChatUpdateMessage.isOnlyForIndividualChats(): Boolean {
     this.simpleUpdate?.type == SimpleChatUpdate.Type.END_SESSION ||
     this.simpleUpdate?.type == SimpleChatUpdate.Type.CHAT_SESSION_REFRESH ||
     this.simpleUpdate?.type == SimpleChatUpdate.Type.PAYMENT_ACTIVATION_REQUEST ||
-    this.simpleUpdate?.type == SimpleChatUpdate.Type.PAYMENTS_ACTIVATED
+    this.simpleUpdate?.type == SimpleChatUpdate.Type.PAYMENTS_ACTIVATED ||
+    this.sessionSwitchover != null ||
+    this.threadMerge != null
 }
 
 private fun ChatUpdateMessage.isOnlyForGroupChats(): Boolean {
@@ -1738,19 +1914,24 @@ private fun ChatUpdateMessage.canOnlyBeAuthoredBySelf(): Boolean {
 }
 
 private fun List<ChatItem>.repairRevisions(current: ChatItem.Builder): List<ChatItem> {
+  val authorFiltered = this.filter { it.authorId == current.authorId }
+  if (authorFiltered.size != this.size) {
+    Log.w(TAG, ExportOddities.mismatchedRevisionAuthor(current.dateSent))
+  }
+
   return if (current.standardMessage != null) {
-    val filtered = this
+    val filtered = authorFiltered
       .filter { it.standardMessage != null }
       .map { it.withDowngradeVoiceNotes() }
 
-    if (this.size != filtered.size) {
+    if (authorFiltered.size != filtered.size) {
       Log.w(TAG, ExportOddities.mismatchedRevisionHistory(current.dateSent))
     }
 
     filtered
   } else if (current.directStoryReplyMessage != null) {
-    val filtered = this.filter { it.directStoryReplyMessage != null }
-    if (this.size != filtered.size) {
+    val filtered = authorFiltered.filter { it.directStoryReplyMessage != null }
+    if (authorFiltered.size != filtered.size) {
       Log.w(TAG, ExportOddities.mismatchedRevisionHistory(current.dateSent))
     }
     filtered
@@ -1775,17 +1956,15 @@ private fun List<MessageAttachment>.withFixedVoiceNotes(textPresent: Boolean): L
 }
 
 private fun ChatItem.withDowngradeVoiceNotes(): ChatItem {
-  if (this.standardMessage == null) {
-    return this
-  }
+  val msg = this.standardMessage ?: return this
 
-  if (this.standardMessage.attachments.none { it.flag == MessageAttachment.Flag.VOICE_MESSAGE }) {
+  if (msg.attachments.none { it.flag == MessageAttachment.Flag.VOICE_MESSAGE }) {
     return this
   }
 
   return this.copy(
-    standardMessage = this.standardMessage.copy(
-      attachments = this.standardMessage.attachments.map {
+    standardMessage = msg.copy(
+      attachments = msg.attachments.map {
         if (it.flag == MessageAttachment.Flag.VOICE_MESSAGE) {
           it.copy(flag = MessageAttachment.Flag.NONE)
         } else {
@@ -1804,9 +1983,9 @@ private fun RecipientId.hasAciOrE164(exportState: ExportState): Boolean {
   return exportState.recipientIdToAci[this.toLong()] != null || exportState.recipientIdToE164[this.toLong()] != null
 }
 
-private fun Cursor.toBackupMessageRecord(pastIds: Set<Long>, backupStartTime: Long): BackupMessageRecord? {
+private fun Cursor.toBackupMessageRecord(skipIds: Set<Long>, backupStartTime: Long): BackupMessageRecord? {
   val id = this.requireLong(MessageTable.ID)
-  if (pastIds.contains(id)) {
+  if (skipIds.contains(id)) {
     return null
   }
 
@@ -1830,12 +2009,13 @@ private fun Cursor.toBackupMessageRecord(pastIds: Set<Long>, backupStartTime: Lo
     sealedSender = this.requireBoolean(MessageTable.UNIDENTIFIED),
     linkPreview = this.requireString(MessageTable.LINK_PREVIEWS),
     sharedContacts = this.requireString(MessageTable.SHARED_CONTACTS),
-    quoteTargetSentTimestamp = this.requireLong(MessageTable.QUOTE_ID).clampToValidBackupRange(),
+    quoteTargetSentTimestamp = this.requireLong(MessageTable.QUOTE_ID),
     quoteAuthor = this.requireLong(MessageTable.QUOTE_AUTHOR),
     quoteBody = this.requireString(MessageTable.QUOTE_BODY),
-    quoteMissing = this.requireBoolean(MessageTable.QUOTE_MISSING),
+    quoteMissingState = QuoteMissingState.fromCode(this.requireInt(MessageTable.QUOTE_MISSING)),
     quoteBodyRanges = this.requireBlob(MessageTable.QUOTE_BODY_RANGES),
     quoteType = this.requireInt(MessageTable.QUOTE_TYPE),
+    quoteGroupRecipientId = this.requireLongOrNull(MessageTable.QUOTE_GROUP_RECIPIENT_ID),
     originalMessageId = this.requireLongOrNull(MessageTable.ORIGINAL_MESSAGE_ID),
     latestRevisionId = this.requireLongOrNull(MessageTable.LATEST_REVISION_ID),
     hasDeliveryReceipt = this.requireBoolean(MessageTable.HAS_DELIVERY_RECEIPT),
@@ -1856,7 +2036,7 @@ private fun Cursor.toBackupMessageRecord(pastIds: Set<Long>, backupStartTime: Lo
   )
 }
 
-private class BackupMessageRecord(
+internal class BackupMessageRecord(
   val id: Long,
   val dateSent: Long,
   val dateReceived: Long,
@@ -1875,9 +2055,10 @@ private class BackupMessageRecord(
   val quoteTargetSentTimestamp: Long,
   val quoteAuthor: Long,
   val quoteBody: String?,
-  val quoteMissing: Boolean,
+  val quoteMissingState: QuoteMissingState,
   val quoteBodyRanges: ByteArray?,
   val quoteType: Int,
+  val quoteGroupRecipientId: Long?,
   val originalMessageId: Long?,
   val parentStoryId: Long,
   val latestRevisionId: Long?,
@@ -1915,4 +2096,17 @@ private data class ExtraMessageData(
 
 private enum class Direction {
   OUTGOING, INCOMING, DIRECTIONLESS
+}
+
+private sealed interface PrivateReplyExport {
+  /** Not a private reply. */
+  data object None : PrivateReplyExport
+
+  data class KnownGroup(val groupRecipientId: Long) : PrivateReplyExport
+
+  /** The group, and so the original, is not in the backup. */
+  data object UnknownGroup : PrivateReplyExport
+
+  /** A private reply outside a 1:1 chat, or not quoting the other person in it. Exported without its quote. */
+  data object Dropped : PrivateReplyExport
 }

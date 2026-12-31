@@ -6,8 +6,10 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.WorkerThread;
 
-import com.annimon.stream.Stream;
 
+import org.signal.core.util.groups.GroupChangeBusyException;
+import org.signal.core.util.groups.GroupChangeException;
+import org.signal.core.util.groups.GroupChangeFailedException;
 import org.signal.core.util.logging.Log;
 import org.thoughtcrime.securesms.contacts.sync.ContactDiscovery;
 import org.thoughtcrime.securesms.database.GroupTable;
@@ -15,11 +17,10 @@ import org.thoughtcrime.securesms.database.RecipientTable.RegisteredState;
 import org.thoughtcrime.securesms.database.SignalDatabase;
 import org.thoughtcrime.securesms.database.ThreadTable;
 import org.thoughtcrime.securesms.database.model.GroupRecord;
+import org.thoughtcrime.securesms.database.model.RecipientRecord;
 import org.thoughtcrime.securesms.dependencies.AppDependencies;
-import org.thoughtcrime.securesms.groups.GroupChangeBusyException;
-import org.thoughtcrime.securesms.groups.GroupChangeException;
-import org.thoughtcrime.securesms.groups.GroupChangeFailedException;
 import org.thoughtcrime.securesms.groups.GroupManager;
+import org.thoughtcrime.securesms.jobs.GroupV2UpdateSelfProfileKeyJob;
 import org.thoughtcrime.securesms.jobs.MultiDeviceBlockedUpdateJob;
 import org.thoughtcrime.securesms.jobs.RefreshOwnProfileJob;
 import org.thoughtcrime.securesms.jobs.RotateProfileKeyJob;
@@ -44,19 +45,8 @@ public class RecipientUtil {
   private static final String TAG = Log.tag(RecipientUtil.class);
 
   /**
-   * This method will do it's best to get a {@link ServiceId} for the provided recipient. This includes performing
-   * a possible network request if no ServiceId is available. If the request to get a ServiceId fails or the user is
-   * not registered, an IOException is thrown.
-   */
-  @WorkerThread
-  public static @NonNull ServiceId getOrFetchServiceId(@NonNull Context context, @NonNull Recipient recipient) throws IOException {
-    return toSignalServiceAddress(context, recipient).getServiceId();
-  }
-
-  /**
-   * This method will do it's best to craft a fully-populated {@link SignalServiceAddress} based on
-   * the provided recipient. This includes performing a possible network request if no UUID is
-   * available. If the request to get a UUID fails or the user is not registered, an IOException is thrown.
+   * Crafts a fully-populated {@link SignalServiceAddress} based on the provided recipient. If the recipient
+   * has no serviceId then they are not a valid send target and a {@link NotFoundException} is thrown.
    */
   @WorkerThread
   public static @NonNull SignalServiceAddress toSignalServiceAddress(@NonNull Context context, @NonNull Recipient recipient)
@@ -64,22 +54,26 @@ public class RecipientUtil {
   {
     recipient = recipient.resolve();
 
-    if (!recipient.getServiceId().isPresent() && !recipient.getE164().isPresent()) {
-      throw new AssertionError(recipient.getId() + " - No UUID or phone number!");
-    }
-
-    if (!recipient.getServiceId().isPresent()) {
-      Log.i(TAG, recipient.getId() + " is missing a UUID...");
-      RegisteredState state = ContactDiscovery.refresh(context, recipient, false);
-
-      recipient = Recipient.resolved(recipient.getId());
-      Log.i(TAG, "Successfully performed a UUID fetch for " + recipient.getId() + ". Registered: " + state);
-    }
-
     if (recipient.getHasServiceId()) {
-      return new SignalServiceAddress(recipient.requireServiceId(), Optional.ofNullable(recipient.resolve().getE164().orElse(null)));
+      return new SignalServiceAddress(recipient.requireServiceId(), recipient.getE164());
     } else {
       throw new NotFoundException(recipient.getId() + " is not registered!");
+    }
+  }
+
+  /**
+   * Crafts a fully-populated {@link SignalServiceAddress} based on the provided record. If the record has
+   * no serviceId then they are not a valid send target and a {@link NotFoundException} is thrown.
+   */
+  public static @NonNull SignalServiceAddress toSignalServiceAddress(@NonNull RecipientRecord record)
+      throws IOException
+  {
+    ServiceId serviceId = record.getServiceId();
+
+    if (serviceId != null) {
+      return new SignalServiceAddress(serviceId, Optional.ofNullable(record.getE164()));
+    } else {
+      throw new NotFoundException(record.getId() + " is not registered!");
     }
   }
 
@@ -106,10 +100,9 @@ public class RecipientUtil {
   public static boolean ensureUuidsAreAvailable(@NonNull Context context, @NonNull Collection<Recipient> recipients)
       throws IOException
   {
-    List<Recipient> recipientsWithoutUuids = Stream.of(recipients)
-                                                   .map(Recipient::resolve)
-                                                   .filterNot(Recipient::getHasServiceId)
-                                                   .toList();
+    List<Recipient> recipientsWithoutUuids = recipients.stream()
+                                                       .map(Recipient::resolve)
+                                                       .filter(recipient -> !recipient.getHasServiceId()).collect(Collectors.toList());
 
     if (recipientsWithoutUuids.size() > 0) {
       ContactDiscovery.refresh(context, recipientsWithoutUuids, false);
@@ -130,10 +123,9 @@ public class RecipientUtil {
   }
 
   public static List<Recipient> getEligibleForSending(@NonNull List<Recipient> recipients) {
-    return Stream.of(recipients)
-                 .filter(r -> r.getRegistered() != RegisteredState.NOT_REGISTERED)
-                 .filter(r -> !r.isBlocked())
-                 .toList();
+    return recipients.stream()
+                     .filter(r -> r.getRegistered() != RegisteredState.NOT_REGISTERED)
+                     .filter(r -> !r.isBlocked()).collect(Collectors.toList());
   }
 
   /**
@@ -173,7 +165,7 @@ public class RecipientUtil {
       GroupManager.leaveGroupFromBlockOrMessageRequest(context, recipient.getGroupId().get().requirePush());
     }
 
-    SignalDatabase.recipients().setBlocked(recipient.getId(), true);
+    SignalDatabase.recipients().setBlocked(recipient.getId(), true, System.currentTimeMillis());
     insertBlockedUpdate(recipient, SignalDatabase.threads().getOrCreateThreadIdFor(recipient));
 
     RecipientUtil.updateProfileSharingAfterBlock(recipient, true);
@@ -207,20 +199,24 @@ public class RecipientUtil {
     }
     Log.i(TAG, "Unblocking " + recipient.getId() + " (group: " + recipient.isGroup() + ")", new Throwable());
 
-    SignalDatabase.recipients().setBlocked(recipient.getId(), false);
+    SignalDatabase.recipients().setBlocked(recipient.getId(), false, 0);
     SignalDatabase.recipients().setProfileSharing(recipient.getId(), true);
     insertUnblockedUpdate(recipient, SignalDatabase.threads().getOrCreateThreadIdFor(recipient));
     AppDependencies.getJobManager().add(new MultiDeviceBlockedUpdateJob());
     StorageSyncHelper.scheduleSyncForDataChange();
+
+    if (recipient.isGroup()) {
+      SignalDatabase.groups().clearGroupIfLeftAndDeleted(recipient.getId());
+    }
   }
 
   private static void insertBlockedUpdate(@NonNull Recipient recipient, long threadId) {
     try {
       SignalDatabase.messages().insertMessageOutbox(
-        OutgoingMessage.blockedMessage(recipient, System.currentTimeMillis(), TimeUnit.SECONDS.toMillis(recipient.getExpiresInSeconds())),
-        threadId,
-        false,
-        null
+          OutgoingMessage.blockedMessage(recipient, System.currentTimeMillis(), TimeUnit.SECONDS.toMillis(recipient.getExpiresInSeconds())),
+          threadId,
+          false,
+          null
       );
     } catch (MmsException e) {
       Log.w(TAG, "Unable to insert blocked message", e);
@@ -230,10 +226,10 @@ public class RecipientUtil {
   private static void insertUnblockedUpdate(@NonNull Recipient recipient, long threadId) {
     try {
       SignalDatabase.messages().insertMessageOutbox(
-        OutgoingMessage.unblockedMessage(recipient, System.currentTimeMillis(), TimeUnit.SECONDS.toMillis(recipient.getExpiresInSeconds())),
-        threadId,
-        false,
-        null
+          OutgoingMessage.unblockedMessage(recipient, System.currentTimeMillis(), TimeUnit.SECONDS.toMillis(recipient.getExpiresInSeconds())),
+          threadId,
+          false,
+          null
       );
     } catch (MmsException e) {
       Log.w(TAG, "Unable to insert unblocked message", e);
@@ -280,7 +276,7 @@ public class RecipientUtil {
    * also be the case that the thread in question is for a system contact or something of the like.
    */
   @WorkerThread
-  public static boolean isMessageRequestAccepted(@NonNull Context context, long threadId) {
+  public static boolean isMessageRequestAccepted(long threadId) {
     if (threadId < 0) {
       return true;
     }
@@ -296,10 +292,10 @@ public class RecipientUtil {
   }
 
   /**
-   * See {@link #isMessageRequestAccepted(Context, long)}.
+   * See {@link #isMessageRequestAccepted(long)}.
    */
   @WorkerThread
-  public static boolean isMessageRequestAccepted(@NonNull Context context, @Nullable Recipient threadRecipient) {
+  public static boolean isMessageRequestAccepted(@Nullable Recipient threadRecipient) {
     if (threadRecipient == null) {
       return true;
     }
@@ -309,7 +305,7 @@ public class RecipientUtil {
   }
 
   /**
-   * Like {@link #isMessageRequestAccepted(Context, long)} but with fewer checks around messages so it
+   * Like {@link #isMessageRequestAccepted(long)} but with fewer checks around messages so it
    * is more likely to return false.
    */
   @WorkerThread
@@ -337,16 +333,17 @@ public class RecipientUtil {
   }
 
   public static boolean isLegacyProfileSharingAccepted(@NonNull Recipient threadRecipient) {
-    return threadRecipient.isSelf()           ||
+    return threadRecipient.isSelf() ||
            threadRecipient.isProfileSharing() ||
-           threadRecipient.isSystemContact()  ||
-           !threadRecipient.isRegistered()    ||
+           threadRecipient.isSystemContact() ||
+           !threadRecipient.isRegistered() ||
            threadRecipient.isHidden();
   }
 
   /**
    * @return True if this recipient should already have your profile key, otherwise false.
    */
+  @WorkerThread
   public static boolean shouldHaveProfileKey(@NonNull Recipient recipient) {
     if (recipient.isBlocked()) {
       return false;
@@ -358,10 +355,20 @@ public class RecipientUtil {
       GroupTable groupDatabase = SignalDatabase.groups();
       return groupDatabase.getPushGroupsContainingMember(recipient.getId())
                           .stream()
-                          .filter(GroupRecord::isV2Group)
+                          .filter(GroupRecord::getHasV2GroupProperties)
+                          .filter(RecipientUtil::isSharingProfileWithGroup)
                           .anyMatch(group -> group.memberLevel(Recipient.self()).isInGroup());
-
     }
+  }
+
+  /**
+   * We only publish our current profile key to groups we share our profile with (see {@link GroupV2UpdateSelfProfileKeyJob}),
+   * so membership in a group we have not accepted or have blocked says nothing about whether its members have our profile key.
+   */
+  @WorkerThread
+  private static boolean isSharingProfileWithGroup(@NonNull GroupRecord group) {
+    Recipient groupRecipient = Recipient.resolved(group.getRecipientId());
+    return !groupRecipient.isBlocked() && groupRecipient.isProfileSharing();
   }
 
   /**
@@ -378,8 +385,8 @@ public class RecipientUtil {
     }
 
     if (threadId == -1 || SignalDatabase.messages().canSetUniversalTimer(threadId)) {
-      int expireTimerVersion = SignalDatabase.recipients().setExpireMessagesAndIncrementVersion(recipient.getId(), defaultTimer);
-      OutgoingMessage outgoingMessage = OutgoingMessage.expirationUpdateMessage(recipient, System.currentTimeMillis(), defaultTimer * 1000L, expireTimerVersion);
+      int             expireTimerVersion = SignalDatabase.recipients().setExpireMessagesAndIncrementVersion(recipient.getId(), defaultTimer);
+      OutgoingMessage outgoingMessage    = OutgoingMessage.expirationUpdateMessage(recipient, System.currentTimeMillis(), defaultTimer * 1000L, expireTimerVersion);
       MessageSender.send(context, outgoingMessage, SignalDatabase.threads().getOrCreateThreadIdFor(recipient), MessageSender.SendType.SIGNAL, null, null);
       return expireTimerVersion;
     }
@@ -403,17 +410,12 @@ public class RecipientUtil {
   private static boolean isCallRequestAccepted(@Nullable Long threadId, @NonNull Recipient threadRecipient) {
     return threadRecipient.isProfileSharing() ||
            threadRecipient.isSystemContact() ||
-           hasSentMessageInThread(threadId);
+           (!threadRecipient.isHidden() && hasSentMessageInThread(threadId));
   }
 
   @WorkerThread
   public static boolean hasSentMessageInThread(@Nullable Long threadId) {
     return threadId != null && SignalDatabase.messages().getOutgoingSecureMessageCount(threadId) != 0;
-  }
-
-  public static boolean isSmsOnly(long threadId, @NonNull Recipient threadRecipient) {
-    return !threadRecipient.isRegistered() ||
-           noSecureMessagesAndNoCallsInThread(threadId);
   }
 
   @WorkerThread
@@ -428,7 +430,7 @@ public class RecipientUtil {
 
   @WorkerThread
   private static boolean isProfileSharedViaGroup(@NonNull Recipient recipient) {
-    return Stream.of(SignalDatabase.groups().getPushGroupsContainingMember(recipient.getId()))
-                 .anyMatch(group -> Recipient.resolved(group.getRecipientId()).isProfileSharing());
+    return SignalDatabase.groups().getPushGroupsContainingMember(recipient.getId()).stream()
+                         .anyMatch(group -> Recipient.resolved(group.getRecipientId()).isProfileSharing());
   }
 }

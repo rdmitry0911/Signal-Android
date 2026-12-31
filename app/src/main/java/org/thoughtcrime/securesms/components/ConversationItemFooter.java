@@ -11,6 +11,7 @@ import android.graphics.Rect;
 import android.util.AttributeSet;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewStub;
 import android.widget.ImageView;
 import android.widget.TextView;
 
@@ -24,6 +25,7 @@ import com.airbnb.lottie.LottieAnimationView;
 import com.airbnb.lottie.LottieProperty;
 import com.airbnb.lottie.model.KeyPath;
 
+import org.signal.core.ui.view.Stub;
 import org.signal.core.util.concurrent.SignalExecutors;
 import org.thoughtcrime.securesms.R;
 import org.thoughtcrime.securesms.animation.AnimationCompleteListener;
@@ -39,7 +41,7 @@ import org.thoughtcrime.securesms.util.DateUtils;
 import org.thoughtcrime.securesms.util.MessageRecordUtil;
 import org.thoughtcrime.securesms.util.Projection;
 import org.thoughtcrime.securesms.util.SignalLocalMetrics;
-import org.thoughtcrime.securesms.util.ViewUtil;
+import org.signal.core.ui.util.ViewUtil;
 import org.thoughtcrime.securesms.util.dualsim.SubscriptionInfoCompat;
 import org.thoughtcrime.securesms.util.dualsim.SubscriptionManagerCompat;
 
@@ -56,6 +58,8 @@ public class ConversationItemFooter extends ConstraintLayout {
   private ImageView                   insecureIndicatorView;
   private DeliveryStatusView          deliveryStatusView;
   private ImageView                   pinnedView;
+  private Stub<ImageView>             starredStub;
+  private int                         iconColor;
   private boolean                     onlyShowSendingStatus;
   private TextView                    audioDuration;
   private LottieAnimationView         revealDot;
@@ -100,6 +104,7 @@ public class ConversationItemFooter extends ConstraintLayout {
     insecureIndicatorView       = findViewById(R.id.footer_insecure_indicator);
     deliveryStatusView          = findViewById(R.id.footer_delivery_status);
     pinnedView                  = findViewById(R.id.footer_pinned);
+    starredStub                 = new Stub<>((ViewStub) findViewById(R.id.footer_starred));
     audioDuration               = findViewById(R.id.footer_audio_duration);
     revealDot                   = findViewById(R.id.footer_revealed_dot);
     playbackSpeedToggleTextView = findViewById(R.id.footer_audio_playback_speed_toggle);
@@ -108,16 +113,16 @@ public class ConversationItemFooter extends ConstraintLayout {
       int     mode       = typedArray.getInt(R.styleable.ConversationItemFooter_footer_mode, 0);
       boolean isOutgoing = mode == 0;
       if (isOutgoing) {
-        playbackSpeedToggleTextView.setTextColor(getResources().getColor(R.color.core_white));
+        playbackSpeedToggleTextView.setTextColor(getResources().getColor(org.signal.core.ui.R.color.core_white));
         playbackSpeedToggleTextView.setBackgroundTintList(AppCompatResources.getColorStateList(getContext(), R.color.transparent_white_20));
       } else {
         playbackSpeedToggleTextView.setTextColor(getResources().getColor(R.color.signal_text_secondary));
         playbackSpeedToggleTextView.setBackgroundTintList(AppCompatResources.getColorStateList(getContext(), R.color.transparent_black_08));
       }
 
-      setTextColor(typedArray.getInt(R.styleable.ConversationItemFooter_footer_text_color, getResources().getColor(R.color.core_white)));
-      setIconColor(typedArray.getInt(R.styleable.ConversationItemFooter_footer_icon_color, getResources().getColor(R.color.core_white)));
-      setRevealDotColor(typedArray.getInt(R.styleable.ConversationItemFooter_footer_reveal_dot_color, getResources().getColor(R.color.core_white)));
+      setTextColor(typedArray.getInt(R.styleable.ConversationItemFooter_footer_text_color, getResources().getColor(org.signal.core.ui.R.color.core_white)));
+      setIconColor(typedArray.getInt(R.styleable.ConversationItemFooter_footer_icon_color, getResources().getColor(org.signal.core.ui.R.color.core_white)));
+      setRevealDotColor(typedArray.getInt(R.styleable.ConversationItemFooter_footer_reveal_dot_color, getResources().getColor(org.signal.core.ui.R.color.core_white)));
       typedArray.recycle();
     }
 
@@ -146,6 +151,7 @@ public class ConversationItemFooter extends ConstraintLayout {
     presentDeliveryStatus(messageRecord);
     presentAudioDuration(messageRecord);
     presentPinnedIcon(messageRecord);
+    presentStarredIcon(messageRecord);
   }
 
   public void setAudioDuration(long totalDurationMillis, long currentPostionMillis) {
@@ -174,10 +180,14 @@ public class ConversationItemFooter extends ConstraintLayout {
   }
 
   public void setIconColor(int color) {
+    iconColor = color;
     timerView.setColorFilter(color, PorterDuff.Mode.SRC_IN);
     insecureIndicatorView.setColorFilter(color);
     deliveryStatusView.setTint(color);
     pinnedView.setColorFilter(color, PorterDuff.Mode.SRC_IN);
+    if (starredStub.resolved()) {
+      starredStub.get().setColorFilter(color, PorterDuff.Mode.SRC_IN);
+    }
   }
 
   public void setRevealDotColor(int color) {
@@ -244,7 +254,11 @@ public class ConversationItemFooter extends ConstraintLayout {
                                  }
                                });
 
-      dateView.setMaxWidth(ViewUtil.dpToPx(32));
+      ConstraintLayout.LayoutParams params = (ConstraintLayout.LayoutParams) dateView.getLayoutParams();
+      params.startToEnd = R.id.footer_audio_playback_speed_toggle;
+      params.constrainedWidth = true;
+      params.horizontalBias = 1f;
+      dateView.setLayoutParams(params);
   }
 
   private void hidePlaybackSpeedToggle() {
@@ -266,7 +280,11 @@ public class ConversationItemFooter extends ConstraintLayout {
                                  }
                                });
 
-      dateView.setMaxWidth(Integer.MAX_VALUE);
+      ConstraintLayout.LayoutParams params = (ConstraintLayout.LayoutParams) dateView.getLayoutParams();
+      params.startToEnd = ConstraintLayout.LayoutParams.UNSET;
+      params.constrainedWidth = false;
+      params.horizontalBias = 0.5f;
+      dateView.setLayoutParams(params);
   }
 
   private @NonNull Rect getPlaybackSpeedToggleTouchDelegateRect() {
@@ -350,7 +368,7 @@ public class ConversationItemFooter extends ConstraintLayout {
 
   @SuppressLint("StaticFieldLeak")
   private void presentTimer(@NonNull final MessageRecord messageRecord) {
-    if (messageRecord.getExpiresIn() > 0 && !messageRecord.isPending()) {
+    if (messageRecord.getExpiresIn() > 0) {
       this.timerView.setVisibility(View.VISIBLE);
       this.timerView.setPercentComplete(0);
 
@@ -446,6 +464,16 @@ public class ConversationItemFooter extends ConstraintLayout {
       pinnedView.setVisibility(View.VISIBLE);
     } else {
       pinnedView.setVisibility(View.GONE);
+    }
+  }
+
+  private void presentStarredIcon(@NonNull MessageRecord messageRecord) {
+    if (messageRecord.isStarred()) {
+      ImageView starredView = starredStub.get();
+      starredView.setColorFilter(iconColor, PorterDuff.Mode.SRC_IN);
+      starredView.setVisibility(View.VISIBLE);
+    } else {
+      starredStub.setVisibility(View.GONE);
     }
   }
 

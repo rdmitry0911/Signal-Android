@@ -12,22 +12,35 @@ import io.reactivex.rxjava3.kotlin.addTo
 import io.reactivex.rxjava3.kotlin.subscribeBy
 import io.reactivex.rxjava3.schedulers.Schedulers
 import io.reactivex.rxjava3.subjects.BehaviorSubject
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import org.signal.core.util.SleepTimer
 import org.signal.core.util.logging.Log
 import org.signal.core.util.orNull
 import org.signal.libsignal.internal.CompletableFuture
+import org.signal.libsignal.net.AuthenticatedChatConnection
 import org.signal.libsignal.net.BadRequestError
+import org.signal.libsignal.net.ChatConnection
 import org.signal.libsignal.net.RequestResult
 import org.signal.libsignal.net.UnauthenticatedChatConnection
-import org.whispersystems.signalservice.api.LinkedDeviceRequests
-import org.whispersystems.signalservice.api.crypto.SealedSenderAccess
+import org.signal.network.LinkedDeviceRequests
+import org.signal.network.PrimaryDeviceOnlyException
+import org.signal.network.crypto.SealedSenderAccess
+import org.signal.network.websocket.WebSocketRequestMessage
+import org.signal.network.websocket.WebSocketResponseMessage
+import org.signal.network.websocket.WebsocketResponse
 import org.whispersystems.signalservice.api.messages.EnvelopeResponse
-import org.whispersystems.signalservice.api.util.SleepTimer
 import org.whispersystems.signalservice.internal.push.Envelope
+import org.whispersystems.signalservice.internal.util.awaitRequest
 import org.whispersystems.signalservice.internal.websocket.WebSocketConnection
-import org.whispersystems.signalservice.internal.websocket.WebSocketRequestMessage
-import org.whispersystems.signalservice.internal.websocket.WebSocketResponseMessage
-import org.whispersystems.signalservice.internal.websocket.WebsocketResponse
 import java.io.IOException
+import java.net.SocketTimeoutException
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletionException
 import java.util.concurrent.CopyOnWriteArraySet
@@ -56,6 +69,7 @@ sealed class SignalWebSocket(
     const val FOREGROUND_KEEPALIVE = "Foregrounded"
   }
 
+  @Volatile
   private var connection: WebSocketConnection? = null
   val connectionName
     get() = connection?.name ?: "[null]"
@@ -66,11 +80,18 @@ sealed class SignalWebSocket(
   private val keepAliveTokens: MutableSet<String> = CopyOnWriteArraySet()
   private val keepAliveChangeListeners: MutableSet<Listener> = CopyOnWriteArraySet()
 
-  private var delayedDisconnectThread: DelayedDisconnectThread? = null
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+  @Volatile
+  private var delayedDisconnectJob: Job? = null
 
   val state: Observable<WebSocketConnectionState> = _state
   val stateSnapshot: WebSocketConnectionState
     get() = _state.value!!
+
+  /** See [WebSocketConnection.isConnectedDirectly]. */
+  val isConnectedDirectly: Boolean
+    get() = connection?.isConnectedDirectly() == true
 
   /**
    * Indicate that WebSocketConnection can now be made and attempt to connect.
@@ -89,7 +110,7 @@ sealed class SignalWebSocket(
     if (connection != null) {
       disposable.dispose()
 
-      connection!!.disconnect()
+      connection!!.shutdown()
       connection = null
 
       if (!_state.value!!.isFailure) {
@@ -107,7 +128,7 @@ sealed class SignalWebSocket(
     }
   }
 
-  fun shouldSendKeepAlives(): Boolean {
+  fun hasKeepAliveTokens(): Boolean {
     return keepAliveTokens.isNotEmpty()
   }
 
@@ -118,8 +139,8 @@ sealed class SignalWebSocket(
     }
 
     synchronized(this) {
-      delayedDisconnectThread?.abort()
-      delayedDisconnectThread = null
+      delayedDisconnectJob?.cancel()
+      delayedDisconnectJob = null
 
       if (canConnect.canConnect()) {
         try {
@@ -152,11 +173,15 @@ sealed class SignalWebSocket(
     keepAliveChangeListeners.add(listener)
   }
 
+  fun removeKeepAliveChangeListener(listener: Listener) {
+    keepAliveChangeListeners.remove(listener)
+  }
+
   fun request(request: WebSocketRequestMessage): Single<WebsocketResponse> {
     if (LinkedDeviceRequests.refuses(request.verb.orEmpty(), request.path.orEmpty())) return Single.just(WebsocketResponse.refused())
 
     return try {
-      delayedDisconnectThread?.resetLastInteractionTime()
+      restartDelayedDisconnectIfNecessary()
       getWebSocket().sendRequest(request)
     } catch (e: IOException) {
       Single.error(e)
@@ -167,11 +192,21 @@ sealed class SignalWebSocket(
     if (LinkedDeviceRequests.refuses(request.verb.orEmpty(), request.path.orEmpty())) return Single.just(WebsocketResponse.refused())
 
     return try {
-      delayedDisconnectThread?.resetLastInteractionTime()
+      restartDelayedDisconnectIfNecessary()
       getWebSocket().sendRequest(request, timeout.inWholeSeconds)
     } catch (e: IOException) {
       Single.error(e)
     }
+  }
+
+  /**
+   * Coroutine-friendly variant of [request].
+   */
+  suspend fun requestSuspend(request: WebSocketRequestMessage, timeout: Duration = WebSocketConnection.DEFAULT_SEND_TIMEOUT): WebsocketResponse {
+    if (LinkedDeviceRequests.refuses(request.verb.orEmpty(), request.path.orEmpty())) return WebsocketResponse.refused()
+
+    restartDelayedDisconnectIfNecessary()
+    return getWebSocket().sendRequestSuspend(request, timeout)
   }
 
   @Throws(IOException::class)
@@ -180,25 +215,50 @@ sealed class SignalWebSocket(
   }
 
   /**
-   * Executes the given callback with the underlying libsignal chat connection when available.
+   * Issues a libsignal future-returning request on the chat connection, awaits the result,
+   * and converts any failure into a [RequestResult] error variant.
    *
-   * This is only supported for LibSignal-based connections.
-   *
-   * @param callback The callback to execute with the connection. Should be very quick and
-   *                 non-blocking, because it may block other operations on that connection.
+   * Bounded by [timeout] so a caller can't hang indefinitely acquiring a connection or waiting
+   * on a connection that has stopped responding.
    */
-  suspend fun <T> runWithChatConnection(callback: (org.signal.libsignal.net.ChatConnection) -> T): T {
-    return getWebSocket().runWithChatConnection(callback)
+  protected suspend fun <Result, Error : BadRequestError> runCatchingWithChatConnectionInternal(
+    timeout: Duration = WebSocketConnection.DEFAULT_SEND_TIMEOUT,
+    callback: (ChatConnection) -> CompletableFuture<RequestResult<Result, Error>>
+  ): RequestResult<Result, Error> {
+    return try {
+      withTimeout(timeout) {
+        getWebSocket().runWithChatConnection(callback).awaitRequest()
+      }
+    } catch (e: TimeoutCancellationException) {
+      Log.w(TAG, "$connectionName [runCatchingWithChatConnection] Timed out after $timeout")
+      RequestResult.RetryableNetworkError(SocketTimeoutException("Timed out waiting for chat connection response").apply { initCause(e) })
+    } catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    } catch (throwable: Throwable) {
+      throwable.toNetworkRequestResult()
+    }
   }
 
-  @Synchronized
   @Throws(WebSocketUnavailableException::class)
   protected fun getWebSocket(): WebSocketConnection {
     if (!canConnect.canConnect()) {
       throw WebSocketUnavailableException()
     }
 
+    connection?.takeIf { !it.isDead() }?.let { return it }
+
+    return getOrCreateWebSocketLocked()
+  }
+
+  @Synchronized
+  @Throws(WebSocketUnavailableException::class)
+  private fun getOrCreateWebSocketLocked(): WebSocketConnection {
+    if (!canConnect.canConnect()) {
+      throw WebSocketUnavailableException()
+    }
+
     if (connection == null || connection?.isDead() == true) {
+      connection?.shutdown()
       disposable.dispose()
 
       disposable = CompositeDisposable()
@@ -221,8 +281,25 @@ sealed class SignalWebSocket(
 
   private fun startDelayedDisconnectIfNecessary() {
     if (connection.isAlive() && keepAliveTokens.isEmpty()) {
-      delayedDisconnectThread?.abort()
-      delayedDisconnectThread = DelayedDisconnectThread().also { it.start() }
+      delayedDisconnectJob?.cancel()
+      delayedDisconnectJob = scope.launch {
+        Log.v(TAG, "$connectionName Disconnect scheduled in $disconnectTimeout")
+        delay(disconnectTimeout)
+        if (!hasKeepAliveTokens()) {
+          disconnect()
+        }
+      }
+    }
+  }
+
+  private fun restartDelayedDisconnectIfNecessary() {
+    if (delayedDisconnectJob?.isActive != true) {
+      return
+    }
+    synchronized(this) {
+      if (delayedDisconnectJob?.isActive == true) {
+        startDelayedDisconnectIfNecessary()
+      }
     }
   }
 
@@ -230,50 +307,6 @@ sealed class SignalWebSocket(
   fun forceNewWebSocket() {
     Log.i(TAG, "$connectionName Forcing new WebSocket, canConnect: ${canConnect.canConnect()}")
     disconnect()
-  }
-
-  /**
-   * Allow the WebSocket to self destruct if there are no keep alive tokens and it's been longer
-   * than [disconnectTimeout] since the last request was made.
-   */
-  private inner class DelayedDisconnectThread : Thread() {
-    private var abort = false
-
-    @Volatile
-    private var lastInteractionTime = Duration.ZERO
-
-    fun abort() {
-      if (!abort && isAlive) {
-        Log.v(TAG, "$connectionName Scheduled disconnect aborted.")
-        abort = true
-        interrupt()
-      }
-    }
-
-    fun resetLastInteractionTime() {
-      lastInteractionTime = System.currentTimeMillis().milliseconds
-    }
-
-    override fun run() {
-      lastInteractionTime = System.currentTimeMillis().milliseconds
-      try {
-        while (!abort && (lastInteractionTime + disconnectTimeout) > System.currentTimeMillis().milliseconds) {
-          val now = System.currentTimeMillis().milliseconds
-          if (lastInteractionTime > now) {
-            lastInteractionTime = now
-          }
-          val sleepDuration = (lastInteractionTime + disconnectTimeout) - now
-          if (sleepDuration.isPositive()) {
-            Log.v(TAG, "$connectionName Disconnect scheduled in $sleepDuration")
-            sleepTimer.sleep(sleepDuration.inWholeMilliseconds)
-          }
-        }
-      } catch (_: InterruptedException) { }
-
-      if (!abort && !shouldSendKeepAlives()) {
-        disconnect()
-      }
-    }
   }
 
   private fun WebSocketConnection?.isAlive(): Boolean {
@@ -335,29 +368,51 @@ sealed class SignalWebSocket(
       }
     }
 
-    suspend fun <Result, Error : BadRequestError> runCatchingWithUnauthChatConnection(
-      callback: (UnauthenticatedChatConnection) -> CompletableFuture<RequestResult<Result, Error>>
-    ): CompletableFuture<RequestResult<Result, Error>> {
-      val requestFuture = try {
-        getWebSocket().runWithChatConnection { chatConnection ->
-          val unauthenticatedConnection = chatConnection as? UnauthenticatedChatConnection
-            ?: throw IllegalStateException("Expected unauthenticated chat connection but got ${chatConnection::class.java.simpleName}")
-          callback(unauthenticatedConnection)
-        }
-      } catch (e: UnsupportedOperationException) {
-        // The connection to a self-hosted server is not one of libsignal.
-        return CompletableFuture.completedFuture(RequestResult.RetryableNetworkError(IOException(e)))
-      } catch (throwable: Throwable) {
-        return CompletableFuture.completedFuture(throwable.toNetworkRequestResult())
+    /**
+     * Coroutine-friendly variant of the sealed-sender [request].
+     */
+    suspend fun requestSuspend(requestMessage: WebSocketRequestMessage, sealedSenderAccess: SealedSenderAccess): WebsocketResponse {
+      val headers: MutableList<String> = requestMessage.headers.toMutableList()
+      if (sealedSenderAccess.applyHeader()) {
+        headers.add(sealedSenderAccess.header)
       }
 
-      return requestFuture.handle { result, throwable ->
-        when {
-          throwable != null -> throwable.toNetworkRequestResult()
-          result != null -> result
-          else -> RequestResult.ApplicationError(IllegalStateException("RequestResult was null"))
+      val message = requestMessage
+        .newBuilder()
+        .headers(headers)
+        .build()
+
+      val response = requestSuspend(message)
+      if (response.status == 401) {
+        val fallback = sealedSenderAccess.switchToFallback()
+        if (fallback != null) {
+          return requestSuspend(requestMessage, fallback)
         }
       }
+      return response
+    }
+
+    suspend fun <Result, Error : BadRequestError> runCatchingWithChatConnection(
+      timeout: Duration = WebSocketConnection.DEFAULT_SEND_TIMEOUT,
+      callback: (UnauthenticatedChatConnection) -> CompletableFuture<RequestResult<Result, Error>>
+    ): RequestResult<Result, Error> = runCatchingWithChatConnectionInternal(timeout) { callback(it as UnauthenticatedChatConnection) }
+
+    /** Like [runCatchingWithChatConnection], for an [operation] that a linked device must not do: there, nothing is sent. */
+    suspend fun <Result, Error : BadRequestError> runCatchingOnPrimaryDevice(
+      operation: String,
+      timeout: Duration = WebSocketConnection.DEFAULT_SEND_TIMEOUT,
+      callback: (UnauthenticatedChatConnection) -> CompletableFuture<RequestResult<Result, Error>>
+    ): RequestResult<Result, Error> {
+      if (LinkedDeviceRequests.refusesTyped(operation)) return RequestResult.RetryableNetworkError(PrimaryDeviceOnlyException(operation))
+      return runCatchingWithChatConnection(timeout, callback)
+    }
+
+    /**
+     * Companion to [runCatchingWithChatConnection] for libsignal's streaming endpoints, which hand back a [kotlinx.coroutines.flow.Flow] rather than a future.
+     * The stream is started on the chat connection here; collecting it (and classifying whatever it throws) is up to the caller.
+     */
+    suspend fun <T> withChatConnection(callback: (UnauthenticatedChatConnection) -> T): T {
+      return getWebSocket().runWithChatConnection { callback(it as UnauthenticatedChatConnection) }
     }
   }
 
@@ -365,6 +420,21 @@ sealed class SignalWebSocket(
    * WebSocket type for communicating with the server with authentication. Also known as "identified".
    */
   class AuthenticatedWebSocket(connectionFactory: WebSocketFactory, canConnect: CanConnect, sleepTimer: SleepTimer, disconnectTimeoutMs: Long) : SignalWebSocket(connectionFactory, canConnect, sleepTimer, disconnectTimeoutMs.milliseconds) {
+
+    suspend fun <Result, Error : BadRequestError> runCatchingWithChatConnection(
+      timeout: Duration = WebSocketConnection.DEFAULT_SEND_TIMEOUT,
+      callback: (AuthenticatedChatConnection) -> CompletableFuture<RequestResult<Result, Error>>
+    ): RequestResult<Result, Error> = runCatchingWithChatConnectionInternal(timeout) { callback(it as AuthenticatedChatConnection) }
+
+    /** Like [runCatchingWithChatConnection], for an [operation] that a linked device must not do: there, nothing is sent. */
+    suspend fun <Result, Error : BadRequestError> runCatchingOnPrimaryDevice(
+      operation: String,
+      timeout: Duration = WebSocketConnection.DEFAULT_SEND_TIMEOUT,
+      callback: (AuthenticatedChatConnection) -> CompletableFuture<RequestResult<Result, Error>>
+    ): RequestResult<Result, Error> {
+      if (LinkedDeviceRequests.refusesTyped(operation)) return RequestResult.RetryableNetworkError(PrimaryDeviceOnlyException(operation))
+      return runCatchingWithChatConnection(timeout, callback)
+    }
 
     /**
      * The reads a batch of messages off of the websocket.
@@ -435,7 +505,6 @@ sealed class SignalWebSocket(
       }
     }
 
-    @Throws(IOException::class)
     private fun WebSocketRequestMessage.toEnvelopeResponse(): EnvelopeResponse {
       val timestamp = this.findHeader()
 
@@ -443,9 +512,14 @@ sealed class SignalWebSocket(
         Log.w(TAG, "Failed to parse $SERVER_DELIVERED_TIMESTAMP_HEADER")
       }
 
-      val envelope = Envelope.ADAPTER.decode(this.body!!.toByteArray())
+      val envelope = try {
+        Envelope.ADAPTER.decode(this.body!!.toByteArray())
+      } catch (e: Exception) {
+        Log.w(TAG, "Failed to parse envelope!", e)
+        return EnvelopeResponse.Unparseable(this)
+      }
 
-      return EnvelopeResponse(envelope, timestamp ?: 0, this)
+      return EnvelopeResponse.Parsed(envelope, timestamp ?: 0, this)
     }
 
     private fun WebSocketRequestMessage.findHeader(): Long? {

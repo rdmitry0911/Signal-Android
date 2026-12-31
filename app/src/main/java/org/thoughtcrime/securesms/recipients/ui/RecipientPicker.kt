@@ -32,15 +32,17 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.fragment.compose.rememberFragmentState
-import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.signal.core.models.recipients.RecipientId
 import org.signal.core.ui.compose.DayNightPreviews
 import org.signal.core.ui.compose.Fragments
 import org.signal.core.util.DimensionUnit
 import org.signal.core.util.orNull
+import org.signal.remoteconfig.RemoteConfig
+import org.signal.remoteconfig.SelectionLimits
 import org.thoughtcrime.securesms.ContactSelectionListFragment
 import org.thoughtcrime.securesms.R
 import org.thoughtcrime.securesms.components.menu.ActionItem
@@ -51,10 +53,8 @@ import org.thoughtcrime.securesms.contacts.paged.ChatType
 import org.thoughtcrime.securesms.contacts.paged.ContactSearchKey
 import org.thoughtcrime.securesms.contacts.selection.ContactSelectionArguments
 import org.thoughtcrime.securesms.conversation.RecipientSearchBar
-import org.thoughtcrime.securesms.groups.SelectionLimits
 import org.thoughtcrime.securesms.recipients.PhoneNumber
 import org.thoughtcrime.securesms.recipients.Recipient
-import org.thoughtcrime.securesms.recipients.RecipientId
 import org.thoughtcrime.securesms.recipients.ui.RecipientPicker.DisplayMode.Companion.flag
 import org.thoughtcrime.securesms.recipients.ui.RecipientPicker.KeyboardType
 import java.util.Optional
@@ -84,7 +84,8 @@ fun RecipientPicker(
   listBottomPadding: Dp? = null,
   clipListToPadding: Boolean = ContactSelectionArguments.Defaults.RECYCLER_CHILD_CLIPPING,
   callbacks: RecipientPickerCallbacks,
-  modifier: Modifier = Modifier
+  modifier: Modifier = Modifier,
+  belowSearchBar: @Composable () -> Unit = {}
 ) {
   Column(
     modifier = modifier
@@ -114,6 +115,8 @@ fun RecipientPicker(
         .fillMaxWidth()
         .padding(horizontal = 16.dp)
     )
+
+    belowSearchBar()
 
     RecipientSearchResultsList(
       displayModes = displayModes,
@@ -295,32 +298,32 @@ private fun ContactSelectionListFragment.setUpCallbacks(
     }
   })
 
-  fragment.setOnItemLongClickListener { anchorView, contactSearchKey, recyclerView ->
+  fragment.setOnItemLongClickListener { anchorView, contactSearchKey, setIsDisplayingContextMenu ->
     if (callbacks.contextMenu != null) {
-      coroutineScope.launch { showItemContextMenu(anchorView, contactSearchKey, recyclerView, callbacks.contextMenu) }
+      coroutineScope.launch { showItemContextMenu(anchorView, contactSearchKey, setIsDisplayingContextMenu, callbacks.contextMenu) }
       true
     }
     return@setOnItemLongClickListener false
   }
 
   fragment.setOnRefreshListener { callbacks.refresh?.onRefresh() }
-  fragment.setScrollCallback { clearFocus() }
 }
 
 private suspend fun showItemContextMenu(
   anchorView: View,
   contactSearchKey: ContactSearchKey,
-  recyclerView: RecyclerView,
+  setIsDisplayingContextMenu: Consumer<Boolean>,
   callbacks: RecipientPickerCallbacks.ContextMenu
 ) {
   val context = anchorView.context
-  val recipient = withContext(Dispatchers.IO) {
+  val recipient = withContext(Dispatchers.Default) {
     Recipient.resolved(contactSearchKey.requireRecipientSearchKey().recipientId)
   }
 
+  val contactDelete = RemoteConfig.contactDelete
   val actions = buildList {
     val messageItem = ActionItem(
-      iconRes = R.drawable.ic_chat_message_24,
+      iconRes = if (contactDelete) CoreUiR.drawable.symbol_chat_24 else CoreUiR.drawable.ic_chat_message_24,
       title = context.getString(R.string.NewConversationActivity__message),
       tintRes = CoreUiR.color.signal_colorOnSurface,
       action = { callbacks.onMessage(recipient.id) }
@@ -329,7 +332,7 @@ private suspend fun showItemContextMenu(
 
     if (!recipient.isSelf && !recipient.isGroup && recipient.isRegistered) {
       val voiceCallItem = ActionItem(
-        iconRes = R.drawable.ic_phone_right_24,
+        iconRes = if (contactDelete) CoreUiR.drawable.symbol_phone_24 else R.drawable.ic_phone_right_24,
         title = context.getString(R.string.NewConversationActivity__audio_call),
         tintRes = CoreUiR.color.signal_colorOnSurface,
         action = { callbacks.onVoiceCall(recipient) }
@@ -339,7 +342,7 @@ private suspend fun showItemContextMenu(
 
     if (!recipient.isSelf && !recipient.isMmsGroup && recipient.isRegistered) {
       val videoCallItem = ActionItem(
-        iconRes = R.drawable.ic_video_call_24,
+        iconRes = if (contactDelete) CoreUiR.drawable.symbol_video_24 else R.drawable.ic_video_call_24,
         title = context.getString(R.string.NewConversationActivity__video_call),
         tintRes = CoreUiR.color.signal_colorOnSurface,
         action = { callbacks.onVideoCall(recipient) }
@@ -349,8 +352,8 @@ private suspend fun showItemContextMenu(
 
     if (!recipient.isSelf && !recipient.isGroup) {
       val removeItem = ActionItem(
-        iconRes = R.drawable.ic_minus_circle_20,
-        title = context.getString(R.string.NewConversationActivity__remove),
+        iconRes = if (contactDelete) CoreUiR.drawable.symbol_x_circle_24 else R.drawable.ic_minus_circle_20,
+        title = context.getString(if (contactDelete) R.string.NewConversationActivity__hide else R.string.NewConversationActivity__remove),
         tintRes = CoreUiR.color.signal_colorOnSurface,
         action = { callbacks.onRemove(recipient) }
       )
@@ -359,12 +362,22 @@ private suspend fun showItemContextMenu(
 
     if (!recipient.isSelf) {
       val blockItem = ActionItem(
-        iconRes = R.drawable.ic_block_tinted_24,
+        iconRes = if (contactDelete) CoreUiR.drawable.symbol_block_24 else R.drawable.ic_block_tinted_24,
         title = context.getString(R.string.NewConversationActivity__block),
         tintRes = CoreUiR.color.signal_colorError,
         action = { callbacks.onBlock(recipient) }
       )
       add(blockItem)
+    }
+
+    if (contactDelete && !recipient.isSelf && !recipient.isGroup) {
+      val deleteItem = ActionItem(
+        iconRes = CoreUiR.drawable.symbol_trash_24,
+        title = context.getString(R.string.NewConversationActivity__delete),
+        tintRes = CoreUiR.color.signal_colorError,
+        action = { callbacks.onDelete(recipient) }
+      )
+      add(deleteItem)
     }
   }
 
@@ -373,10 +386,10 @@ private suspend fun showItemContextMenu(
     .preferredHorizontalPosition(SignalContextMenu.HorizontalPosition.START)
     .offsetX(DimensionUnit.DP.toPixels(12f).toInt())
     .offsetY(DimensionUnit.DP.toPixels(12f).toInt())
-    .onDismiss { recyclerView.suppressLayout(false) }
+    .onDismiss { setIsDisplayingContextMenu.accept(false) }
     .show(actions)
 
-  recyclerView.suppressLayout(true)
+  setIsDisplayingContextMenu.accept(true)
 }
 
 @DayNightPreviews
@@ -432,6 +445,7 @@ class RecipientPickerCallbacks(
     fun onVoiceCall(recipient: Recipient)
     fun onVideoCall(recipient: Recipient)
     fun onRemove(recipient: Recipient)
+    fun onDelete(recipient: Recipient)
     fun onBlock(recipient: Recipient)
   }
 

@@ -1,6 +1,7 @@
 package org.whispersystems.signalservice.api.messages
 
 import okio.ByteString
+import okio.utf8Size
 import org.signal.core.models.ServiceId
 import org.signal.core.models.ServiceId.ACI
 import org.signal.libsignal.protocol.message.CiphertextMessage
@@ -10,6 +11,8 @@ import org.signal.libsignal.zkgroup.InvalidInputException
 import org.signal.libsignal.zkgroup.groups.GroupMasterKey
 import org.signal.libsignal.zkgroup.receipts.ReceiptCredentialPresentation
 import org.whispersystems.signalservice.internal.push.AttachmentPointer
+import org.whispersystems.signalservice.internal.push.BodyRange
+import org.whispersystems.signalservice.internal.push.CallMessage
 import org.whispersystems.signalservice.internal.push.Content
 import org.whispersystems.signalservice.internal.push.DataMessage
 import org.whispersystems.signalservice.internal.push.EditMessage
@@ -21,6 +24,7 @@ import org.whispersystems.signalservice.internal.push.StoryMessage
 import org.whispersystems.signalservice.internal.push.SyncMessage
 import org.whispersystems.signalservice.internal.push.TypingMessage
 import org.whispersystems.signalservice.internal.util.Util
+import java.text.BreakIterator
 
 /**
  * Validates an [Envelope] and its decrypted [Content] so that we know the message can be processed safely
@@ -30,9 +34,11 @@ import org.whispersystems.signalservice.internal.util.Util
  */
 object EnvelopeContentValidator {
 
-  private const val MAX_POLL_QUESTION_CHARACTER_LENGTH = 200
-  private const val MAX_POLL_CHARACTER_LENGTH = 100
+  private const val MAX_POLL_QUESTION_GRAPHEME_LENGTH = 200
+  private const val MAX_POLL_OPTION_GRAPHEME_LENGTH = 100
   private const val MIN_POLL_OPTIONS = 2
+  private const val MAX_POLL_OPTIONS = 10
+  private const val LONG_TEXT_CONTENT_TYPE = "text/x-signal-plain"
 
   fun validate(envelope: Envelope, content: Content, localAci: ACI, ciphertextMessageType: Int): Result {
     if (envelope.type == Envelope.Type.PLAINTEXT_CONTENT || ciphertextMessageType == CiphertextMessage.PLAINTEXT_CONTENT_TYPE) {
@@ -58,13 +64,13 @@ object EnvelopeContentValidator {
       envelope.story == true && !content.meetsStoryFlagCriteria() -> Result.Invalid("Envelope was flagged as a story, but it did not have any story-related content!")
       content.dataMessage != null -> validateDataMessage(envelope, content.dataMessage)
       content.syncMessage != null -> validateSyncMessage(envelope, content.syncMessage, localAci)
-      content.callMessage != null -> Result.Valid
+      content.callMessage != null -> validateCallMessage(content.callMessage)
       content.nullMessage != null -> Result.Valid
       content.receiptMessage != null -> validateReceiptMessage(content.receiptMessage)
       content.typingMessage != null -> validateTypingMessage(envelope, content.typingMessage)
       content.decryptionErrorMessage != null -> validateDecryptionErrorMessage(content.decryptionErrorMessage.toByteArray())
       content.storyMessage != null -> validateStoryMessage(content.storyMessage)
-      content.editMessage != null -> validateEditMessage(content.editMessage)
+      content.editMessage != null -> validateEditMessage(envelope, content.editMessage)
       content.pniSignatureMessage != null -> Result.Valid
       content.senderKeyDistributionMessage != null -> Result.Valid
       else -> Result.Invalid("Content is empty!")
@@ -83,12 +89,28 @@ object EnvelopeContentValidator {
       return Result.Invalid("[DataMessage] Missing timestamp!")
     }
 
-    if (dataMessage.timestamp != envelope.timestamp) {
-      return Result.Invalid("[DataMessage] Timestamps don't match! envelope: ${envelope.timestamp}, content: ${dataMessage.timestamp}")
+    if (dataMessage.timestamp != envelope.clientTimestamp) {
+      return Result.Invalid("[DataMessage] Timestamps don't match! envelope: ${envelope.clientTimestamp}, content: ${dataMessage.timestamp}")
+    }
+
+    if (dataMessage.body.isBodyTooLarge()) {
+      return Result.Invalid("[DataMessage] Body exceeds ${SignalServiceMessageLimits.MAX_INLINE_BODY_SIZE_BYTES} bytes!")
     }
 
     if (dataMessage.quote != null && ACI.parseOrNull(dataMessage.quote.authorAci, dataMessage.quote.authorAciBinary).isNullOrInvalidServiceId()) {
       return Result.Invalid("[DataMessage] Invalid ACI on quote!")
+    }
+
+    if (dataMessage.quote != null && dataMessage.quote.bodyRanges.any { Util.anyNotNull(it.mentionAci, it.mentionAciBinary) && ACI.parseOrNull(it.mentionAci, it.mentionAciBinary).isNullOrInvalidServiceId() }) {
+      return Result.Invalid("[DataMessage] Invalid ACI on quote body range!")
+    }
+
+    if (dataMessage.quote != null && dataMessage.quote.bodyRanges.any { it.isStyleRangeMissingOffsets() }) {
+      return Result.Invalid("[DataMessage] Style body range on quote is missing a start or length!")
+    }
+
+    if (dataMessage.quote != null && dataMessage.quote.bodyRanges.hasInvalidBounds(dataMessage.quote.text, allowOutOfBounds = true)) {
+      return Result.Invalid("[DataMessage] Quote body range with negative start/length!")
     }
 
     if (dataMessage.contact.any { it.avatar != null && it.avatar.avatar.isPresentAndInvalid() }) {
@@ -101,6 +123,14 @@ object EnvelopeContentValidator {
 
     if (dataMessage.bodyRanges.any { Util.anyNotNull(it.mentionAci, it.mentionAciBinary) && ACI.parseOrNull(it.mentionAci, it.mentionAciBinary).isNullOrInvalidServiceId() }) {
       return Result.Invalid("[DataMessage] Invalid ACI on body range!")
+    }
+
+    if (dataMessage.bodyRanges.any { it.isStyleRangeMissingOffsets() }) {
+      return Result.Invalid("[DataMessage] Style body range is missing a start or length!")
+    }
+
+    if (dataMessage.bodyRanges.hasInvalidBounds(dataMessage.body, allowOutOfBounds = dataMessage.hasLongTextAttachment())) {
+      return Result.Invalid("[DataMessage] Body range with out-of-bounds start/length!")
     }
 
     if (dataMessage.sticker != null && dataMessage.sticker.data_.isNullOrInvalid()) {
@@ -123,6 +153,10 @@ object EnvelopeContentValidator {
 
     if (dataMessage.storyContext != null && ACI.parseOrNull(dataMessage.storyContext.authorAci, dataMessage.storyContext.authorAciBinary).isNullOrInvalidServiceId()) {
       return Result.Invalid("[DataMessage] Invalid ACI on DataMessage.storyContext!")
+    }
+
+    if (dataMessage.storyContext != null && dataMessage.storyContext.sentTimestamp == null) {
+      return Result.Invalid("[DataMessage] Missing sentTimestamp on DataMessage.storyContext!")
     }
 
     if (dataMessage.giftBadge != null) {
@@ -153,11 +187,11 @@ object EnvelopeContentValidator {
       return Result.Invalid("[DataMessage] Invalid poll terminate!")
     }
 
-    if (dataMessage.pollVote != null && (dataMessage.pollVote.targetAuthorAciBinary.isNullOrInvalidAci() || dataMessage.pollVote.targetSentTimestamp == null || dataMessage.pollVote.voteCount == null)) {
+    if (dataMessage.pollVote != null && (dataMessage.pollVote.targetAuthorAciBinary.isNullOrInvalidAci() || dataMessage.pollVote.targetSentTimestamp == null || dataMessage.pollVote.voteCount == null || dataMessage.pollVote.optionIndexes.size > MAX_POLL_OPTIONS)) {
       return Result.Invalid("[DataMessage] Invalid poll vote!")
     }
 
-    if (dataMessage.pinMessage != null && (dataMessage.pinMessage.targetAuthorAciBinary.isNullOrInvalidAci() || dataMessage.pinMessage.targetSentTimestamp == null || (dataMessage.pinMessage.pinDurationSeconds == null && dataMessage.pinMessage.pinDurationForever == null))) {
+    if (dataMessage.pinMessage != null && (dataMessage.pinMessage.targetAuthorAciBinary.isNullOrInvalidAci() || dataMessage.pinMessage.targetSentTimestamp == null || (dataMessage.pinMessage.pinDurationSeconds == null && dataMessage.pinMessage.pinDurationForever != true))) {
       return Result.Invalid("[DataMessage] Invalid pin message!")
     }
 
@@ -173,22 +207,45 @@ object EnvelopeContentValidator {
   }
 
   private fun DataMessage.PollCreate.hasInvalidPollQuestion(): Boolean {
-    return this.question.isNullOrBlank() || this.question.length > MAX_POLL_QUESTION_CHARACTER_LENGTH
+    return this.question.isNullOrBlank() || this.question.graphemeCount() > MAX_POLL_QUESTION_GRAPHEME_LENGTH
   }
 
   private fun DataMessage.PollCreate.hasInvalidPollOptions(): Boolean {
-    return this.options.size < MIN_POLL_OPTIONS || this.options.any { option -> option.length > MAX_POLL_CHARACTER_LENGTH }
+    return this.options.size < MIN_POLL_OPTIONS || this.options.any { option -> option.graphemeCount() > MAX_POLL_OPTION_GRAPHEME_LENGTH }
+  }
+
+  private fun String.graphemeCount(): Int {
+    val iterator = BreakIterator.getCharacterInstance()
+    iterator.setText(this)
+
+    var count = 0
+    while (iterator.next() != BreakIterator.DONE) {
+      count++
+    }
+    return count
+  }
+
+  private fun validateCallMessage(callMessage: CallMessage): Result {
+    if (callMessage.hangup != null && callMessage.hangup.type == null) {
+      return Result.Invalid("[CallMessage] Missing type on CallMessage.hangup!")
+    }
+
+    return Result.Valid
   }
 
   private fun validateSyncMessage(envelope: Envelope, syncMessage: SyncMessage, localAci: ACI): Result {
-    // Source serviceId was already determined to be a valid serviceId in general
-    val sourceServiceId = ServiceId.parseOrThrow(envelope.sourceServiceId, envelope.sourceServiceIdBinary)
+    val sourceServiceId = ServiceId.parseOrNull(envelope.sourceServiceId, envelope.sourceServiceIdBinary)
+      ?: return Result.Invalid("[SyncMessage] Missing or invalid source ServiceId!")
 
     if (sourceServiceId != localAci) {
       return Result.Invalid("[SyncMessage] Source was not our own account!")
     }
 
     if (syncMessage.sent != null) {
+      if (syncMessage.sent.timestamp == null) {
+        return Result.Invalid("[SyncMessage] Missing timestamp on SyncMessage.sent!")
+      }
+
       val validAddress = ServiceId.parseOrNull(syncMessage.sent.destinationServiceId, syncMessage.sent.destinationServiceIdBinary) != null
       val hasDataGroup = syncMessage.sent.message?.groupV2 != null
       val hasStoryGroup = syncMessage.sent.storyMessage?.group != null
@@ -217,6 +274,22 @@ object EnvelopeContentValidator {
         }
       }
 
+      for (recipient in syncMessage.sent.storyMessageRecipients) {
+        if (Util.anyNotNull(recipient.destinationServiceId, recipient.destinationServiceIdBinary)) {
+          if (ServiceId.parseOrNull(recipient.destinationServiceId, recipient.destinationServiceIdBinary) == null) {
+            return Result.Invalid("[SyncMessage] Invalid destination ServiceId in SyncMessage.sent.storyMessageRecipients!")
+          }
+
+          if (recipient.isAllowedToReply == null) {
+            return Result.Invalid("[SyncMessage] Missing isAllowedToReply in SyncMessage.sent.storyMessageRecipients!")
+          }
+        }
+      }
+
+      if (hasStoryManifest && syncMessage.sent.storyMessage == null && syncMessage.sent.isRecipientUpdate != true) {
+        return Result.Invalid("[SyncMessage] SyncMessage.sent had story recipients but no story message and was not a recipient update!")
+      }
+
       return if (syncMessage.sent.message != null) {
         validateDataMessage(envelope, syncMessage.sent.message)
       } else if (syncMessage.sent.storyMessage != null) {
@@ -224,7 +297,7 @@ object EnvelopeContentValidator {
       } else if (syncMessage.sent.storyMessageRecipients.isNotEmpty()) {
         Result.Valid
       } else if (syncMessage.sent.editMessage != null) {
-        validateEditMessage(syncMessage.sent.editMessage)
+        validateEditMessage(envelope, syncMessage.sent.editMessage)
       } else {
         Result.Invalid("[SyncMessage] Empty SyncMessage.sent!")
       }
@@ -232,6 +305,10 @@ object EnvelopeContentValidator {
 
     if (syncMessage.read.any { ACI.parseOrNull(it.senderAci, it.senderAciBinary).isNullOrInvalidServiceId() }) {
       return Result.Invalid("[SyncMessage] Invalid ACI in SyncMessage.readList!")
+    }
+
+    if (syncMessage.read.any { it.timestamp == null }) {
+      return Result.Invalid("[SyncMessage] Missing timestamp in SyncMessage.readList!")
     }
 
     if (syncMessage.viewed.any { ACI.parseOrNull(it.senderAci, it.senderAciBinary).isNullOrInvalidServiceId() }) {
@@ -250,7 +327,7 @@ object EnvelopeContentValidator {
       return Result.Invalid("[SyncMessage] Missing packId in stickerPackOperationList!")
     }
 
-    if (syncMessage.blocked != null && syncMessage.blocked.acis.any { it.isNullOrInvalidAci() } && syncMessage.blocked.acisBinary.any { it.isNullOrInvalidAci() }) {
+    if (syncMessage.blocked != null && (syncMessage.blocked.acis.any { it.isNullOrInvalidAci() } || syncMessage.blocked.acisBinary.any { it.isNullOrInvalidAci() })) {
       return Result.Invalid("[SyncMessage] Invalid ACI in SyncMessage.blocked!")
     }
 
@@ -258,8 +335,33 @@ object EnvelopeContentValidator {
       return Result.Invalid("[SyncMessage] Invalid ACI in SyncMessage.messageRequestResponse!")
     }
 
-    if (syncMessage.outgoingPayment != null && syncMessage.outgoingPayment.recipientServiceId.isNullOrInvalidServiceId()) {
-      return Result.Invalid("[SyncMessage] Invalid ServiceId in SyncMessage.outgoingPayment!")
+    if (syncMessage.outgoingPayment != null) {
+      if (syncMessage.outgoingPayment.recipientServiceId.isNullOrInvalidServiceId()) {
+        return Result.Invalid("[SyncMessage] Invalid ServiceId in SyncMessage.outgoingPayment!")
+      }
+
+      val mobileCoin = syncMessage.outgoingPayment.mobileCoin
+      if (mobileCoin != null && (mobileCoin.recipientAddress == null || mobileCoin.amountPicoMob == null || mobileCoin.feePicoMob == null || mobileCoin.receipt == null || mobileCoin.ledgerBlockIndex == null)) {
+        return Result.Invalid("[SyncMessage] Missing required MobileCoin field in SyncMessage.outgoingPayment!")
+      }
+    }
+
+    if (syncMessage.callEvent != null && syncMessage.callEvent.callId != null) {
+      val callEvent = syncMessage.callEvent
+      val isOneToOne = callEvent.type == SyncMessage.CallEvent.Type.AUDIO_CALL || callEvent.type == SyncMessage.CallEvent.Type.VIDEO_CALL
+
+      if (isOneToOne && callEvent.conversationId != null && ACI.parseOrNull(callEvent.conversationId) == null) {
+        return Result.Invalid("[SyncMessage] Invalid ACI conversationId in SyncMessage.callEvent!")
+      }
+
+      if (callEvent.type == SyncMessage.CallEvent.Type.AD_HOC_CALL &&
+        callEvent.event == SyncMessage.CallEvent.Event.OBSERVED &&
+        callEvent.direction == SyncMessage.CallEvent.Direction.INCOMING &&
+        callEvent.conversationId != null &&
+        callEvent.timestamp == null
+      ) {
+        return Result.Invalid("[SyncMessage] Missing timestamp on observed ad-hoc call event in SyncMessage.callEvent!")
+      }
     }
 
     return Result.Valid
@@ -276,8 +378,8 @@ object EnvelopeContentValidator {
   private fun validateTypingMessage(envelope: Envelope, typingMessage: TypingMessage): Result {
     return if (typingMessage.timestamp == null) {
       return Result.Invalid("[TypingMessage] Missing timestamp!")
-    } else if (typingMessage.timestamp != envelope.timestamp) {
-      Result.Invalid("[TypingMessage] Timestamps don't match! envelope: ${envelope.timestamp}, content: ${typingMessage.timestamp}")
+    } else if (typingMessage.timestamp != envelope.clientTimestamp) {
+      Result.Invalid("[TypingMessage] Timestamps don't match! envelope: ${envelope.clientTimestamp}, content: ${typingMessage.timestamp}")
     } else if (typingMessage.action == null) {
       Result.Invalid("[TypingMessage] Missing action!")
     } else {
@@ -320,10 +422,21 @@ object EnvelopeContentValidator {
       validateGroupContextV2(storyMessage.group, "[StoryMessage]")?.let { return it }
     }
 
+    if (storyMessage.bodyRanges.any { it.isStyleRangeMissingOffsets() }) {
+      return Result.Invalid("[StoryMessage] Style body range is missing a start or length!")
+    }
+
+    // Body ranges apply to the text of a text story, or to the caption of a media story.
+    val storyText: String? = storyMessage.textAttachment?.text ?: storyMessage.fileAttachment?.caption
+
+    if (storyMessage.bodyRanges.hasInvalidBounds(storyText)) {
+      return Result.Invalid("[StoryMessage] Body range with out-of-bounds start/length!")
+    }
+
     return Result.Valid
   }
 
-  private fun validateEditMessage(editMessage: EditMessage): Result {
+  private fun validateEditMessage(envelope: Envelope, editMessage: EditMessage): Result {
     if (editMessage.dataMessage == null) {
       return Result.Invalid("[EditMessage] No data message present")
     }
@@ -333,6 +446,18 @@ object EnvelopeContentValidator {
     }
 
     val dataMessage: DataMessage = editMessage.dataMessage
+
+    if (dataMessage.timestamp == null) {
+      return Result.Invalid("[EditMessage] Missing timestamp!")
+    }
+
+    if (dataMessage.timestamp != envelope.clientTimestamp) {
+      return Result.Invalid("[EditMessage] Timestamps don't match! envelope: ${envelope.clientTimestamp}, content: ${dataMessage.timestamp}")
+    }
+
+    if (dataMessage.body.isBodyTooLarge()) {
+      return Result.Invalid("[EditMessage] Body exceeds ${SignalServiceMessageLimits.MAX_INLINE_BODY_SIZE_BYTES} bytes!")
+    }
 
     if (dataMessage.requiredProtocolVersion != null && dataMessage.requiredProtocolVersion > DataMessage.ProtocolVersion.CURRENT.value) {
       return Result.UnsupportedDataMessage(
@@ -349,6 +474,14 @@ object EnvelopeContentValidator {
       return Result.Invalid("[EditMessage] Invalid UUID on body range!")
     }
 
+    if (dataMessage.bodyRanges.any { it.isStyleRangeMissingOffsets() }) {
+      return Result.Invalid("[EditMessage] Style body range is missing a start or length!")
+    }
+
+    if (dataMessage.bodyRanges.hasInvalidBounds(dataMessage.body, allowOutOfBounds = dataMessage.hasLongTextAttachment())) {
+      return Result.Invalid("[EditMessage] Body range with out-of-bounds start/length!")
+    }
+
     if (dataMessage.attachments.any { it.isNullOrInvalid() }) {
       return Result.Invalid("[EditMessage] Invalid attachments!")
     }
@@ -360,12 +493,39 @@ object EnvelopeContentValidator {
     return Result.Valid
   }
 
+  private fun List<BodyRange>.hasInvalidBounds(body: String?, allowOutOfBounds: Boolean = false): Boolean {
+    val bodyLength: Long = (body?.length ?: 0).toLong()
+
+    return this.any { range ->
+      val start: Long = (range.start ?: 0).toLong()
+      val length: Long = (range.length ?: 0).toLong()
+
+      start < 0 || length < 0 || (!allowOutOfBounds && start + length > bodyLength)
+    }
+  }
+
+  private fun DataMessage.hasLongTextAttachment(): Boolean {
+    return this.attachments.any { it.contentType == LONG_TEXT_CONTENT_TYPE }
+  }
+
+  private fun String?.isBodyTooLarge(): Boolean {
+    return this != null && this.utf8Size() > SignalServiceMessageLimits.MAX_INLINE_BODY_SIZE_BYTES
+  }
+
+  private fun BodyRange.isStyleRangeMissingOffsets(): Boolean {
+    return this.style != null && (this.start == null || this.length == null)
+  }
+
   private fun AttachmentPointer?.isNullOrInvalid(): Boolean {
-    return this == null || (this.cdnId == null && this.cdnKey == null)
+    return this == null || (this.cdnId == null && this.cdnKey == null) || this.hasOversizedAudioWaveform()
   }
 
   private fun AttachmentPointer?.isPresentAndInvalid(): Boolean {
-    return this != null && (this.cdnId == null && this.cdnKey == null)
+    return this != null && ((this.cdnId == null && this.cdnKey == null) || this.hasOversizedAudioWaveform())
+  }
+
+  private fun AttachmentPointer.hasOversizedAudioWaveform(): Boolean {
+    return this.audioWaveform != null && this.audioWaveform.size > SignalServiceMessageLimits.MAX_AUDIO_WAVEFORM_BAR_COUNT
   }
 
   private fun String?.isValidServiceId(): Boolean {

@@ -18,7 +18,6 @@ import org.signal.core.util.Util;
 import org.signal.core.util.logging.Log;
 import org.signal.libsignal.protocol.util.ByteUtil;
 import org.thoughtcrime.securesms.R;
-import org.thoughtcrime.securesms.backup.BackupPassphrase;
 import org.thoughtcrime.securesms.backup.v2.local.ArchiveFileSystem;
 import org.signal.core.util.NoExternalStorageException;
 import org.signal.core.ui.util.StorageUtil;
@@ -75,7 +74,12 @@ public class BackupUtil {
 
   public static boolean canUserAccessUnifiedBackupDirectory(@NonNull Context context) {
     if (isUserSelectionRequired(context)) {
-      Uri backupDirectoryUri = Uri.parse(SignalStore.backup().getNewLocalBackupsDirectory());
+      String backupDirectoryPath = SignalStore.backup().getNewLocalBackupsDirectory();
+      if (backupDirectoryPath == null) {
+        return false;
+      }
+
+      Uri backupDirectoryUri = Uri.parse(backupDirectoryPath);
       if (backupDirectoryUri == null) {
         return false;
       }
@@ -88,6 +92,10 @@ public class BackupUtil {
   }
 
   public static void deleteUnifiedBackups(@NonNull Context context, @Nullable String backupDirectoryPath) {
+    deleteUnifiedBackups(context, backupDirectoryPath, null);
+  }
+
+  public static void deleteUnifiedBackups(@NonNull Context context, @Nullable String backupDirectoryPath, @Nullable org.thoughtcrime.securesms.backup.v2.local.AllFilesProgressListener progressListener) {
     if (backupDirectoryPath != null) {
       Uri          backupDirectoryUri = Uri.parse(backupDirectoryPath);
       DocumentFile backupDirectory    = DocumentFile.fromTreeUri(context, backupDirectoryUri);
@@ -99,7 +107,7 @@ public class BackupUtil {
 
       for (DocumentFile file : backupDirectory.listFiles()) {
         if (file.isDirectory() && Objects.equals(file.getName(), ArchiveFileSystem.MAIN_DIRECTORY_NAME)) {
-          file.delete();
+          ArchiveFileSystem.deleteAll(file, progressListener);
         }
       }
     }
@@ -141,7 +149,7 @@ public class BackupUtil {
   }
 
   public static void disableBackups(@NonNull Context context) {
-    BackupPassphrase.set(context, null);
+    SignalStore.backup().setV1BackupPassphrase(null);
     SignalStore.settings().setBackupEnabled(false);
     BackupUtil.deleteAllBackups();
 
@@ -152,7 +160,7 @@ public class BackupUtil {
         return;
       }
 
-      SignalStore.settings().clearSignalBackupDirectory();
+      SignalStore.settings().setSignalBackupDirectory(null);
 
       try {
         context.getContentResolver()

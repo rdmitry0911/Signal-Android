@@ -1,101 +1,95 @@
+/*
+ * Copyright 2026 Signal Messenger, LLC
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+
 package org.signal.mediasend
 
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.Text
+import androidx.activity.compose.LocalActivity
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import androidx.navigation3.runtime.NavBackStack
-import androidx.navigation3.runtime.NavEntry
-import androidx.navigation3.runtime.NavKey
-import androidx.navigation3.runtime.rememberNavBackStack
-import androidx.navigation3.ui.NavDisplay
+import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigationevent.NavigationEventDispatcherOwner
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
-import androidx.navigationevent.compose.rememberNavigationEventDispatcherOwner
-import org.signal.core.ui.compose.AllDevicePreviews
-import org.signal.core.ui.compose.Previews
-import org.signal.mediasend.edit.MediaEditScreen
-import org.signal.mediasend.select.MediaSelectScreen
+import org.signal.core.ui.compose.Dialogs
+import org.signal.core.ui.compose.LocalDisplayNameProvider
+import org.signal.core.ui.compose.theme.SignalTheme
+import org.signal.imageeditor.core.Renderer
+import org.signal.mediasend.screens.edit.MediaEditScreenDialogs
 
-/**
- * Enforces the following flow of:
- *
- * Capture -> Edit -> Send
- * Select -> Edit -> Send
- */
 @Composable
-fun MediaSendNavDisplay(
-  state: MediaSendState,
-  backStack: NavBackStack<NavKey>,
-  callback: MediaSendCallback,
+fun MediaSendScreen(
+  contractArgs: MediaSendFlowActivityContract.Args,
   modifier: Modifier = Modifier,
-  cameraSlot: @Composable () -> Unit = {},
   textStoryEditorSlot: @Composable () -> Unit = {},
-  videoEditorSlot: @Composable () -> Unit = {},
-  sendSlot: @Composable () -> Unit = {}
+  sendSlot: @Composable (MediaSendFlowState) -> Unit = {},
+  stickerSelectSlot: @Composable (onStickerSelected: (Renderer?) -> Unit) -> Unit = {},
+  onExternalHudCommand: (MediaSendFlowHudCommand) -> Unit = {}
 ) {
-  NavDisplay(
-    backStack = backStack,
-    modifier = modifier.fillMaxSize()
-  ) { key ->
-    when (key) {
-      is MediaSendNavKey.Capture -> NavEntry(MediaSendNavKey.Capture.Chrome) {
-        MediaCaptureScreen(
-          backStack = backStack,
-          cameraSlot = cameraSlot,
-          textStoryEditorSlot = textStoryEditorSlot
-        )
-      }
+  val viewModel = viewModel<MediaSendFlowViewModel>(factory = MediaSendFlowViewModel.Factory(args = contractArgs))
 
-      MediaSendNavKey.Select -> NavEntry(key) {
-        MediaSelectScreen(
-          state = state,
-          backStack = backStack,
-          callback = callback
-        )
-      }
-
-      is MediaSendNavKey.Edit -> NavEntry(MediaSendNavKey.Edit) {
-        MediaEditScreen(
-          state = state,
-          backStack = backStack,
-          videoEditorSlot = videoEditorSlot,
-          callback = callback
-        )
-      }
-
-      is MediaSendNavKey.Send -> NavEntry(key) {
-        sendSlot()
-      }
-
-      else -> error("Unknown key: $key")
+  LaunchedEffect(viewModel) {
+    viewModel.hudCommands.collect { command ->
+      onExternalHudCommand(command)
     }
   }
-}
 
-@AllDevicePreviews
-@Composable
-private fun MediaSendNavDisplayPreview() {
-  Previews.Preview {
-    CompositionLocalProvider(LocalNavigationEventDispatcherOwner provides rememberNavigationEventDispatcherOwner(parent = null)) {
-      MediaSendNavDisplay(
-        state = MediaSendState(isCameraFirst = true),
-        backStack = rememberNavBackStack(MediaSendNavKey.Edit),
-        callback = MediaSendCallback.Empty,
-        cameraSlot = { BoxWithText("Camera Slot") },
-        textStoryEditorSlot = { BoxWithText("Text Story Editor Slot") },
-        videoEditorSlot = { BoxWithText("Video Editor Slot") },
-        sendSlot = { BoxWithText("Send Slot") }
-      )
+  SignalTheme {
+    CompositionLocalProvider(LocalNavigationEventDispatcherOwner provides LocalActivity.current as NavigationEventDispatcherOwner) {
+      Surface {
+        viewModel.usernameScannedDialog.Content { username, onDismissRequest, onConfirm, _, onDeny ->
+          Dialogs.SimpleAlertDialog(
+            title = stringResource(R.string.UsernameScannedDialog__username_dialog_title, username),
+            body = stringResource(R.string.UsernameScannedDialog__username_dialog_body, username),
+            confirm = stringResource(R.string.UsernameScannedDialog__username_dialog_go_to_chat_button),
+            onConfirm = onConfirm,
+            onDeny = onDeny,
+            onDismissRequest = onDismissRequest
+          )
+        }
+        viewModel.linkedDeviceScannedDialog.Content { _, onDismissRequest, onConfirm, _, onDeny ->
+          Dialogs.SimpleAlertDialog(
+            title = stringResource(R.string.LinkedDeviceScannedDialog__device_link_dialog_title),
+            body = stringResource(R.string.LinkedDeviceScannedDialog__it_looks_like_youre_trying),
+            confirm = stringResource(R.string.LinkedDeviceScannedDialog__device_link_dialog_continue),
+            onConfirm = onConfirm,
+            onDeny = onDeny,
+            onDismissRequest = onDismissRequest
+          )
+        }
+        viewModel.reRegistrationOutdatedDeviceDialog.Content { _, onDismissRequest, _, _, _ ->
+          Dialogs.SimpleMessageDialog(
+            title = stringResource(R.string.ReRegistrationScannedDialog__transfer_failed_title),
+            message = stringResource(R.string.ReRegistrationScannedDialog__the_device_you_are_transferring_to_is_out_of_date),
+            dismiss = stringResource(android.R.string.ok),
+            onDismiss = onDismissRequest
+          )
+        }
+
+        viewModel.addToGroupStoryDialog.Content { recipientId, onDismissRequest, onConfirm, _, onDeny ->
+          val groupName: String by LocalDisplayNameProvider.current(recipientId.id)
+
+          MediaEditScreenDialogs.AddToGroupStoryConfirmationDialog(
+            groupName = groupName,
+            onAddToStory = onConfirm,
+            onDeny = onDeny,
+            onDismissRequest = onDismissRequest
+          )
+        }
+
+        MediaSendNavigation(
+          viewModel = viewModel,
+          modifier = modifier,
+          textStoryEditorSlot = textStoryEditorSlot,
+          sendSlot = sendSlot,
+          stickerSelectSlot = stickerSelectSlot
+        )
+      }
     }
-  }
-}
-
-@Composable
-private fun BoxWithText(text: String, modifier: Modifier = Modifier) {
-  Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-    Text(text = text)
   }
 }

@@ -2,7 +2,6 @@ package org.thoughtcrime.securesms.stories.my
 
 import android.net.Uri
 import android.view.View
-import androidx.activity.OnBackPressedCallback
 import androidx.core.app.ActivityOptionsCompat
 import androidx.core.view.ViewCompat
 import androidx.fragment.app.viewModels
@@ -43,15 +42,6 @@ class MyStoriesFragment : DSLSettingsFragment(
 
   override fun bindAdapter(adapter: MappingAdapter) {
     MyStoriesItem.register(adapter)
-
-    requireActivity().onBackPressedDispatcher.addCallback(
-      viewLifecycleOwner,
-      object : OnBackPressedCallback(true) {
-        override fun handleOnBackPressed() {
-          requireActivity().finish()
-        }
-      }
-    )
 
     val emptyNotice = requireView().findViewById<View>(R.id.empty_notice)
     lifecycleDisposable.bindTo(viewLifecycleOwner)
@@ -161,7 +151,7 @@ class MyStoriesFragment : DSLSettingsFragment(
   }
 
   private fun handleDeleteClick(model: MyStoriesItem.Model) {
-    lifecycleDisposable += StoryContextMenu.delete(requireContext(), setOf(model.distributionStory.messageRecord)).subscribe()
+    lifecycleDisposable += StoryContextMenu.delete(requireContext(), model.distributionStory.messageRecord).subscribe()
   }
 
   @Suppress("OVERRIDE_DEPRECATION")

@@ -3,12 +3,18 @@ package org.thoughtcrime.securesms.rinq.localfixture
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import org.json.JSONObject
 import org.signal.benchmark.setup.Generator
 import org.signal.benchmark.setup.OtherClient
 import org.signal.core.models.ServiceId
 import org.signal.core.util.logging.Log
 import org.signal.libsignal.protocol.IdentityKeyPair
 import org.signal.libsignal.zkgroup.profiles.ProfileKey
+import org.signal.spp.host.DeniedCapability
+import org.signal.spp.host.GrantPolicy
+import org.signal.spp.host.GrantPolicyResult
+import org.signal.spp.host.ManifestMutationCacheForTest
+import org.signal.spp.host.PluginDiscovery
 import org.thoughtcrime.securesms.BuildConfig
 import org.thoughtcrime.securesms.crypto.PreKeyUtil
 import org.thoughtcrime.securesms.database.SignalDatabase
@@ -16,17 +22,11 @@ import org.thoughtcrime.securesms.dependencies.AppDependencies
 import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.messages.MessageDecryptor
 import org.thoughtcrime.securesms.messages.protocol.BufferedProtocolStore
-import org.thoughtcrime.securesms.spp.AndroidSignalHandlers
-import org.signal.spp.host.DeniedCapability
-import org.signal.spp.host.GrantPolicy
-import org.signal.spp.host.GrantPolicyResult
-import org.signal.spp.host.ManifestMutationCacheForTest
-import org.signal.spp.host.PluginDiscovery
 import org.thoughtcrime.securesms.spp.AccountContextManager
+import org.thoughtcrime.securesms.spp.AndroidSignalHandlers
 import org.thoughtcrime.securesms.spp.InactiveAccountDrainer
 import org.thoughtcrime.securesms.spp.PendingEnvelopeStore
 import org.thoughtcrime.securesms.spp.PluginSystem
-import org.json.JSONObject
 import org.whispersystems.signalservice.api.crypto.ContentHint
 import org.whispersystems.signalservice.api.crypto.EnvelopeContent
 import org.whispersystems.signalservice.internal.push.CallMessage
@@ -63,9 +63,11 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
     const val ACTION_SET_ACTIVE_ACCOUNT = "$ACTION_PREFIX.SET_ACTIVE_ACCOUNT"
     const val ACTION_CLEAR_SEEDED_ACCOUNTS = "$ACTION_PREFIX.CLEAR_SEEDED_ACCOUNTS"
     const val ACTION_SEED_PENDING_ENVELOPE = "$ACTION_PREFIX.SEED_PENDING_ENVELOPE"
+
     // MP-008 decryptable-envelope fixture seed (closure
     // rinq-mp-008-decryptable-envelope-fixture-seed v1).
     const val ACTION_SEED_DECRYPTABLE_PENDING_ENVELOPE = "$ACTION_PREFIX.SEED_DECRYPTABLE_PENDING_ENVELOPE"
+
     // MP-007 v3 wake/background-drain (closure
     // rinq-mp-007-wake-background-drain-l3-proof v3 message-only). Stages an
     // encrypted message envelope (urgent=true) into
@@ -74,12 +76,14 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
     // at the next plugin/onWake invocation. NOT a production trigger; this is
     // the localfixture-only test substrate per plan v3 §3 Slice B.5.
     const val ACTION_SEED_DECRYPTABLE_TRANSPORT_MESSAGE = "$ACTION_PREFIX.SEED_DECRYPTABLE_TRANSPORT_MESSAGE"
+
     // MP-007 v3 wake-trigger test harness. Re-invokes the SAME
     // PluginSystem.notifyOnWake dispatch primitive that the production
     // app_start path uses (just from a different source). Used by the verifier
     // for idempotency re-tests AFTER the cold-start app_start has fired.
     // Annotated as test-only in matrix evidence_ref and closure-notes.
     const val ACTION_TRIGGER_WAKE = "$ACTION_PREFIX.TRIGGER_WAKE"
+
     // MP-007 call-offer/ringing classification sibling closure (closure
     // rinq-mp-007-call-offer-ringing-classification v2). Two new seed actions
     // that produce companion-metadata-file substrate at
@@ -124,6 +128,7 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
     // so the next cold-start runs with an empty default_profile, triggering
     // the plugin's preMountProfile repair path. No-op if file already absent.
     const val ACTION_CLEAR_ACTIVE_ACCOUNT = "$ACTION_PREFIX.CLEAR_ACTIVE_ACCOUNT"
+
     // SPP grant-model extension (closure
     // rinq-spp-grant-model-extension-required-vs-optional-and-handshake-rejection
     // v4 §1.5.7): three localfixture-only seed actions drive the L3 verifier's
@@ -503,17 +508,15 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
   }
 
   // Parse "cap1,cap2" → set of strings (whitespace trimmed; blanks dropped).
-  private fun parseCsv(csv: String?): Set<String> =
-    csv?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet() ?: emptySet()
+  private fun parseCsv(csv: String?): Set<String> = csv?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet() ?: emptySet()
 
   // Parse "cap1:reason1,cap2:reason2" → list of DeniedCapability.
   // Entries missing the ':' separator or with empty capability are dropped.
-  private fun parseCapReasonCsv(csv: String?): List<DeniedCapability> =
-    csv?.split(",")?.mapNotNull { entry ->
-      val parts = entry.trim().split(":", limit = 2)
-      if (parts.size != 2 || parts[0].isEmpty()) null
-      else DeniedCapability(parts[0], parts[1])
-    } ?: emptyList()
+  private fun parseCapReasonCsv(csv: String?): List<DeniedCapability> = csv?.split(",")?.mapNotNull { entry ->
+    val parts = entry.trim().split(":", limit = 2)
+    if (parts.size != 2 || parts[0].isEmpty()) null
+    else DeniedCapability(parts[0], parts[1])
+  } ?: emptyList()
 
   // SPP grant-model extension v4 §1.5.7 — manifest-classification-respecting
   // TestGrantPolicy. Reads each capability's bucket from
@@ -533,7 +536,7 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
       val deniedRequired = mutableListOf<DeniedCapability>()
       val deniedOptional = mutableListOf<DeniedCapability>()
       for ((cap, rc) in manifest.requests) {
-        val isRequired = rc.required  // manifest-driven classification ONLY
+        val isRequired = rc.required // manifest-driven classification ONLY
         val denyReason = denyReasons[cap]
         when {
           denyReason != null && isRequired -> deniedRequired.add(DeniedCapability(cap, denyReason))
@@ -750,7 +753,7 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
       val envelope = rawEnvelope.newBuilder()
         .sourceServiceId(syntheticAci.toString())
         .sourceServiceIdBinary(syntheticAci.toByteString())
-        .sourceDevice(1)
+        .sourceDeviceId(1)
         .build()
       val envelopeBytes = envelope.encode()
       val eventId = sha256Hex16Bytes(envelopeBytes)
@@ -876,7 +879,7 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
       val envelope = rawEnvelope.newBuilder()
         .sourceServiceId(syntheticAci.toString())
         .sourceServiceIdBinary(syntheticAci.toByteString())
-        .sourceDevice(1)
+        .sourceDeviceId(1)
         .urgent(true)
         .build()
       val envelopeBytes = envelope.encode()
@@ -887,7 +890,7 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
       // processes; the inverse ordering would leave an orphan marker
       // permanently short-circuiting).
       val seq = System.currentTimeMillis()
-      val queueFile = File(queueDir, "${seq}_${payloadDigest}.bin")
+      val queueFile = File(queueDir, "${seq}_$payloadDigest.bin")
       queueFile.writeBytes(envelopeBytes)
       marker.writeText(eventId)
 
@@ -1014,7 +1017,7 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
       val envelope = rawEnvelope.newBuilder()
         .sourceServiceId(syntheticAci.toString())
         .sourceServiceIdBinary(syntheticAci.toByteString())
-        .sourceDevice(1)
+        .sourceDeviceId(1)
         .urgent(true)
         .build()
       val envelopeBytes = envelope.encode()
@@ -1026,7 +1029,7 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
       // rather than a metadata-only orphan that classifies a non-existent
       // envelope).
       val seq = System.currentTimeMillis()
-      val queueFile = File(queueDir, "${seq}_${payloadDigest}.bin")
+      val queueFile = File(queueDir, "${seq}_$payloadDigest.bin")
       queueFile.writeBytes(envelopeBytes)
 
       val metadataFile = File(metadataDir, "$envelopeEventId.json")
@@ -1090,10 +1093,13 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
       put("channel", JSONObject.NULL)
       put("source_uuid", sourceUuid)
       put("server_timestamp", serverTs)
-      put("call_state_followup", JSONObject().apply {
-        put("call_offer_id", callOfferId)
-        put("new_state", newState)
-      })
+      put(
+        "call_state_followup",
+        JSONObject().apply {
+          put("call_offer_id", callOfferId)
+          put("new_state", newState)
+        }
+      )
     }
     metadataFile.writeText(metaJson.toString())
     Log.i(TAG, "SeedCallStateFollowup: profile_id=$aciHash call_offer_id=$callOfferId new_state=$newState event_id=$eventId metadata_path=${metadataFile.absolutePath} status=ok")
@@ -1139,7 +1145,13 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
         // is observed as expired without waiting 5 minutes of wall-clock.
         val createdTs = intent.getLongExtra("created_ts", System.currentTimeMillis())
         org.thoughtcrime.securesms.gcm.FcmReceiveService.writeCallPushProvisionalForTest(
-          context, fcmMessageId, priority, channel, dataType, sentTime, createdTs
+          context,
+          fcmMessageId,
+          priority,
+          channel,
+          dataType,
+          sentTime,
+          createdTs
         )
         Log.i(TAG, "TriggerFcmReceiveProductionShaped[S1]: fcm_message_id=$fcmMessageId priority=$priority channel=$channel data_type=$dataType created_ts=$createdTs status=ok")
       }
@@ -1193,7 +1205,10 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
           val syntheticIdKeyPair = IdentityKeyPair.generate()
           val syntheticProfileKey = ProfileKey(ByteArray(32) { 0x39 })
           val otherClient = org.signal.benchmark.setup.OtherClient(
-            syntheticAci, syntheticE164, syntheticIdKeyPair, syntheticProfileKey
+            syntheticAci,
+            syntheticE164,
+            syntheticIdKeyPair,
+            syntheticProfileKey
           )
 
           val now = System.currentTimeMillis()
@@ -1202,7 +1217,7 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
           val envelope = rawEnvelope.newBuilder()
             .sourceServiceId(syntheticAci.toString())
             .sourceServiceIdBinary(syntheticAci.toByteString())
-            .sourceDevice(1)
+            .sourceDeviceId(1)
             .urgent(true)
             .build()
           val envelopeBytes = envelope.encode()
@@ -1211,7 +1226,11 @@ class LocalfixtureSeedReceiver : BroadcastReceiver() {
           // Invoke the extracted-for-test entry that calls the SAME private
           // processEnvelopeAdditive production drainAccount invokes.
           val newCounter = InactiveAccountDrainer.processEnvelopeForTest(
-            context, aciHash, envelopeBytes, serverTimestamp, previousCounter
+            context,
+            aciHash,
+            envelopeBytes,
+            serverTimestamp,
+            previousCounter
           )
           Log.i(TAG, "TriggerFcmReceiveProductionShaped[S2]: aciHash=$aciHash counter_in=$previousCounter counter_out=$newCounter status=ok")
         } catch (e: Exception) {

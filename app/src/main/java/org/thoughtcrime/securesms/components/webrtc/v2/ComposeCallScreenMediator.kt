@@ -14,6 +14,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.lifecycle.ViewModel
@@ -39,18 +41,19 @@ import org.thoughtcrime.securesms.calls.links.EditCallLinkNameDialogFragment
 import org.thoughtcrime.securesms.components.webrtc.CallParticipantListUpdate
 import org.thoughtcrime.securesms.components.webrtc.CallParticipantsState
 import org.thoughtcrime.securesms.components.webrtc.WebRtcControls
+import org.thoughtcrime.securesms.components.webrtc.WebRtcLocalRenderState
 import org.thoughtcrime.securesms.components.webrtc.controls.CallInfoView
 import org.thoughtcrime.securesms.components.webrtc.controls.ControlsAndInfoViewModel
 import org.thoughtcrime.securesms.components.webrtc.controls.RaiseHandSnackbar
 import org.thoughtcrime.securesms.dependencies.AppDependencies
 import org.thoughtcrime.securesms.events.WebRtcViewModel
 import org.thoughtcrime.securesms.keyvalue.SignalStore
+import org.thoughtcrime.securesms.keyvalue.getPreferredVariation
+import org.thoughtcrime.securesms.keyvalue.reactions
 import org.thoughtcrime.securesms.reactions.any.ReactWithAnyEmojiBottomSheetDialogFragment
 import org.thoughtcrime.securesms.recipients.Recipient
 import org.thoughtcrime.securesms.service.webrtc.links.UpdateCallLinkResult
 import org.thoughtcrime.securesms.service.webrtc.state.WebRtcEphemeralState
-import org.thoughtcrime.securesms.util.RemoteConfig
-import org.thoughtcrime.securesms.util.WindowUtil
 import org.thoughtcrime.securesms.webrtc.CallParticipantsViewState
 import kotlin.time.Duration.Companion.seconds
 
@@ -76,9 +79,6 @@ class ComposeCallScreenMediator(private val activity: WebRtcCallActivity, viewMo
   private val lifecycleDisposable = LifecycleDisposable()
 
   init {
-    WindowUtil.clearTranslucentNavigationBar(activity.window)
-    WindowUtil.clearTranslucentStatusBar(activity.window)
-
     activity.enableEdgeToEdge(
       statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
       navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
@@ -111,6 +111,7 @@ class ComposeCallScreenMediator(private val activity: WebRtcCallActivity, viewMo
       val recipient by viewModel.getRecipientFlow().collectAsStateWithLifecycle(Recipient.UNKNOWN)
       val webRtcCallState by callScreenViewModel.callState.collectAsStateWithLifecycle()
       val callScreenState by callScreenViewModel.callScreenState.collectAsStateWithLifecycle()
+      val isLocalScreenSharing by viewModel.isLocalScreenSharing.collectAsStateWithLifecycle()
       val callControlsState by viewModel.getCallControlsState().collectAsStateWithLifecycle(CallControlsState())
       val callParticipantsViewState by callScreenViewModel.callParticipantsViewState.collectAsStateWithLifecycle()
       val callParticipantsState = remember(callParticipantsViewState) { callParticipantsViewState.callParticipantsState }
@@ -121,6 +122,20 @@ class ComposeCallScreenMediator(private val activity: WebRtcCallActivity, viewMo
       val overflowParticipants = remember(callParticipantsState.allRemoteParticipants, callGridStrategy) {
         callParticipantsState.allRemoteParticipants.drop(callGridStrategy.maxTiles)
       }
+
+      // The state machine shrinks the pip past one other participant; the spec holds the normal size until
+      // the grid is crowded. Focusing a participant still shrinks it regardless of count.
+      val callScreenMetrics = rememberCallScreenMetrics()
+      val isFullBleedCall = rememberIsFullBleedCall(callParticipantsState.allRemoteParticipants.size)
+      val shouldShrinkPip = callParticipantsState.isViewingFocusedParticipant ||
+        callParticipantsState.allRemoteParticipants.size >= callScreenMetrics.selfPipShrinkThreshold
+
+      val localRenderState = if (callParticipantsState.localRenderState == WebRtcLocalRenderState.SMALLER_RECTANGLE && !shouldShrinkPip) {
+        WebRtcLocalRenderState.SMALL_RECTANGLE
+      } else {
+        callParticipantsState.localRenderState
+      }
+
       val callParticipantsPagerState = remember(gridParticipants, callParticipantsState) {
         CallParticipantsPagerState(
           callParticipants = gridParticipants,
@@ -148,12 +163,13 @@ class ComposeCallScreenMediator(private val activity: WebRtcCallActivity, viewMo
       }
 
       val callControlsVisibilityListener by controlsVisibilityListener.collectAsStateWithLifecycle()
+      val isFullBleedCallState = rememberUpdatedState(isFullBleedCall)
       val onControlsToggled: (Boolean) -> Unit = remember(controlsVisibilityListener) {
         {
           if (it) {
             callControlsVisibilityListener.onShown()
           } else {
-            callControlsVisibilityListener.onHidden()
+            callControlsVisibilityListener.onHidden(isFullBleedCallState.value)
           }
         }
       }
@@ -163,6 +179,7 @@ class ComposeCallScreenMediator(private val activity: WebRtcCallActivity, viewMo
 
       val callScreenController = CallScreenController.rememberCallScreenController(
         skipHiddenState = callControlsState.skipHiddenState,
+        hasMultipleRemoteParticipants = callParticipantsPagerState.callParticipants.size > 1,
         onControlsToggled = onControlsToggled,
         callControlsState = callControlsState,
         callControlsListener = callScreenControlsListener
@@ -172,6 +189,22 @@ class ComposeCallScreenMediator(private val activity: WebRtcCallActivity, viewMo
         callScreenViewModel.callScreenControllerEvents.collectLatest {
           callScreenController.handleEvent(it)
         }
+      }
+
+      LaunchedEffect(isLocalScreenSharing) {
+        callScreenViewModel.callScreenState.update { it.copy(isLocalScreenSharing = isLocalScreenSharing) }
+      }
+
+      LaunchedEffect(callScreenController, callScreenControlsListener) {
+        snapshotFlow { callScreenController.callParticipantsVerticalPagerState.settledPage }
+          .collect { page ->
+            val selected = if (page == 1) {
+              CallParticipantsState.SelectedPage.FOCUSED
+            } else {
+              CallParticipantsState.SelectedPage.GRID
+            }
+            callScreenControlsListener.onPageChanged(selected)
+          }
       }
 
       val controlAndInfoState by controlsAndInfoViewModel.state
@@ -193,7 +226,7 @@ class ComposeCallScreenMediator(private val activity: WebRtcCallActivity, viewMo
           pendingParticipantsListener = pendingParticipantsListener,
           overflowParticipants = overflowParticipants,
           localParticipant = callParticipantsState.localParticipant,
-          localRenderState = callParticipantsState.localRenderState,
+          localRenderState = localRenderState,
           reactions = callParticipantsState.reactions,
           callScreenDialogType = dialog,
           callInfoView = {
@@ -218,12 +251,12 @@ class ComposeCallScreenMediator(private val activity: WebRtcCallActivity, viewMo
           onControlsToggled = onControlsToggled,
           onCallScreenDialogDismissed = { callScreenViewModel.dialog.update { CallScreenDialogType.NONE } },
           onWifiToCellularPopupDismissed = { callScreenViewModel.callScreenState.update { it.copy(displayWifiToCellularPopup = false) } },
-          onSwipeToSpeakerHintDismissed = { callScreenViewModel.callScreenState.update { it.copy(displaySwipeToSpeakerHint = false) } },
+          onSwipeToSpeakerHintDismissed = { callScreenViewModel.callScreenState.update { it.copy(swipeHint = SwipeHintType.NONE) } },
           onRemoteMuteToastDismissed = { callScreenViewModel.callScreenState.update { it.copy(remoteMuteToastMessage = null) } },
           callParticipantUpdatePopupController = callParticipantUpdatePopupController,
-          isInternalUser = RemoteConfig.internalUser,
           isSelfAdmin = controlAndInfoState.isSelfAdmin(),
           isCallLink = controlAndInfoState.callLink != null,
+          canRemoteMute = callParticipantsState.groupCallState.isNotIdle,
           onMuteAudio = callInfoCallbacks::onMuteAudio,
           onRemoveFromCall = callInfoCallbacks::onRemoveFromCall,
           onContactDetails = callInfoCallbacks::onContactDetails,
@@ -324,11 +357,15 @@ class ComposeCallScreenMediator(private val activity: WebRtcCallActivity, viewMo
   }
 
   override fun showSpeakerViewHint() {
-    callScreenViewModel.callScreenState.update { it.copy(displaySwipeToSpeakerHint = true) }
+    callScreenViewModel.callScreenState.update { it.copy(swipeHint = SwipeHintType.SPEAKER_VIEW) }
   }
 
   override fun hideSpeakerViewHint() {
-    callScreenViewModel.callScreenState.update { it.copy(displaySwipeToSpeakerHint = false) }
+    callScreenViewModel.callScreenState.update { it.copy(swipeHint = SwipeHintType.NONE) }
+  }
+
+  override fun showScreenShareHint() {
+    callScreenViewModel.callScreenState.update { it.copy(swipeHint = SwipeHintType.SCREEN_SHARE) }
   }
 
   override fun showVideoTooltip(): Dismissible {
@@ -379,6 +416,10 @@ class ComposeCallScreenMediator(private val activity: WebRtcCallActivity, viewMo
     callScreenViewModel.callScreenState.update { it.copy(displayMissingPermissionsNotice = false) }
   }
 
+  override fun showDialog(callScreenDialogType: CallScreenDialogType) {
+    callScreenViewModel.dialog.update { callScreenDialogType }
+  }
+
   override fun onReactWithAnyClick() {
     val bottomSheet = ReactWithAnyEmojiBottomSheetDialogFragment.createForCallingReactions()
     bottomSheet.show(activity.supportFragmentManager, CUSTOM_REACTION_BOTTOM_SHEET_TAG)
@@ -393,6 +434,17 @@ class ComposeCallScreenMediator(private val activity: WebRtcCallActivity, viewMo
   override fun onRaiseHandClick(raised: Boolean) {
     AppDependencies.signalCallManager.raiseHand(raised)
     callScreenViewModel.callScreenState.update { it.copy(displayAdditionalActionsDialog = false) }
+  }
+
+  override fun onScreenShareClick(sharing: Boolean) {
+    callScreenViewModel.callScreenState.update { it.copy(displayAdditionalActionsDialog = false) }
+    controlsListener.value.onScreenShareChanged(sharing)
+  }
+
+  override fun onLogBookmarkClick() {
+    callScreenViewModel.callScreenState.update { it.copy(displayAdditionalActionsDialog = false) }
+    AppDependencies.signalCallManager.logBookmarkMessage()
+    Toast.makeText(activity, "Marked a problem happening now in logs", Toast.LENGTH_SHORT).show()
   }
 
   private fun handleFailure() {

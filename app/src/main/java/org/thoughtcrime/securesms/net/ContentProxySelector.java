@@ -1,5 +1,6 @@
 package org.thoughtcrime.securesms.net;
 
+import androidx.annotation.Nullable;
 
 import org.signal.core.util.logging.Log;
 import org.thoughtcrime.securesms.BuildConfig;
@@ -20,7 +21,7 @@ public class ContentProxySelector extends ProxySelector {
 
   private static final String TAG = Log.tag(ContentProxySelector.class);
 
-  public static final Set<String> WHITELISTED_DOMAINS = new HashSet<>();
+  private static final Set<String> WHITELISTED_DOMAINS = new HashSet<>();
   static {
     WHITELISTED_DOMAINS.add("giphy.com");
   }
@@ -30,12 +31,22 @@ public class ContentProxySelector extends ProxySelector {
                                                                       BuildConfig.CONTENT_PROXY_PORT)));
   }};
 
+  public static boolean isWhitelisted(@Nullable String host) {
+    if (host == null) return false;
+
+    for (String domain : WHITELISTED_DOMAINS) {
+      if (host.equals(domain) || host.endsWith("." + domain)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   @Override
   public List<Proxy> select(URI uri) {
-    for (String domain : WHITELISTED_DOMAINS) {
-      if (uri.getHost().endsWith(domain)) {
-        return CONTENT;
-      }
+    String host = uri.getHost();
+    if (isWhitelisted(host)) {
+      return CONTENT;
     }
     throw new IllegalArgumentException("Tried to proxy a non-whitelisted domain.");
   }

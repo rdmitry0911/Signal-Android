@@ -18,13 +18,19 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.BottomSheetScaffold
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -47,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -55,17 +62,21 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.signal.core.models.recipients.RecipientId
 import org.signal.core.ui.compose.AllNightPreviews
 import org.signal.core.ui.compose.BottomSheets
 import org.signal.core.ui.compose.Previews
+import org.signal.core.ui.compose.SignalIcons
 import org.signal.core.ui.compose.TriggerAlignedPopupState
 import org.signal.core.ui.compose.theme.SignalTheme
 import org.signal.core.util.DimensionUnit
+import org.signal.emoji.EmojiStrings
+import org.signal.remoteconfig.RemoteConfig
 import org.thoughtcrime.securesms.R
-import org.thoughtcrime.securesms.components.emoji.EmojiStrings
 import org.thoughtcrime.securesms.components.webrtc.WebRtcLocalRenderState
 import org.thoughtcrime.securesms.components.webrtc.controls.RaiseHandSnackbar
 import org.thoughtcrime.securesms.conversation.colors.ChatColorsPalette
@@ -75,13 +86,13 @@ import org.thoughtcrime.securesms.events.GroupCallRaiseHandEvent
 import org.thoughtcrime.securesms.events.GroupCallReactionEvent
 import org.thoughtcrime.securesms.events.WebRtcViewModel
 import org.thoughtcrime.securesms.recipients.Recipient
-import org.thoughtcrime.securesms.recipients.RecipientId
 import org.thoughtcrime.securesms.ringrtc.CameraState
 import org.thoughtcrime.securesms.service.webrtc.PendingParticipantCollection
 import kotlin.math.max
 import kotlin.math.round
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import org.signal.core.ui.R as CoreUiR
 
 private const val DRAG_HANDLE_HEIGHT = 22
 private const val SHEET_TOP_PADDING = 9
@@ -90,7 +101,7 @@ private const val SHEET_BOTTOM_PADDING = 16
 /**
  * In-App calling screen displaying controls, info, and participant camera feeds.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun CallScreen(
   callRecipient: Recipient,
@@ -100,8 +111,10 @@ fun CallScreen(
   savedLocalParticipantLandscape: Boolean = false,
   callScreenState: CallScreenState,
   callControlsState: CallControlsState,
+  callParticipantsPagerState: CallParticipantsPagerState,
   callScreenController: CallScreenController = CallScreenController.rememberCallScreenController(
     skipHiddenState = callControlsState.skipHiddenState,
+    hasMultipleRemoteParticipants = callParticipantsPagerState.callParticipants.size > 1,
     onControlsToggled = {},
     callControlsState = callControlsState,
     callControlsListener = CallScreenControlsListener.Empty
@@ -109,7 +122,6 @@ fun CallScreen(
   callScreenControlsListener: CallScreenControlsListener = CallScreenControlsListener.Empty,
   callScreenSheetDisplayListener: CallScreenSheetDisplayListener = CallScreenSheetDisplayListener.Empty,
   additionalActionsListener: AdditionalActionsListener = AdditionalActionsListener.Empty,
-  callParticipantsPagerState: CallParticipantsPagerState,
   pendingParticipantsListener: PendingParticipantsListener = PendingParticipantsListener.Empty,
   callParticipantUpdatePopupController: CallParticipantUpdatePopupController,
   overflowParticipants: List<CallParticipant>,
@@ -127,9 +139,9 @@ fun CallScreen(
   onWifiToCellularPopupDismissed: () -> Unit = {},
   onSwipeToSpeakerHintDismissed: () -> Unit = {},
   onRemoteMuteToastDismissed: () -> Unit = {},
-  isInternalUser: Boolean = false,
   isSelfAdmin: Boolean = false,
   isCallLink: Boolean = false,
+  canRemoteMute: Boolean = false,
   onMuteAudio: (CallParticipant) -> Unit = {},
   onRemoveFromCall: (CallParticipant) -> Unit = {},
   onContactDetails: (CallParticipant) -> Unit = {},
@@ -169,11 +181,17 @@ fun CallScreen(
   val additionalActionsPopupState = TriggerAlignedPopupState.rememberTriggerAlignedPopupState()
   val additionalActionsState = remember(
     callScreenState.reactions,
-    localParticipant.isHandRaised
+    localParticipant.isHandRaised,
+    callScreenState.isLocalScreenSharing,
+    callControlsState.displayEndCallButton
   ) {
     AdditionalActionsState(
       reactions = callScreenState.reactions,
       isSelfHandRaised = localParticipant.isHandRaised,
+      isScreenSharing = callScreenState.isLocalScreenSharing,
+      displayScreenShareToggle = callControlsState.displayEndCallButton && RemoteConfig.screenSharing,
+      isGroupCall = callControlsState.isGroupCall,
+      displayLogBookmark = RemoteConfig.internalUser,
       listener = additionalActionsListener,
       triggerAlignedPopupState = additionalActionsPopupState
     )
@@ -262,6 +280,19 @@ fun CallScreen(
         label = "animate-as-state"
       )
 
+      // With the bars left up, content still has to clear the nav bar once the sheet is gone.
+      val isFullBleed = rememberIsFullBleedCall(callParticipantsPagerState.callParticipants.size)
+      val navigationBarInset = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
+      val bottomInset = if (isFullBleed) padding else maxOf(padding, navigationBarInset)
+
+      // The pip clears the system bars itself, so exclude what the nav bar already covers.
+      val pipBottomInset = (padding - navigationBarInset).coerceAtLeast(0.dp)
+      val isLocalVideoLandscape = rememberIsLocalVideoLandscape(localParticipant)
+      val callScreenMetrics = rememberCallScreenMetrics()
+
+      // The pip lines up with the overflow strip when there is one. CallElementsLayout needs the same value.
+      val pipMargin = if (overflowParticipants.isEmpty()) PipMargin else callScreenMetrics.overflowStripEdgeInset
+
       val onCallInfoClick: () -> Unit = {
         scope.launch {
           if (scaffoldState.bottomSheetState.currentValue == SheetValue.Expanded) {
@@ -329,13 +360,20 @@ fun CallScreen(
         }
       } else if (webRtcCallState.isPassedPreJoin) {
         var longPressedParticipantId by remember { mutableStateOf<CallParticipantId?>(null) }
+        var longPressWindowOffset by remember { mutableStateOf(Offset.Zero) }
+        var anchorWindowOrigin by remember { mutableStateOf(Offset.Zero) }
         val longPressedParticipant = longPressedParticipantId?.let { id ->
           callParticipantsPagerState.callParticipants.find { it.callParticipantId == id }
+        }
+        val density = LocalDensity.current
+        val contextMenuAnchorOffset = remember(longPressWindowOffset, anchorWindowOrigin, density) {
+          val local = longPressWindowOffset - anchorWindowOrigin
+          with(density) { IntOffset(local.x.toInt(), local.y.toInt()) }
         }
 
         CallElementsLayout(
           callGridSlot = {
-            Box {
+            Box(modifier = Modifier.onGloballyPositioned { anchorWindowOrigin = it.positionInRoot() }) {
               CallParticipantsPager(
                 callParticipantsPagerState = callParticipantsPagerState,
                 pagerState = callScreenController.callParticipantsVerticalPagerState,
@@ -356,24 +394,26 @@ fun CallScreen(
                     }
                   }
                 },
-                onParticipantLongPress = if (isInternalUser) {
-                  { participant -> longPressedParticipantId = participant.callParticipantId }
-                } else {
-                  null
+                onParticipantLongPress = { participant, windowOffset ->
+                  longPressedParticipantId = participant.callParticipantId
+                  longPressWindowOffset = windowOffset
                 }
               )
 
-              ParticipantContextMenu(
-                participant = longPressedParticipant,
-                isSelfAdmin = isSelfAdmin,
-                isCallLink = isCallLink,
-                onDismiss = { longPressedParticipantId = null },
-                onMuteAudio = onMuteAudio,
-                onRemoveFromCall = onRemoveFromCall,
-                onContactDetails = onContactDetails,
-                onViewSafetyNumber = onViewSafetyNumber,
-                onGoToChat = onGoToChat
-              )
+              Box(modifier = Modifier.offset { contextMenuAnchorOffset }) {
+                ParticipantContextMenu(
+                  participant = longPressedParticipant,
+                  isSelfAdmin = isSelfAdmin,
+                  isCallLink = isCallLink,
+                  canRemoteMute = canRemoteMute,
+                  onDismiss = { longPressedParticipantId = null },
+                  onMuteAudio = onMuteAudio,
+                  onRemoveFromCall = onRemoveFromCall,
+                  onContactDetails = onContactDetails,
+                  onViewSafetyNumber = onViewSafetyNumber,
+                  onGoToChat = onGoToChat
+                )
+              }
             }
           },
           pictureInPictureSlot = {
@@ -384,6 +424,8 @@ fun CallScreen(
               onClick = onLocalPictureInPictureClicked,
               onToggleCameraDirectionClick = callScreenControlsListener::onCameraDirectionChanged,
               onFocusLocalParticipantClick = onLocalPictureInPictureFocusClicked,
+              isVideoLandscape = isLocalVideoLandscape,
+              margin = pipMargin,
               modifier = Modifier.fillMaxSize()
             )
           },
@@ -407,7 +449,7 @@ fun CallScreen(
             PendingParticipantsInternal(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp))
           },
           callOverflowSlot = {
-            val metrics = rememberCallScreenMetrics()
+            val metrics = callScreenMetrics
             if (overflowParticipants.isNotEmpty()) {
               val lineType = if (LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE) {
                 LayoutStrategyLineType.COLUMN
@@ -421,12 +463,12 @@ fun CallScreen(
                 modifier = when (lineType) {
                   LayoutStrategyLineType.COLUMN ->
                     Modifier
-                      .padding(horizontal = 16.dp)
+                      .padding(end = metrics.overflowStripEdgeInset)
                       .width(metrics.overflowParticipantRendererSize)
 
                   LayoutStrategyLineType.ROW ->
                     Modifier
-                      .padding(vertical = 16.dp)
+                      .padding(top = metrics.overflowStripGridGap, bottom = metrics.overflowStripEdgeInset)
                       .height(metrics.overflowParticipantRendererSize)
                 }
               )
@@ -441,8 +483,11 @@ fun CallScreen(
               )
             }
           },
-          bottomInset = padding,
+          bottomInset = bottomInset,
+          pipBottomInset = pipBottomInset,
           bottomSheetWidth = CallScreenMetrics.SheetMaxWidth,
+          isLocalVideoLandscape = isLocalVideoLandscape,
+          pipMargin = pipMargin,
           localRenderState = localRenderState,
           modifier = Modifier.fillMaxSize()
         )
@@ -465,7 +510,7 @@ fun CallScreen(
       Box(
         modifier = Modifier
           .fillMaxSize()
-          .padding(bottom = padding)
+          .padding(bottom = bottomInset)
       ) {
         AnimatedCallStateUpdate(
           callControlsChange = callScreenState.callControlsChange,
@@ -481,7 +526,7 @@ fun CallScreen(
     CallParticipantUpdatePopup(
       controller = callParticipantUpdatePopupController,
       modifier = Modifier
-        .statusBarsPadding()
+        .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)
         .fillMaxWidth()
     )
   }
@@ -490,15 +535,15 @@ fun CallScreen(
     visible = callScreenState.displayWifiToCellularPopup,
     onDismiss = onWifiToCellularPopupDismissed,
     modifier = Modifier
-      .statusBarsPadding()
+      .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)
       .fillMaxWidth()
   )
 
   SwipeToSpeakerHintPopup(
-    visible = callScreenState.displaySwipeToSpeakerHint,
+    hintType = callScreenState.swipeHint,
     onDismiss = onSwipeToSpeakerHintDismissed,
     modifier = Modifier
-      .statusBarsPadding()
+      .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)
       .fillMaxWidth()
   )
 
@@ -506,7 +551,7 @@ fun CallScreen(
     message = callScreenState.remoteMuteToastMessage,
     onDismiss = onRemoteMuteToastDismissed,
     modifier = Modifier
-      .statusBarsPadding()
+      .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)
       .fillMaxWidth()
   )
 
@@ -526,7 +571,7 @@ private fun LargeLocalVideoRenderer(
     participant = localParticipant,
     renderInPip = false,
     raiseHandAllowed = false,
-    mirrorVideo = localParticipant.cameraDirection == CameraState.Direction.FRONT,
+    mirrorVideo = !localParticipant.isScreenSharing && localParticipant.cameraDirection == CameraState.Direction.FRONT,
     showAudioIndicator = false,
     onInfoMoreInfoClick = null,
     modifier = modifier
@@ -570,6 +615,7 @@ private fun ParticipantContextMenu(
   participant: CallParticipant?,
   isSelfAdmin: Boolean,
   isCallLink: Boolean,
+  canRemoteMute: Boolean,
   onDismiss: () -> Unit,
   onMuteAudio: (CallParticipant) -> Unit,
   onRemoveFromCall: (CallParticipant) -> Unit,
@@ -603,7 +649,7 @@ private fun ParticipantContextMenu(
         .background(color = MaterialTheme.colorScheme.surfaceVariant)
     )
 
-    if (isSelfAdmin && resolved.isMicrophoneEnabled) {
+    if (canRemoteMute && resolved.isMicrophoneEnabled) {
       DropdownMenuItem(
         text = { Text(stringResource(R.string.CallParticipantSheet__mute_audio)) },
         leadingIcon = { Icon(painter = painterResource(R.drawable.symbol_mic_slash_24), contentDescription = null) },
@@ -617,7 +663,7 @@ private fun ParticipantContextMenu(
     if (isSelfAdmin && isCallLink) {
       DropdownMenuItem(
         text = { Text(stringResource(R.string.CallParticipantSheet__remove_from_call)) },
-        leadingIcon = { Icon(painter = painterResource(R.drawable.symbol_minus_circle_24), contentDescription = null) },
+        leadingIcon = { Icon(painter = SignalIcons.MinusCircle.painter, contentDescription = null) },
         onClick = {
           onRemoveFromCall(resolved)
           onDismiss()
@@ -627,7 +673,7 @@ private fun ParticipantContextMenu(
 
     DropdownMenuItem(
       text = { Text(stringResource(R.string.CallParticipantSheet__contact_details)) },
-      leadingIcon = { Icon(painter = painterResource(R.drawable.symbol_person_24), contentDescription = null) },
+      leadingIcon = { Icon(painter = painterResource(CoreUiR.drawable.symbol_person_24), contentDescription = null) },
       onClick = {
         onContactDetails(resolved)
         onDismiss()
@@ -666,6 +712,7 @@ private fun ParticipantContextMenuAdminPreview() {
         ),
         isSelfAdmin = true,
         isCallLink = true,
+        canRemoteMute = true,
         onDismiss = {},
         onMuteAudio = {},
         onRemoveFromCall = {},
@@ -688,6 +735,7 @@ private fun ParticipantContextMenuNonAdminPreview() {
         ),
         isSelfAdmin = false,
         isCallLink = false,
+        canRemoteMute = true,
         onDismiss = {},
         onMuteAudio = {},
         onRemoveFromCall = {},

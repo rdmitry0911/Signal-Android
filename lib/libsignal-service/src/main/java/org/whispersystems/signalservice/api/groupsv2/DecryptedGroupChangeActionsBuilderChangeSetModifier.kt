@@ -19,7 +19,9 @@ internal class DecryptedGroupChangeActionsBuilderChangeSetModifier(private val r
   }
 
   override fun removeDeleteMembers(i: Int) {
+    val removed = result.deleteMembers[i]
     result.deleteMembers = result.deleteMembers.removeIndex(i)
+    result.deleteMembersDeleteData = result.deleteMembersDeleteData.filterNot { it == removed }
   }
 
   override fun removeModifyMemberRoles(i: Int) {
@@ -116,6 +118,11 @@ internal class DecryptedGroupChangeActionsBuilderChangeSetModifier(private val r
 
   override fun clearModifyMemberLabelAccess() {
     result.newMemberLabelAccess = AccessControl.AccessRequired.UNKNOWN
+  }
+
+  override fun clearTerminateGroup() {
+    result.terminateGroup = false
+    result.terminateGroupDeleteData = false
   }
 
   private fun <T> List<T>.removeIndex(i: Int): List<T> {

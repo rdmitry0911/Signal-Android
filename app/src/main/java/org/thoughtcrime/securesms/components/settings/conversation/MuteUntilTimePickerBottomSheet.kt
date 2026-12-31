@@ -1,6 +1,7 @@
 package org.thoughtcrime.securesms.components.settings.conversation
 
 import android.text.format.DateFormat
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -37,21 +38,19 @@ import org.signal.core.ui.compose.Buttons
 import org.signal.core.ui.compose.ComposeBottomSheetDialogFragment
 import org.signal.core.ui.compose.DayNightPreviews
 import org.signal.core.ui.compose.Previews
+import org.signal.core.util.atMidnight
+import org.signal.core.util.atUTC
+import org.signal.core.util.toLocalDateTime
+import org.signal.core.util.toMillis
 import org.thoughtcrime.securesms.R
 import org.thoughtcrime.securesms.util.DateUtils
-import org.thoughtcrime.securesms.util.atMidnight
-import org.thoughtcrime.securesms.util.atUTC
 import org.thoughtcrime.securesms.util.formatHours
-import org.thoughtcrime.securesms.util.toLocalDateTime
-import org.thoughtcrime.securesms.util.toMillis
-import java.time.DayOfWeek
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
-import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 
 class MuteUntilTimePickerBottomSheet : ComposeBottomSheetDialogFragment() {
@@ -75,16 +74,7 @@ class MuteUntilTimePickerBottomSheet : ComposeBottomSheetDialogFragment() {
     val now = remember { LocalDateTime.now() }
 
     val defaultDateTime = remember {
-      if (now.hour < 17) {
-        now.withHour(17).withMinute(0).withSecond(0).withNano(0)
-      } else {
-        val nextMorning = if (now.dayOfWeek == DayOfWeek.FRIDAY || now.dayOfWeek == DayOfWeek.SATURDAY || now.dayOfWeek == DayOfWeek.SUNDAY) {
-          now.with(TemporalAdjusters.next(DayOfWeek.MONDAY))
-        } else {
-          now.plusDays(1)
-        }
-        nextMorning.withHour(8).withMinute(0).withSecond(0).withNano(0)
-      }
+      now.plusDays(1).withHour(8).withMinute(0).withSecond(0).withNano(0)
     }
 
     var selectedDate by remember { mutableLongStateOf(defaultDateTime.toMillis()) }
@@ -100,15 +90,16 @@ class MuteUntilTimePickerBottomSheet : ComposeBottomSheetDialogFragment() {
     }
 
     val zonedDateTime = remember { ZonedDateTime.now() }
-    val timezoneDisclaimer = remember {
-      val zoneOffsetFormatter = DateTimeFormatter.ofPattern("OOOO")
-      val zoneNameFormatter = DateTimeFormatter.ofPattern("zzzz")
-      context.getString(
-        R.string.MuteUntilTimePickerBottomSheet__timezone_disclaimer,
-        zoneOffsetFormatter.format(zonedDateTime),
-        zoneNameFormatter.format(zonedDateTime)
-      )
-    }
+    val zoneOffset = remember { DateTimeFormatter.ofPattern("OOOO").format(zonedDateTime) }
+    val zoneName = remember { DateTimeFormatter.ofPattern("zzzz").format(zonedDateTime) }
+    val timezoneDisclaimer = stringResource(
+      R.string.MuteUntilTimePickerBottomSheet__timezone_disclaimer,
+      zoneOffset,
+      zoneName
+    )
+
+    val selectDateTitle = stringResource(R.string.MuteUntilTimePickerBottomSheet__select_date_title)
+    val selectTimeTitle = stringResource(R.string.MuteUntilTimePickerBottomSheet__select_time_title)
 
     MuteUntilSheetContent(
       dateText = dateText,
@@ -117,7 +108,7 @@ class MuteUntilTimePickerBottomSheet : ComposeBottomSheetDialogFragment() {
       onDateClick = {
         val local = LocalDateTime.now().atMidnight().atUTC().toMillis()
         val datePicker = MaterialDatePicker.Builder.datePicker()
-          .setTitleText(context.getString(R.string.MuteUntilTimePickerBottomSheet__select_date_title))
+          .setTitleText(selectDateTitle)
           .setSelection(selectedDate)
           .setCalendarConstraints(CalendarConstraints.Builder().setStart(local).setValidator(DateValidatorPointForward.now()).build())
           .build()
@@ -138,7 +129,7 @@ class MuteUntilTimePickerBottomSheet : ComposeBottomSheetDialogFragment() {
           .setTimeFormat(timeFormat)
           .setHour(selectedHour)
           .setMinute(selectedMinute)
-          .setTitleText(context.getString(R.string.MuteUntilTimePickerBottomSheet__select_time_title))
+          .setTitleText(selectTimeTitle)
           .build()
 
         timePicker.addOnDismissListener {
@@ -163,6 +154,8 @@ class MuteUntilTimePickerBottomSheet : ComposeBottomSheetDialogFragment() {
         if (timestamp > System.currentTimeMillis()) {
           setFragmentResult(REQUEST_KEY, bundleOf(RESULT_TIMESTAMP to timestamp))
           dismissAllowingStateLoss()
+        } else {
+          Toast.makeText(context, R.string.MuteUntilTimePickerBottomSheet__invalid, Toast.LENGTH_SHORT).show()
         }
       }
     )

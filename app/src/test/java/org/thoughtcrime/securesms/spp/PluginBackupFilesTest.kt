@@ -46,13 +46,13 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
+import org.signal.archive.local.ArchivedFilesWriter
+import org.signal.archive.local.proto.FilesFrame
+import org.signal.archive.local.proto.Metadata
 import org.signal.core.models.AccountEntropyPool
 import org.signal.core.models.ServiceId.ACI
 import org.signal.spp.host.PluginConnectionManager
 import org.signal.spp.host.PluginStateFiles
-import org.thoughtcrime.securesms.backup.v2.local.ArchivedFilesWriter
-import org.thoughtcrime.securesms.backup.v2.local.proto.FilesFrame
-import org.thoughtcrime.securesms.backup.v2.local.proto.Metadata
 import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.testutil.MockSignalStoreRule
 import java.io.ByteArrayOutputStream
@@ -145,7 +145,7 @@ class PluginBackupFilesTest {
     val iv = ByteArray(12) { it.toByte() }
     val cipher = Cipher.getInstance("AES/CTR/NoPadding")
     cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key.deriveLocalBackupMetadataKey(), "AES"), IvParameterSpec(iv + ByteArray(4)))
-    val id = Metadata.EncryptedBackupId(iv = (iv + ByteArray(4)).toByteString(), encryptedId = cipher.doFinal(key.deriveBackupId(owner).value).toByteString())
+    val id = Metadata.EncryptedBackupId(iv = iv.toByteString(), encryptedId = cipher.doFinal(key.deriveBackupId(owner).value).toByteString())
     val list = ByteArrayOutputStream().also { out -> ArchivedFilesWriter(out).use { writer -> media.forEach { writer.write(FilesFrame(mediaName = it)) } } }
 
     val snapshot = File(root, SNAPSHOT).apply { mkdirs() }

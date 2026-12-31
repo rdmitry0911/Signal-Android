@@ -1,14 +1,20 @@
 package org.thoughtcrime.securesms.service.webrtc;
 
-import androidx.annotation.NonNull;
+import android.os.Build;
 
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import org.signal.core.util.DeviceProperties;
 import org.signal.core.util.logging.Log;
 import org.thoughtcrime.securesms.components.webrtc.BroadcastVideoSink;
+import org.thoughtcrime.securesms.dependencies.AppDependencies;
 import org.thoughtcrime.securesms.events.WebRtcViewModel;
 import org.thoughtcrime.securesms.ringrtc.CameraState;
 import org.thoughtcrime.securesms.ringrtc.RemotePeer;
 import org.thoughtcrime.securesms.events.CallParticipant;
 import org.thoughtcrime.securesms.service.webrtc.state.WebRtcServiceState;
+import org.thoughtcrime.securesms.webrtc.audio.AudioDeviceMapping;
 import org.thoughtcrime.securesms.webrtc.audio.SignalAudioManager;
 
 import java.util.Set;
@@ -29,7 +35,7 @@ public abstract class DeviceAwareActionProcessor extends WebRtcActionProcessor {
     Log.i(tag, "handleAudioDeviceChanged(): active: " + activeDevice + " available: " + availableDevices);
 
     if (currentState.getCallInfoState().getCallState() == WebRtcViewModel.State.CALL_CONNECTED) {
-      boolean localVideoEnabled  = currentState.getLocalDeviceState().getCameraState().isEnabled();
+      boolean localVideoEnabled  = currentState.getLocalDeviceState().getCameraState().isEnabled() || currentState.getLocalDeviceState().isScreenSharing();
       boolean remoteVideoEnabled = currentState.getCallInfoState().getRemoteCallParticipantsMap().values().stream().anyMatch(CallParticipant::isVideoEnabled);
       webRtcInteractor.updatePhoneState(WebRtcUtil.getInCallPhoneState(context, localVideoEnabled, remoteVideoEnabled));
     } else {
@@ -54,6 +60,40 @@ public abstract class DeviceAwareActionProcessor extends WebRtcActionProcessor {
     return currentState.builder()
                        .changeLocalDeviceState()
                        .setAudioDeviceChangePending(true)
+                       .setUserSelectedAudioDevice(toAudioDevice(userDevice))
+                       .build();
+  }
+
+  private static @Nullable SignalAudioManager.AudioDevice toAudioDevice(@NonNull SignalAudioManager.ChosenAudioDeviceIdentifier userDevice) {
+    if (userDevice.isLegacy()) {
+      return userDevice.getDesiredAudioDeviceLegacy();
+    }
+
+    Integer deviceId = userDevice.getDesiredAudioDevice31();
+    if (deviceId == null || Build.VERSION.SDK_INT < 31) {
+      return null;
+    }
+
+    return AppDependencies.getAndroidCallAudioManager()
+                          .getAvailableCommunicationDevices()
+                          .stream()
+                          .filter(device -> device.getId() == deviceId)
+                          .map(device -> AudioDeviceMapping.fromPlatformType(device.getType()))
+                          .findFirst()
+                          .orElse(null);
+  }
+
+  @Override
+  protected @NonNull WebRtcServiceState handleMicrophoneSilencedChanged(@NonNull WebRtcServiceState currentState, boolean silenced) {
+    Log.i(tag, "handleMicrophoneSilencedChanged(): silenced: " + silenced + " backgroundRestricted: " + DeviceProperties.isBackgroundRestricted());
+
+    if (!silenced) {
+      return currentState;
+    }
+
+    return currentState.builder()
+                       .changeLocalDeviceState()
+                       .setMicrophoneSilencedTimestamp(System.currentTimeMillis())
                        .build();
   }
 
@@ -61,11 +101,11 @@ public abstract class DeviceAwareActionProcessor extends WebRtcActionProcessor {
   protected @NonNull WebRtcServiceState handleSetCameraFlip(@NonNull WebRtcServiceState currentState) {
     Log.i(tag, "handleSetCameraFlip():");
 
-    if (currentState.getLocalDeviceState().getCameraState().isEnabled() && currentState.getVideoState().getCamera() != null) {
-      currentState.getVideoState().getCamera().flip();
+    if (currentState.getLocalDeviceState().getCameraState().isEnabled() && currentState.getVideoState().getRouter() != null) {
+      currentState.getVideoState().getRouter().flip();
       return currentState.builder()
                          .changeLocalDeviceState()
-                         .cameraState(currentState.getVideoState().getCamera().getCameraState())
+                         .cameraState(currentState.getVideoState().getRouter().getCameraState())
                          .build();
     }
     return currentState;

@@ -11,6 +11,7 @@ import org.signal.libsignal.zkgroup.InvalidInputException
 import org.signal.libsignal.zkgroup.ServerPublicParams
 import org.signal.libsignal.zkgroup.VerificationFailedException
 import org.signal.libsignal.zkgroup.calllinks.CallLinkSecretParams
+import org.signal.remoteconfig.RemoteConfig
 import org.signal.ringrtc.CallException
 import org.signal.ringrtc.CallLinkRootKey
 import org.thoughtcrime.securesms.database.SignalDatabase.Companion.callLinks
@@ -20,7 +21,6 @@ import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.ringrtc.RemotePeer
 import org.thoughtcrime.securesms.service.webrtc.state.WebRtcServiceState
 import org.thoughtcrime.securesms.util.NetworkUtil
-import org.thoughtcrime.securesms.util.RemoteConfig
 import java.io.IOException
 
 /**
@@ -42,6 +42,11 @@ class CallLinkPreJoinActionProcessor(
 
   override fun handlePreJoinCall(currentState: WebRtcServiceState, remotePeer: RemotePeer): WebRtcServiceState {
     Log.i(TAG, "handlePreJoinCall():")
+
+    if (currentState.callInfoState.groupCall != null) {
+      Log.w(TAG, "handlePreJoinCall(): Group call already exists, ignoring duplicate pre-join request")
+      return currentState
+    }
 
     val groupCall = try {
       val callLink = callLinks.getCallLinkByRoomId(remotePeer.recipient.requireCallLinkRoomId())
@@ -77,7 +82,7 @@ class CallLinkPreJoinActionProcessor(
         ByteArray(0),
         AUDIO_LEVELS_INTERVAL,
         dredDuration,
-        RingRtcDynamicConfiguration.getAudioConfig(),
+        RingRtcDynamicConfiguration.getSvcConfig(),
         webRtcInteractor.groupCallObserver
       )
     } catch (e: InvalidInputException) {
@@ -92,7 +97,7 @@ class CallLinkPreJoinActionProcessor(
 
     try {
       groupCall.setOutgoingAudioMuted(true)
-      groupCall.setOutgoingVideoMuted(true)
+      groupCall.setOutgoingVideoMuted(true, false)
       groupCall.setDataMode(NetworkUtil.getCallingDataMode(context, groupCall.localDeviceState.networkRoute.localAdapterType))
       Log.i(TAG, "Connecting to group call: " + currentState.callInfoState.callRecipient.id)
       groupCall.connect()

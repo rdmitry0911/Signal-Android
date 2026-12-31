@@ -7,12 +7,16 @@ package org.signal.registration.screens.verificationcode
 
 import android.app.Application
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
+import assertk.assertThat
+import assertk.assertions.contains
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -21,6 +25,9 @@ import org.robolectric.annotation.Config
 import org.signal.core.ui.CoreUiDependenciesRule
 import org.signal.core.ui.compose.theme.SignalTheme
 import org.signal.registration.test.TestTags
+import org.signal.uicomponents.codeentryfield.CodeEntryFieldEvents
+import org.signal.uicomponents.codeentryfield.CodeEntryFieldState
+import org.signal.uicomponents.codeentryfield.CodeEntryFieldTestTags
 
 /**
  * Tests for VerificationCodeScreen that validate event emissions and UI behavior.
@@ -53,7 +60,7 @@ class VerificationCodeScreenTest {
   }
 
   @Test
-  fun `screen displays all six digit fields`() {
+  fun `screen displays the code field`() {
     // Given
     composeTestRule.setContent {
       SignalTheme {
@@ -65,12 +72,7 @@ class VerificationCodeScreenTest {
     }
 
     // Then
-    composeTestRule.onNodeWithTag(TestTags.VERIFICATION_CODE_DIGIT_0).assertIsDisplayed()
-    composeTestRule.onNodeWithTag(TestTags.VERIFICATION_CODE_DIGIT_1).assertIsDisplayed()
-    composeTestRule.onNodeWithTag(TestTags.VERIFICATION_CODE_DIGIT_2).assertIsDisplayed()
-    composeTestRule.onNodeWithTag(TestTags.VERIFICATION_CODE_DIGIT_3).assertIsDisplayed()
-    composeTestRule.onNodeWithTag(TestTags.VERIFICATION_CODE_DIGIT_4).assertIsDisplayed()
-    composeTestRule.onNodeWithTag(TestTags.VERIFICATION_CODE_DIGIT_5).fetchSemanticsNode()
+    composeTestRule.onNodeWithTag(CodeEntryFieldTestTags.ROOT).assertIsDisplayed()
   }
 
   @Test
@@ -143,38 +145,66 @@ class VerificationCodeScreenTest {
   }
 
   @Test
-  fun `entering complete code emits CodeEntered event`() {
+  fun `typing forwards code field events`() {
     // Given
-    var emittedEvent: VerificationCodeScreenEvents? = null
+    val emittedEvents = mutableListOf<VerificationCodeScreenEvents>()
 
     composeTestRule.setContent {
       SignalTheme {
         VerificationCodeScreen(
           state = VerificationCodeState(),
-          onEvent = { event ->
-            emittedEvent = event
-          }
+          onEvent = { emittedEvents.add(it) }
         )
       }
     }
 
-    // When - enter all 6 digits
-    composeTestRule.onNodeWithTag(TestTags.VERIFICATION_CODE_DIGIT_0).performTextInput("1")
-    composeTestRule.onNodeWithTag(TestTags.VERIFICATION_CODE_DIGIT_1).performTextInput("2")
-    composeTestRule.onNodeWithTag(TestTags.VERIFICATION_CODE_DIGIT_2).performTextInput("3")
-    composeTestRule.onNodeWithTag(TestTags.VERIFICATION_CODE_DIGIT_3).performTextInput("4")
-    composeTestRule.onNodeWithTag(TestTags.VERIFICATION_CODE_DIGIT_4).performTextInput("5")
-    composeTestRule.onNodeWithTag(TestTags.VERIFICATION_CODE_DIGIT_5).performTextInput("6")
-
+    // When
+    composeTestRule.onNodeWithTag(CodeEntryFieldTestTags.ROOT).performTextInput("1")
     composeTestRule.waitForIdle()
 
     // Then
-    assert(emittedEvent is VerificationCodeScreenEvents.CodeEntered) {
-      "Expected CodeEntered event but got $emittedEvent"
+    assertThat(emittedEvents).contains(VerificationCodeScreenEvents.CodeEntryEvent(CodeEntryFieldEvents.CodeChanged("1")))
+  }
+
+  @Test
+  fun `the code field is disabled while submitting`() {
+    // Given
+    composeTestRule.setContent {
+      SignalTheme {
+        VerificationCodeScreen(
+          state = VerificationCodeState(isSubmittingCode = true),
+          onEvent = {}
+        )
+      }
     }
-    assert((emittedEvent as VerificationCodeScreenEvents.CodeEntered).code == "123456") {
-      "Expected code '123456' but got ${(emittedEvent as VerificationCodeScreenEvents.CodeEntered).code}"
+
+    // Then
+    composeTestRule.onNodeWithTag(CodeEntryFieldTestTags.ROOT).assertIsNotEnabled()
+  }
+
+  @Test
+  fun `an auto-filled code is placed in the code field`() {
+    // Given
+    val emittedEvents = mutableListOf<VerificationCodeScreenEvents>()
+
+    composeTestRule.setContent {
+      SignalTheme {
+        VerificationCodeScreen(
+          state = VerificationCodeState(codeEntry = CodeEntryFieldState(code = "123456", pendingOverwrite = "123456")),
+          onEvent = { emittedEvents.add(it) }
+        )
+      }
     }
+
+    // When
+    composeTestRule.waitUntil(timeoutMillis = 5_000) {
+      emittedEvents.contains(VerificationCodeScreenEvents.CodeEntryEvent(CodeEntryFieldEvents.OverwriteApplied))
+    }
+    composeTestRule.waitForIdle()
+
+    // Then
+    composeTestRule.onNodeWithTag(CodeEntryFieldTestTags.digit(0), useUnmergedTree = true).assertTextEquals("1")
+    composeTestRule.onNodeWithTag(CodeEntryFieldTestTags.digit(5), useUnmergedTree = true).assertTextEquals("6")
   }
 
   @Test

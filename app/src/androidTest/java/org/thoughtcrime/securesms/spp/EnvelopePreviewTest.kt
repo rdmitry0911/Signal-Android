@@ -26,10 +26,10 @@ import org.signal.libsignal.protocol.SessionCipher
 import org.signal.libsignal.protocol.SignalProtocolAddress
 import org.signal.libsignal.protocol.state.PreKeyBundle
 import org.signal.libsignal.protocol.state.impl.InMemorySignalProtocolStore
-import org.thoughtcrime.securesms.crypto.DatabaseSecretProvider
+import org.signal.storage.database.DatabaseSecretProvider
+import org.signal.storage.database.SqlCipherDatabaseHook
 import org.thoughtcrime.securesms.database.SessionTable
 import org.thoughtcrime.securesms.database.SignalDatabase
-import org.thoughtcrime.securesms.database.SqlCipherDatabaseHook
 import org.thoughtcrime.securesms.dependencies.AppDependencies
 import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.messages.MessageDecryptor
@@ -67,7 +67,7 @@ class EnvelopePreviewTest {
     val signed = keys.loadSignedPreKeys().first()
     val kyber = keys.loadLastResortKyberPreKeys().first()
     val bundle = PreKeyBundle(1, 1, PreKeyBundle.NULL_PRE_KEY_ID, null, signed.id, signed.keyPair.publicKey, signed.signature, keys.identityKeyPair.publicKey, kyber.id, kyber.keyPair.publicKey, kyber.signature)
-    SessionBuilder(bobStore, SignalProtocolAddress(alice.toString(), 1)).process(bundle)
+    SessionBuilder(bobStore, SignalProtocolAddress(alice.toString(), 1), SignalProtocolAddress(bob.toString(), 1)).process(bundle)
   }
 
   @After
@@ -77,14 +77,14 @@ class EnvelopePreviewTest {
   }
 
   private fun encrypt(content: Content): Envelope {
-    val message = SessionCipher(bobStore, SignalProtocolAddress(alice.toString(), 1))
+    val message = SessionCipher(bobStore, SignalProtocolAddress(alice.toString(), 1), SignalProtocolAddress(bob.toString(), 1))
       .encrypt(PushTransportDetails().getPaddedMessageBody(content.encode()))
     return Envelope(
-      type = Envelope.Type.PREKEY_BUNDLE,
+      type = Envelope.Type.PREKEY_MESSAGE,
       sourceServiceId = bob.toString(),
-      sourceDevice = 1,
+      sourceDeviceId = 1,
       destinationServiceId = alice.toString(),
-      timestamp = ++timestamp,
+      clientTimestamp = ++timestamp,
       serverTimestamp = timestamp,
       content = message.serialize().toByteString(),
       urgent = true
@@ -113,12 +113,11 @@ class EnvelopePreviewTest {
   }
 
   private fun openForWriting(name: String, block: (SQLiteDatabase) -> Unit) {
-    val secret = DatabaseSecretProvider.getOrCreateDatabaseSecret(context).asString()
+    val secret = DatabaseSecretProvider.getOrCreateDatabaseSecret(context).asHex()
     SQLiteDatabase.openDatabase(File(databases, name).path, secret, null, SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING, null, SqlCipherDatabaseHook()).use(block)
   }
 
-  private fun kinds(envelopes: List<Envelope>): List<EnvelopeKind?> =
-    EnvelopePreview(context).use { preview -> envelopes.map { preview.kindOf(profileId, it) } }
+  private fun kinds(envelopes: List<Envelope>): List<EnvelopeKind?> = EnvelopePreview(context).use { preview -> envelopes.map { preview.kindOf(profileId, it) } }
 
   @Test
   fun callsAreToldFromMessages_andNoFileOfTheProfileChanges_andTheImportStillWorks() {
@@ -186,7 +185,7 @@ class EnvelopePreviewTest {
     close()
     val before = hashes()
 
-    val secret = DatabaseSecretProvider.getOrCreateDatabaseSecret(context).asString()
+    val secret = DatabaseSecretProvider.getOrCreateDatabaseSecret(context).asHex()
     EnvelopePreview.openReadOnly(File(databases, "signal.db"), secret).use { database ->
       assertFailure { database.execSQL("DELETE FROM ${SessionTable.TABLE_NAME}") }
     }

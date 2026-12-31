@@ -9,17 +9,14 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.net.Uri;
-import kotlin.Pair;
+
+import androidx.annotation.Nullable;
 
 import com.bumptech.glide.load.data.StreamLocalUriFetcher;
 
 import org.signal.core.util.logging.Log;
-import org.signal.glide.common.io.GlideStreamConfig;
-import org.thoughtcrime.securesms.attachments.AttachmentId;
+import org.signal.core.models.database.AttachmentId;
 import org.thoughtcrime.securesms.mms.PartAuthority;
-import org.thoughtcrime.securesms.providers.BlobProvider;
-import org.thoughtcrime.securesms.util.BitmapDecodingException;
-import org.thoughtcrime.securesms.util.BitmapUtil;
 import org.thoughtcrime.securesms.util.MediaUtil;
 
 import java.io.ByteArrayInputStream;
@@ -32,28 +29,36 @@ class DecryptableStreamLocalUriFetcher extends StreamLocalUriFetcher {
 
   private static final String TAG = Log.tag(DecryptableStreamLocalUriFetcher.class);
 
-  private static final long TOTAL_PIXEL_SIZE_LIMIT = 200_000_000L; // 200 megapixels
-
   private final Context context;
+  private final long    thumbnailTimeUs;
+  private final String  contentType;
 
-  DecryptableStreamLocalUriFetcher(Context context, Uri uri) {
+  private Boolean hasVideoThumbnail;
+  private boolean videoFrameLoaded;
+  private byte[]  videoFrame;
+
+  /**
+   * Instances memoize the expensive checks and the extracted video frame, so a single instance should be reused for every stream opened for the same
+   * uri during a load.
+   *
+   * @param contentType The content type of the data at the uri, if known. Avoids a database lookup to determine whether it's a video.
+   */
+  DecryptableStreamLocalUriFetcher(Context context, Uri uri, long thumbnailTimeUs, @Nullable String contentType) {
     super(context.getContentResolver(), uri);
-    this.context = context;
+    this.context          = context;
+    this.thumbnailTimeUs  = thumbnailTimeUs;
+    this.contentType      = contentType;
   }
 
   @Override
   protected InputStream loadResource(Uri uri, ContentResolver contentResolver) throws FileNotFoundException {
-    if (MediaUtil.hasVideoThumbnail(context, uri)) {
-      Bitmap thumbnail = MediaUtil.getVideoThumbnail(context, uri, 1000);
-
-      if (thumbnail != null) {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        thumbnail.compress(Bitmap.CompressFormat.JPEG, 100, baos);
-        ByteArrayInputStream thumbnailStream = new ByteArrayInputStream(baos.toByteArray());
-        thumbnail.recycle();
-        return thumbnailStream;
+    if (hasVideoThumbnail(uri)) {
+      byte[] frame = getVideoFrame(uri);
+      if (frame != null) {
+        return new ByteArrayInputStream(frame);
       }
-      if (PartAuthority.isAttachmentUri(uri) && MediaUtil.isVideoType(PartAuthority.getAttachmentContentType(context, uri))) {
+
+      if (PartAuthority.isAttachmentUri(uri) && MediaUtil.isVideoType(contentType != null ? contentType : PartAuthority.getAttachmentContentType(context, uri))) {
         try {
           AttachmentId attachmentId = PartAuthority.requireAttachmentId(uri);
           Uri          thumbnailUri = PartAuthority.getAttachmentThumbnailUri(attachmentId);
@@ -68,28 +73,36 @@ class DecryptableStreamLocalUriFetcher extends StreamLocalUriFetcher {
     }
 
     try {
-      if (PartAuthority.isBlobUri(uri) && BlobProvider.isSingleUseMemoryBlob(uri)) {
-        return PartAuthority.getAttachmentThumbnailStream(context, uri);
-      } else if (isSafeSize(context, uri)) {
-        return PartAuthority.getAttachmentThumbnailStream(context, uri);
-      } else {
-        throw new IOException("File dimensions are too large!");
-      }
+      return PartAuthority.getAttachmentThumbnailStream(context, uri);
     } catch (IOException ioe) {
       Log.w(TAG, ioe);
       throw new FileNotFoundException("PartAuthority couldn't load Uri resource.");
     }
   }
 
-  private boolean isSafeSize(Context context, Uri uri) throws IOException {
-    try {
-      InputStream            stream      = PartAuthority.getAttachmentThumbnailStream(context, uri);
-      Pair<Integer, Integer> dimensions  = BitmapUtil.getDimensions(stream);
-      long                   totalPixels = (long) dimensions.getFirst() * dimensions.getSecond();
-      return totalPixels < TOTAL_PIXEL_SIZE_LIMIT;
-    } catch (BitmapDecodingException e) {
-      Long size = PartAuthority.getAttachmentSize(context, uri);
-      return size != null && size < GlideStreamConfig.getMarkReadLimitBytes();
+  private synchronized boolean hasVideoThumbnail(Uri uri) {
+    if (hasVideoThumbnail == null) {
+      hasVideoThumbnail = contentType != null ? MediaUtil.isVideoType(contentType) : MediaUtil.hasVideoThumbnail(context, uri);
     }
+    return hasVideoThumbnail;
+  }
+
+  private synchronized @Nullable byte[] getVideoFrame(Uri uri) {
+    if (videoFrameLoaded) {
+      return videoFrame;
+    }
+
+    long   timeUs    = thumbnailTimeUs > 0 ? thumbnailTimeUs : 1000;
+    Bitmap thumbnail = MediaUtil.getVideoThumbnail(context, uri, timeUs);
+
+    if (thumbnail != null) {
+      ByteArrayOutputStream baos = new ByteArrayOutputStream();
+      thumbnail.compress(Bitmap.CompressFormat.JPEG, 100, baos);
+      thumbnail.recycle();
+      videoFrame = baos.toByteArray();
+    }
+
+    videoFrameLoaded = true;
+    return videoFrame;
   }
 }

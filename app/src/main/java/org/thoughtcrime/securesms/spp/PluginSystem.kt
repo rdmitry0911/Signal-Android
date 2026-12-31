@@ -6,8 +6,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -98,7 +96,8 @@ object PluginSystem {
           )
           android.util.Log.i("PluginSystem", "Auto-initialized passphrase for plugin-managed flow")
         }
-        org.thoughtcrime.securesms.util.TextSecurePreferences.setPromptedPushRegistration(context, true)
+        // The stores are not open yet. RegistrationValues takes this over when it is first used in a profile.
+        androidx.preference.PreferenceManager.getDefaultSharedPreferences(context).edit().putBoolean("pref_prompted_push_registration", true).commit()
       }
     } catch (e: Exception) {
       android.util.Log.w("PluginSystem", "Early discovery failed", e)
@@ -169,8 +168,7 @@ object PluginSystem {
   )
 
   /** True if the plugin may run: the user allowed it with everything that it cannot do without. */
-  private fun isApproved(plugin: PluginDiscovery.DiscoveredPlugin): Boolean =
-    ::approvals.isInitialized && approvals.evaluate(plugin).let { it.approved && it.deniedRequired.isEmpty() }
+  private fun isApproved(plugin: PluginDiscovery.DiscoveredPlugin): Boolean = ::approvals.isInitialized && approvals.evaluate(plugin).let { it.approved && it.deniedRequired.isEmpty() }
 
   @Synchronized
   private fun connect(context: Context, plugin: PluginDiscovery.DiscoveredPlugin): Boolean {
@@ -352,11 +350,9 @@ object PluginSystem {
    */
   fun hasAccountManagerPlugin(): Boolean = accountManagerPlugin() != null
 
-  fun accountManagerPlugin(): PluginDiscovery.DiscoveredPlugin? =
-    discoveredPlugins.firstOrNull { isAccountManager(it) && isApproved(it) }
+  fun accountManagerPlugin(): PluginDiscovery.DiscoveredPlugin? = discoveredPlugins.firstOrNull { isAccountManager(it) && isApproved(it) }
 
-  private fun isAccountManager(plugin: PluginDiscovery.DiscoveredPlugin): Boolean =
-    plugin.manifest.provides.values.any { it.slot == "navigation.tab" } && plugin.manifest.lifecycle.keepAlive
+  private fun isAccountManager(plugin: PluginDiscovery.DiscoveredPlugin): Boolean = plugin.manifest.provides.values.any { it.slot == "navigation.tab" } && plugin.manifest.lifecycle.keepAlive
 
   /**
    * MP-007 production-call-push-metadata-threading v2 — predicate the donor's
@@ -435,7 +431,8 @@ object PluginSystem {
     val activeId = AccountContextManager.getActiveAccountId(context) ?: return
 
     if (org.thoughtcrime.securesms.BuildConfig.DEBUG &&
-        AndroidSignalHandlers.debugSystemProperty("debug.rinq.suppressProfileRemountComplete") == "true") {
+      AndroidSignalHandlers.debugSystemProperty("debug.rinq.suppressProfileRemountComplete") == "true"
+    ) {
       Log.i(TAG, "onProfileRemountComplete SUPPRESSED via debug.rinq.suppressProfileRemountComplete for plugin=$pluginId default_profile=$activeId")
       return
     }
@@ -506,22 +503,36 @@ object PluginSystem {
     val params = buildJsonObject {
       put("reason", reason)
       if (grantResult != null) {
-        put("effective_grants", buildJsonObject {
-          put("granted_required", buildJsonArray {
-            for (cap in grantResult.grantedRequired) add(JsonPrimitive(cap))
-          })
-          put("granted_optional", buildJsonArray {
-            for (cap in grantResult.grantedOptional) add(JsonPrimitive(cap))
-          })
-          put("denied_optional", buildJsonArray {
-            for (dc in grantResult.deniedOptional) {
-              add(buildJsonObject {
-                put("capability", JsonPrimitive(dc.capability))
-                put("denial_reason", JsonPrimitive(dc.denialReason))
-              })
-            }
-          })
-        })
+        put(
+          "effective_grants",
+          buildJsonObject {
+            put(
+              "granted_required",
+              buildJsonArray {
+                for (cap in grantResult.grantedRequired) add(JsonPrimitive(cap))
+              }
+            )
+            put(
+              "granted_optional",
+              buildJsonArray {
+                for (cap in grantResult.grantedOptional) add(JsonPrimitive(cap))
+              }
+            )
+            put(
+              "denied_optional",
+              buildJsonArray {
+                for (dc in grantResult.deniedOptional) {
+                  add(
+                    buildJsonObject {
+                      put("capability", JsonPrimitive(dc.capability))
+                      put("denial_reason", JsonPrimitive(dc.denialReason))
+                    }
+                  )
+                }
+              }
+            )
+          }
+        )
       }
     }
     CoroutineScope(Dispatchers.IO).launch {

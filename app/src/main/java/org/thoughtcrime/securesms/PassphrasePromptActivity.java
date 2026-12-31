@@ -16,7 +16,6 @@
  */
 package org.thoughtcrime.securesms;
 
-import android.animation.Animator;
 import android.app.KeyguardManager;
 import android.content.Context;
 import android.content.Intent;
@@ -48,8 +47,8 @@ import com.airbnb.lottie.LottieAnimationView;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import org.signal.core.util.ThreadUtil;
+import org.signal.core.ui.biometrics.BiometricDeviceAuthentication;
 import org.signal.core.util.logging.Log;
-import org.thoughtcrime.securesms.animation.AnimationCompleteListener;
 import org.thoughtcrime.securesms.components.AnimatingToggle;
 import org.thoughtcrime.securesms.crypto.InvalidPassphraseException;
 import org.thoughtcrime.securesms.crypto.MasterSecret;
@@ -58,7 +57,6 @@ import org.thoughtcrime.securesms.keyvalue.SignalStore;
 import org.thoughtcrime.securesms.logsubmit.SubmitDebugLogActivity;
 import org.thoughtcrime.securesms.util.CommunicationActions;
 import org.thoughtcrime.securesms.util.DynamicIntroTheme;
-import org.thoughtcrime.securesms.util.DynamicLanguage;
 import org.thoughtcrime.securesms.util.SupportEmailUtil;
 import org.thoughtcrime.securesms.util.views.LearnMoreTextView;
 
@@ -76,8 +74,7 @@ public class PassphrasePromptActivity extends PassphraseActivity {
   private static final String BUNDLE_ALREADY_SHOWN      = "bundle_already_shown";
   public  static final String FROM_FOREGROUND           = "from_foreground";
 
-  private DynamicIntroTheme dynamicTheme    = new DynamicIntroTheme();
-  private DynamicLanguage   dynamicLanguage = new DynamicLanguage();
+  private DynamicIntroTheme dynamicTheme = new DynamicIntroTheme();
 
   private View                passphraseAuthContainer;
   private LottieAnimationView unlockView;
@@ -106,7 +103,6 @@ public class PassphrasePromptActivity extends PassphraseActivity {
   public void onCreate(Bundle savedInstanceState) {
     Log.i(TAG, "onCreate()");
     dynamicTheme.onCreate(this);
-    dynamicLanguage.onCreate(this);
     super.onCreate(savedInstanceState);
 
     setContentView(R.layout.prompt_passphrase_activity);
@@ -126,7 +122,6 @@ public class PassphrasePromptActivity extends PassphraseActivity {
   public void onResume() {
     super.onResume();
     dynamicTheme.onResume(this);
-    dynamicLanguage.onResume(this);
 
     setLockTypeVisibility();
 
@@ -244,11 +239,9 @@ public class PassphrasePromptActivity extends PassphraseActivity {
     learnMoreText           = findViewById(R.id.learn_more_text);
     biometricManager        = BiometricManager.from(this);
     biometricPrompt         = new BiometricPrompt(this, new BiometricAuthenticationListener());
-    BiometricPrompt.PromptInfo biometricPromptInfo = new BiometricPrompt.PromptInfo
-                                                                        .Builder()
-                                                                        .setAllowedAuthenticators(BiometricDeviceAuthentication.ALLOWED_AUTHENTICATORS)
-                                                                        .setTitle(getString(R.string.PassphrasePromptActivity_unlock_signal))
-                                                                        .build();
+    BiometricPrompt.PromptInfo biometricPromptInfo = BiometricDeviceAuthentication.createPromptInfoBuilder()
+                                                                                  .setTitle(getString(R.string.PassphrasePromptActivity_unlock_signal))
+                                                                                  .build();
     biometricAuth = new BiometricDeviceAuthentication(biometricManager, biometricPrompt, biometricPromptInfo);
     setSupportActionBar(toolbar);
     getSupportActionBar().setTitle("");
@@ -389,13 +382,7 @@ public class PassphrasePromptActivity extends PassphraseActivity {
       Log.i(TAG, "onAuthenticationSucceeded");
 
       lockScreenButton.setOnClickListener(null);
-      unlockView.addAnimatorListener(new AnimationCompleteListener() {
-        @Override
-        public void onAnimationEnd(Animator animation) {
-          handleAuthenticated();
-        }
-      });
-      unlockView.playAnimation();
+      handleAuthenticated();
     }
 
     @Override

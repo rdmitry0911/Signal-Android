@@ -1,3 +1,34 @@
+val localProps = java.util.Properties().also { props ->
+  val localPropsFile = file("local.properties")
+  if (localPropsFile.exists()) {
+    localPropsFile.inputStream().use { props.load(it) }
+  }
+}
+
+fun optionalBuildCacheValue(envKey: String, localKey: String): String? {
+  return System.getenv(envKey)?.takeIf { it.isNotBlank() }
+    ?: localProps.getProperty(localKey)?.takeIf { it.isNotBlank() }
+}
+
+val remoteBuildCacheUrl: String? = optionalBuildCacheValue("SIGNAL_BUILD_CACHE_URL", "signal.build.cache.url")
+val remoteBuildCacheUser: String? = optionalBuildCacheValue("SIGNAL_BUILD_CACHE_USER", "signal.build.cache.user")
+val remoteBuildCachePassword: String? = optionalBuildCacheValue("SIGNAL_BUILD_CACHE_PASSWORD", "signal.build.cache.password")
+
+buildCache {
+  if (remoteBuildCacheUrl != null) {
+    remote<HttpBuildCache> {
+      url = uri(remoteBuildCacheUrl)
+      isPush = System.getenv("SIGNAL_BUILD_CACHE_PUSH") == "true"
+      if (remoteBuildCacheUser != null && remoteBuildCachePassword != null) {
+        credentials {
+          username = remoteBuildCacheUser
+          password = remoteBuildCachePassword
+        }
+      }
+    }
+  }
+}
+
 pluginManagement {
   repositories {
     google()
@@ -67,12 +98,14 @@ include(":app")
 // Core modules
 include(":core:util")
 include(":core:util-jvm")
-include(":core:models")
-include(":core:models-jvm")
+include(":core:network")
 include(":core:ui")
+include(":core:serialization")
+include(":core:database")
 
 // Lib modules
 include(":lib:libsignal-service")
+include(":lib:network")
 include(":lib:glide")
 include(":lib:photoview")
 include(":lib:sticky-header-grid")
@@ -87,11 +120,26 @@ include(":lib:video")
 include(":lib:image-editor")
 include(":lib:debuglogs-viewer")
 include(":lib:blurhash")
+include(":lib:apng")
+include(":lib:emoji")
+include(":lib:archive")
+include(":lib:ui-components")
+include(":lib:signal-login")
+include(":lib:password-manager")
+include(":lib:storage")
+include(":lib:remote-config")
+include(":lib:locale")
 
 // Feature modules
+include(":feature:app-settings")
 include(":feature:registration")
 include(":feature:camera")
 include(":feature:media-send")
+include(":feature:chat-settings")
+include(":feature:media-keyboard")
+include(":feature:media-viewer")
+include(":feature:media-overview")
+include(":feature:contact-management")
 
 // Demo apps
 include(":demo:paging")
@@ -105,6 +153,9 @@ include(":demo:image-editor")
 include(":demo:debuglogs-viewer")
 include(":demo:registration")
 include(":demo:camera")
+include(":demo:media-keyboard")
+include(":demo:apng")
+include(":demo:list-detail")
 
 // SPP — Signal Plugin Protocol
 include(":spp:spp-protocol")
@@ -113,10 +164,12 @@ include(":spp:spp-ui")
 
 // Testing/Lint modules
 include(":lintchecks")
+include(":fast-lint")
+include(":screener")
 include(":benchmark")
 include(":baseline-profile")
 include(":microbenchmark")
-
+include(":language-split-tests")
 // App project name
 project(":app").name = "Signal-Android"
 

@@ -22,7 +22,7 @@ import org.signal.libsignal.protocol.util.KeyHelper
 import org.signal.libsignal.zkgroup.profiles.ProfileKey
 import org.signal.spp.host.PluginConnectionManager
 import org.signal.spp.protocol.PluginMethods
-import org.thoughtcrime.securesms.database.model.databaseprotos.LinkedDeviceInfo
+import org.signal.storage.protos.LinkedDeviceInfo
 import org.thoughtcrime.securesms.dependencies.AppDependencies
 import org.thoughtcrime.securesms.gcm.FcmUtil
 import org.thoughtcrime.securesms.keyvalue.SignalStore
@@ -84,8 +84,7 @@ object LinkDeviceHandler {
     val configuration = AppDependencies.signalServiceNetworkAccess.getConfiguration()
 
     val socketHandle = ProvisioningSocket.start<ProvisionMessage>(
-      mode = ProvisioningSocket.Mode.LINK,
-      identityKeyPair = IdentityKeyPair.generate(),
+      mode = ProvisioningSocket.Mode.Link(linkAndSyncCapable = true),
       configuration = configuration,
       handler = { id, throwable ->
         Log.w(TAG, "ProvisioningSocket [$id] failed", throwable)
@@ -178,6 +177,11 @@ object LinkDeviceHandler {
       throw IOException("This account is already open in this app.")
     }
 
+    // The profiles are told apart by their number, and the plugin shows it.
+    if (message.number.isNullOrEmpty() || message.pniIdentityKeyPublic == null || message.pniIdentityKeyPrivate == null) {
+      throw IOException("Accounts without a phone number are not supported here.")
+    }
+
     val aciIdentityKeyPair = IdentityKeyPair(IdentityKey(message.aciIdentityKeyPublic!!.toByteArray()), ECPrivateKey(message.aciIdentityKeyPrivate!!.toByteArray()))
     val pniIdentityKeyPair = IdentityKeyPair(IdentityKey(message.pniIdentityKeyPublic!!.toByteArray()), ECPrivateKey(message.pniIdentityKeyPrivate!!.toByteArray()))
 
@@ -217,7 +221,7 @@ object LinkDeviceHandler {
         mediaRootBackupKey = message.mediaRootBackupKey
       )
     )
-    val profileId = PendingLinkedProfile.save(context, metadata, registrationData.registrationId, registrationData.pniRegistrationId)
+    val profileId = PendingLinkedProfile.save(context, metadata, registrationData.registrationId, registrationData.pniRegistrationId, message.authCredentialSalt)
     InactiveAccountFetchListener.schedule(context)
     return profileId
   }

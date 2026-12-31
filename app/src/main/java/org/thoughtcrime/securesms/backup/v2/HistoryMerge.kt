@@ -8,23 +8,32 @@ package org.thoughtcrime.securesms.backup.v2
 import androidx.annotation.WorkerThread
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
+import org.signal.archive.proto.AdHocCall
+import org.signal.archive.proto.Chat
+import org.signal.archive.proto.ChatItem
+import org.signal.archive.proto.Contact
+import org.signal.archive.proto.Group
+import org.signal.archive.proto.GroupChangeChatUpdate
+import org.signal.archive.proto.SimpleChatUpdate
+import org.signal.archive.stream.BackupImportReader
+import org.signal.core.database.SqlUtil
+import org.signal.core.database.insertInto
+import org.signal.core.database.update
+import org.signal.core.database.withinTransaction
 import org.signal.core.models.ServiceId
 import org.signal.core.models.ServiceId.ACI
 import org.signal.core.models.ServiceId.PNI
 import org.signal.core.models.backup.MediaRootBackupKey
+import org.signal.core.models.recipients.RecipientId
 import org.signal.core.util.Base64
-import org.signal.core.util.SqlUtil
 import org.signal.core.util.Stopwatch
 import org.signal.core.util.forEach
-import org.signal.core.util.insertInto
 import org.signal.core.util.logging.Log
 import org.signal.core.util.orNull
 import org.signal.core.util.readToSet
 import org.signal.core.util.readToSingleLong
 import org.signal.core.util.readToSingleObject
 import org.signal.core.util.toInt
-import org.signal.core.util.update
-import org.signal.core.util.withinTransaction
 import org.signal.libsignal.zkgroup.groups.GroupMasterKey
 import org.signal.ringrtc.CallLinkRootKey
 import org.thoughtcrime.securesms.backup.v2.importer.CallLinkArchiveImporter
@@ -32,14 +41,6 @@ import org.thoughtcrime.securesms.backup.v2.importer.ChatItemArchiveImporter
 import org.thoughtcrime.securesms.backup.v2.importer.ContactArchiveImporter
 import org.thoughtcrime.securesms.backup.v2.importer.GroupArchiveImporter
 import org.thoughtcrime.securesms.backup.v2.processor.AdHocCallArchiveProcessor
-import org.thoughtcrime.securesms.backup.v2.proto.AdHocCall
-import org.thoughtcrime.securesms.backup.v2.proto.Chat
-import org.thoughtcrime.securesms.backup.v2.proto.ChatItem
-import org.thoughtcrime.securesms.backup.v2.proto.Contact
-import org.thoughtcrime.securesms.backup.v2.proto.Group
-import org.thoughtcrime.securesms.backup.v2.proto.GroupChangeChatUpdate
-import org.thoughtcrime.securesms.backup.v2.proto.SimpleChatUpdate
-import org.thoughtcrime.securesms.backup.v2.stream.BackupImportReader
 import org.thoughtcrime.securesms.backup.v2.util.forEachFilePointer
 import org.thoughtcrime.securesms.conversation.colors.AvatarColor
 import org.thoughtcrime.securesms.database.AttachmentTable
@@ -58,13 +59,13 @@ import org.thoughtcrime.securesms.dependencies.AppDependencies
 import org.thoughtcrime.securesms.groups.GroupId
 import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.recipients.Recipient
-import org.thoughtcrime.securesms.recipients.RecipientId
+import org.thoughtcrime.securesms.recipients.RecipientIds
 import org.thoughtcrime.securesms.service.webrtc.links.CallLinkRoomId
 import org.thoughtcrime.securesms.util.SignalE164Util
 import java.io.IOException
 import kotlin.math.abs
-import org.thoughtcrime.securesms.backup.v2.proto.CallLink as ArchiveCallLink
-import org.thoughtcrime.securesms.backup.v2.proto.Recipient as ArchiveRecipient
+import org.signal.archive.proto.CallLink as ArchiveCallLink
+import org.signal.archive.proto.Recipient as ArchiveRecipient
 
 /**
  * Adds the messages of a backup to an account that is in use. [BackupRepository.import] replaces the whole
@@ -147,7 +148,7 @@ class HistoryMerge private constructor(private val db: SQLiteDatabase, private v
       } finally {
         if (!isDone) {
           // They have ids of the import, which is undone.
-          RecipientId.clearCache()
+          RecipientIds.clearCache()
           AppDependencies.recipientCache.clear()
           SignalDatabase.threads.clearCache()
         }
@@ -161,8 +162,7 @@ class HistoryMerge private constructor(private val db: SQLiteDatabase, private v
       }
     }
 
-    private fun foreignKeyViolations(db: SQLiteDatabase): Set<String> =
-      db.rawQuery("PRAGMA foreign_key_check", null).readToSet { "${it.getString(0)} ${it.getString(1)} ${it.getString(2)} ${it.getString(3)}" }
+    private fun foreignKeyViolations(db: SQLiteDatabase): Set<String> = db.rawQuery("PRAGMA foreign_key_check", null).readToSet { "${it.getString(0)} ${it.getString(1)} ${it.getString(2)} ${it.getString(3)}" }
   }
 
   /** @param authorId null for a change of a group, which says itself who made it */
@@ -171,8 +171,7 @@ class HistoryMerge private constructor(private val db: SQLiteDatabase, private v
   /** @param editors who made each change of a group, null if that is not known */
   private data class EventText(val content: EventContent, val editors: Map<GroupChangeChatUpdate.Update, ByteString?> = emptyMap()) {
     /** Another app does not always know who it was. */
-    fun saysTheSameAs(other: EventText): Boolean =
-      content == other.content && editors.all { (update, editor) -> editor == null || other.editors[update] == null || editor == other.editors[update] }
+    fun saysTheSameAs(other: EventText): Boolean = content == other.content && editors.all { (update, editor) -> editor == null || other.editors[update] == null || editor == other.editors[update] }
   }
 
   private class Event(val item: ChatItem, val key: MessageKey, val text: EventText)
@@ -194,7 +193,7 @@ class HistoryMerge private constructor(private val db: SQLiteDatabase, private v
   private val firstMessageId = nextId(MessageTable.TABLE_NAME)
   private val firstAttachmentId = nextId(AttachmentTable.TABLE_NAME)
 
-  private val importState = ImportState(MediaRootBackupKey(mediaRootBackupKey))
+  private val importState = ImportState(MediaRootBackupKey(mediaRootBackupKey), BackupMode.LOCAL)
   private val messages = ChatItemArchiveImporter(db, importState, BATCH_SIZE, isMerge = true)
 
   /** Recipients that are only known by their id so far: a member of a group, or somebody who was mentioned. */
@@ -220,13 +219,11 @@ class HistoryMerge private constructor(private val db: SQLiteDatabase, private v
     val total = frames.getStreamLength()
     var count = 0
     for (frame in frames) {
-      when {
-        frame.recipient != null -> import(frame.recipient)
-        frame.chat != null -> import(frame.chat)
-        frame.chatItem != null -> import(frame.chatItem)
-        frame.adHocCall != null -> import(frame.adHocCall)
-        else -> Unit // the account has its own settings
-      }
+      // One of them. The account has its own settings.
+      frame.recipient?.let { import(it) }
+      frame.chat?.let { import(it) }
+      frame.chatItem?.let { import(it) }
+      frame.adHocCall?.let { import(it) }
       if (++count % 100 == 0) {
         if (isCanceled()) throw CanceledException()
         onProgress(frames.getBytesRead(), total)
@@ -239,11 +236,14 @@ class HistoryMerge private constructor(private val db: SQLiteDatabase, private v
   // -- Recipients --
 
   private fun import(recipient: ArchiveRecipient) {
+    val contact = recipient.contact
+    val group = recipient.group
+    val callLink = recipient.callLink
     val id: RecipientId? = when {
       recipient.self != null -> self
-      recipient.contact != null -> import(recipient.contact)
-      recipient.group != null -> import(recipient.group)
-      recipient.callLink != null -> import(recipient.callLink)
+      contact != null -> import(contact)
+      group != null -> import(group)
+      callLink != null -> import(callLink)
       recipient.releaseNotes != null -> SignalStore.releaseChannel.releaseChannelRecipientId
       else -> null
     }
@@ -281,8 +281,7 @@ class HistoryMerge private constructor(private val db: SQLiteDatabase, private v
     return id
   }
 
-  private fun hasIdentity(address: String): Boolean =
-    db.rawQuery("SELECT COUNT(*) FROM ${IdentityTable.TABLE_NAME} WHERE ${IdentityTable.ADDRESS} = ?", SqlUtil.buildArgs(address)).readToSingleLong() > 0
+  private fun hasIdentity(address: String): Boolean = db.rawQuery("SELECT COUNT(*) FROM ${IdentityTable.TABLE_NAME} WHERE ${IdentityTable.ADDRESS} = ?", SqlUtil.buildArgs(address)).readToSingleLong() > 0
 
   /**
    * A recipient that did not exist. The usual way would also get the profile from the server, and give it an id for the
@@ -356,15 +355,14 @@ class HistoryMerge private constructor(private val db: SQLiteDatabase, private v
   }
 
   /** Of its settings only this: whether it is in the archive. */
-  private fun insertThread(recipientId: RecipientId, chat: Chat): Long =
-    db.insertInto(ThreadTable.TABLE_NAME)
-      .values(
-        ThreadTable.RECIPIENT_ID to recipientId.serialize(),
-        ThreadTable.ARCHIVED to chat.archived.toInt(),
-        ThreadTable.READ to ThreadTable.ReadStatus.READ.serialize(),
-        ThreadTable.ACTIVE to 1
-      )
-      .run()
+  private fun insertThread(recipientId: RecipientId, chat: Chat): Long = db.insertInto(ThreadTable.TABLE_NAME)
+    .values(
+      ThreadTable.RECIPIENT_ID to recipientId.serialize(),
+      ThreadTable.ARCHIVED to chat.archived.toInt(),
+      ThreadTable.READ to ThreadTable.ReadStatus.Read.serialize(),
+      ThreadTable.ACTIVE to 1
+    )
+    .run()
 
   // -- Messages --
 
@@ -530,28 +528,28 @@ class HistoryMerge private constructor(private val db: SQLiteDatabase, private v
   }
 
   /** The change, and who made it. */
-  private fun GroupChangeChatUpdate.Update.splitEditor(): Pair<GroupChangeChatUpdate.Update, ByteString?> = when {
-    genericGroupUpdate != null -> newBuilder().genericGroupUpdate(genericGroupUpdate.newBuilder().updaterAci(null).build()).build() to genericGroupUpdate.updaterAci
-    groupCreationUpdate != null -> newBuilder().groupCreationUpdate(groupCreationUpdate.newBuilder().updaterAci(null).build()).build() to groupCreationUpdate.updaterAci
-    groupNameUpdate != null -> newBuilder().groupNameUpdate(groupNameUpdate.newBuilder().updaterAci(null).build()).build() to groupNameUpdate.updaterAci
-    groupAvatarUpdate != null -> newBuilder().groupAvatarUpdate(groupAvatarUpdate.newBuilder().updaterAci(null).build()).build() to groupAvatarUpdate.updaterAci
-    groupDescriptionUpdate != null -> newBuilder().groupDescriptionUpdate(groupDescriptionUpdate.newBuilder().updaterAci(null).build()).build() to groupDescriptionUpdate.updaterAci
-    groupMembershipAccessLevelChangeUpdate != null -> newBuilder().groupMembershipAccessLevelChangeUpdate(groupMembershipAccessLevelChangeUpdate.newBuilder().updaterAci(null).build()).build() to groupMembershipAccessLevelChangeUpdate.updaterAci
-    groupAttributesAccessLevelChangeUpdate != null -> newBuilder().groupAttributesAccessLevelChangeUpdate(groupAttributesAccessLevelChangeUpdate.newBuilder().updaterAci(null).build()).build() to groupAttributesAccessLevelChangeUpdate.updaterAci
-    groupAnnouncementOnlyChangeUpdate != null -> newBuilder().groupAnnouncementOnlyChangeUpdate(groupAnnouncementOnlyChangeUpdate.newBuilder().updaterAci(null).build()).build() to groupAnnouncementOnlyChangeUpdate.updaterAci
-    groupAdminStatusUpdate != null -> newBuilder().groupAdminStatusUpdate(groupAdminStatusUpdate.newBuilder().updaterAci(null).build()).build() to groupAdminStatusUpdate.updaterAci
-    groupMemberAddedUpdate != null -> newBuilder().groupMemberAddedUpdate(groupMemberAddedUpdate.newBuilder().updaterAci(null).build()).build() to groupMemberAddedUpdate.updaterAci
-    groupInvitationRevokedUpdate != null -> newBuilder().groupInvitationRevokedUpdate(groupInvitationRevokedUpdate.newBuilder().updaterAci(null).build()).build() to groupInvitationRevokedUpdate.updaterAci
-    groupJoinRequestApprovalUpdate != null -> newBuilder().groupJoinRequestApprovalUpdate(groupJoinRequestApprovalUpdate.newBuilder().updaterAci(null).build()).build() to groupJoinRequestApprovalUpdate.updaterAci
-    groupInviteLinkResetUpdate != null -> newBuilder().groupInviteLinkResetUpdate(groupInviteLinkResetUpdate.newBuilder().updaterAci(null).build()).build() to groupInviteLinkResetUpdate.updaterAci
-    groupInviteLinkEnabledUpdate != null -> newBuilder().groupInviteLinkEnabledUpdate(groupInviteLinkEnabledUpdate.newBuilder().updaterAci(null).build()).build() to groupInviteLinkEnabledUpdate.updaterAci
-    groupInviteLinkAdminApprovalUpdate != null -> newBuilder().groupInviteLinkAdminApprovalUpdate(groupInviteLinkAdminApprovalUpdate.newBuilder().updaterAci(null).build()).build() to groupInviteLinkAdminApprovalUpdate.updaterAci
-    groupInviteLinkDisabledUpdate != null -> newBuilder().groupInviteLinkDisabledUpdate(groupInviteLinkDisabledUpdate.newBuilder().updaterAci(null).build()).build() to groupInviteLinkDisabledUpdate.updaterAci
-    groupExpirationTimerUpdate != null -> newBuilder().groupExpirationTimerUpdate(groupExpirationTimerUpdate.newBuilder().updaterAci(null).build()).build() to groupExpirationTimerUpdate.updaterAci
-    groupMemberLabelAccessLevelChangeUpdate != null -> newBuilder().groupMemberLabelAccessLevelChangeUpdate(groupMemberLabelAccessLevelChangeUpdate.newBuilder().updaterAci(null).build()).build() to groupMemberLabelAccessLevelChangeUpdate.updaterAci
-    groupMemberRemovedUpdate != null -> newBuilder().groupMemberRemovedUpdate(groupMemberRemovedUpdate.newBuilder().removerAci(null).build()).build() to groupMemberRemovedUpdate.removerAci
-    groupSelfInvitationRevokedUpdate != null -> newBuilder().groupSelfInvitationRevokedUpdate(groupSelfInvitationRevokedUpdate.newBuilder().revokerAci(null).build()).build() to groupSelfInvitationRevokedUpdate.revokerAci
-    else -> this to null
+  private fun GroupChangeChatUpdate.Update.splitEditor(): Pair<GroupChangeChatUpdate.Update, ByteString?> {
+    genericGroupUpdate?.let { return newBuilder().genericGroupUpdate(it.newBuilder().updaterAci(null).build()).build() to it.updaterAci }
+    groupCreationUpdate?.let { return newBuilder().groupCreationUpdate(it.newBuilder().updaterAci(null).build()).build() to it.updaterAci }
+    groupNameUpdate?.let { return newBuilder().groupNameUpdate(it.newBuilder().updaterAci(null).build()).build() to it.updaterAci }
+    groupAvatarUpdate?.let { return newBuilder().groupAvatarUpdate(it.newBuilder().updaterAci(null).build()).build() to it.updaterAci }
+    groupDescriptionUpdate?.let { return newBuilder().groupDescriptionUpdate(it.newBuilder().updaterAci(null).build()).build() to it.updaterAci }
+    groupMembershipAccessLevelChangeUpdate?.let { return newBuilder().groupMembershipAccessLevelChangeUpdate(it.newBuilder().updaterAci(null).build()).build() to it.updaterAci }
+    groupAttributesAccessLevelChangeUpdate?.let { return newBuilder().groupAttributesAccessLevelChangeUpdate(it.newBuilder().updaterAci(null).build()).build() to it.updaterAci }
+    groupAnnouncementOnlyChangeUpdate?.let { return newBuilder().groupAnnouncementOnlyChangeUpdate(it.newBuilder().updaterAci(null).build()).build() to it.updaterAci }
+    groupAdminStatusUpdate?.let { return newBuilder().groupAdminStatusUpdate(it.newBuilder().updaterAci(null).build()).build() to it.updaterAci }
+    groupMemberAddedUpdate?.let { return newBuilder().groupMemberAddedUpdate(it.newBuilder().updaterAci(null).build()).build() to it.updaterAci }
+    groupInvitationRevokedUpdate?.let { return newBuilder().groupInvitationRevokedUpdate(it.newBuilder().updaterAci(null).build()).build() to it.updaterAci }
+    groupJoinRequestApprovalUpdate?.let { return newBuilder().groupJoinRequestApprovalUpdate(it.newBuilder().updaterAci(null).build()).build() to it.updaterAci }
+    groupInviteLinkResetUpdate?.let { return newBuilder().groupInviteLinkResetUpdate(it.newBuilder().updaterAci(null).build()).build() to it.updaterAci }
+    groupInviteLinkEnabledUpdate?.let { return newBuilder().groupInviteLinkEnabledUpdate(it.newBuilder().updaterAci(null).build()).build() to it.updaterAci }
+    groupInviteLinkAdminApprovalUpdate?.let { return newBuilder().groupInviteLinkAdminApprovalUpdate(it.newBuilder().updaterAci(null).build()).build() to it.updaterAci }
+    groupInviteLinkDisabledUpdate?.let { return newBuilder().groupInviteLinkDisabledUpdate(it.newBuilder().updaterAci(null).build()).build() to it.updaterAci }
+    groupExpirationTimerUpdate?.let { return newBuilder().groupExpirationTimerUpdate(it.newBuilder().updaterAci(null).build()).build() to it.updaterAci }
+    groupMemberLabelAccessLevelChangeUpdate?.let { return newBuilder().groupMemberLabelAccessLevelChangeUpdate(it.newBuilder().updaterAci(null).build()).build() to it.updaterAci }
+    groupMemberRemovedUpdate?.let { return newBuilder().groupMemberRemovedUpdate(it.newBuilder().removerAci(null).build()).build() to it.removerAci }
+    groupSelfInvitationRevokedUpdate?.let { return newBuilder().groupSelfInvitationRevokedUpdate(it.newBuilder().revokerAci(null).build()).build() to it.revokerAci }
+    return this to null
   }
 
   /** As the backup has it. A change that this app has seen itself is stored in another form. */
@@ -570,34 +568,30 @@ class HistoryMerge private constructor(private val db: SQLiteDatabase, private v
     simpleUpdate != null || groupChange != null || profileChange != null || learnedProfileChange != null || threadMerge != null || sessionSwitchover != null
   } == true
 
-  private fun hasCall(callId: Long, peer: RecipientId): Boolean =
-    db.rawQuery("SELECT COUNT(*) FROM ${CallTable.TABLE_NAME} WHERE ${CallTable.CALL_ID} = ? AND ${CallTable.PEER} = ?", SqlUtil.buildArgs(callId, peer.toLong())).readToSingleLong() > 0
+  private fun hasCall(callId: Long, peer: RecipientId): Boolean = db.rawQuery("SELECT COUNT(*) FROM ${CallTable.TABLE_NAME} WHERE ${CallTable.CALL_ID} = ? AND ${CallTable.PEER} = ?", SqlUtil.buildArgs(callId, peer.toLong())).readToSingleLong() > 0
 
   /** Signal Desktop does not say who set the timer of a chat, its backups name the owner of the account for that. */
-  private fun hasTimerChange(threadId: Long, dateSent: Long, expiresIn: Long): Boolean =
-    db.rawQuery(
-      """
+  private fun hasTimerChange(threadId: Long, dateSent: Long, expiresIn: Long): Boolean = db.rawQuery(
+    """
       SELECT COUNT(*) FROM ${MessageTable.TABLE_NAME}
       WHERE ${MessageTable.DATE_SENT} = ? AND ${MessageTable.THREAD_ID} = ? AND ${MessageTable.EXPIRES_IN} = ? AND
         (${MessageTable.TYPE} & ${MessageTypes.EXPIRATION_TIMER_UPDATE_BIT}) != 0 AND ${MessageTable.ID} < ?
       """,
-      SqlUtil.buildArgs(dateSent, threadId, expiresIn, firstMessageId)
-    ).readToSingleLong() > 0
+    SqlUtil.buildArgs(dateSent, threadId, expiresIn, firstMessageId)
+  ).readToSingleLong() > 0
 
   // -- Parts of messages --
 
-  private fun findMessage(key: MessageKey): MessageHere? =
-    db.rawQuery(
-      "SELECT ${MessageTable.ID}, ${MessageTable.DATE_SENT}, ${MessageTable.TYPE}, ${MessageTable.BODY}, ${MessageTable.EXPIRES_IN} FROM ${MessageTable.TABLE_NAME} WHERE ${MessageTable.DATE_SENT} = ? AND ${MessageTable.FROM_RECIPIENT_ID} = ? AND ${MessageTable.THREAD_ID} = ?",
-      SqlUtil.buildArgs(key.dateSent, key.authorId.toLong(), key.threadId)
-    ).readToSingleObject { MessageHere(it.getLong(0), it.getLong(1), it.getLong(2), it.getString(3).orEmpty(), it.getLong(4)) }
+  private fun findMessage(key: MessageKey): MessageHere? = db.rawQuery(
+    "SELECT ${MessageTable.ID}, ${MessageTable.DATE_SENT}, ${MessageTable.TYPE}, ${MessageTable.BODY}, ${MessageTable.EXPIRES_IN} FROM ${MessageTable.TABLE_NAME} WHERE ${MessageTable.DATE_SENT} = ? AND ${MessageTable.FROM_RECIPIENT_ID} = ? AND ${MessageTable.THREAD_ID} = ?",
+    SqlUtil.buildArgs(key.dateSent, key.authorId.toLong(), key.threadId)
+  ).readToSingleObject { MessageHere(it.getLong(0), it.getLong(1), it.getLong(2), it.getString(3).orEmpty(), it.getLong(4)) }
 
-  private fun ChatItem.hasContent(): Boolean =
-    (incoming != null || outgoing != null || directionless != null) &&
-      listOfNotNull(
-        standardMessage, contactMessage, stickerMessage, remoteDeletedMessage, updateMessage, paymentNotification,
-        giftBadge, viewOnceMessage, directStoryReplyMessage, poll, adminDeletedMessage
-      ).isNotEmpty()
+  private fun ChatItem.hasContent(): Boolean = (incoming != null || outgoing != null || directionless != null) &&
+    listOfNotNull(
+      standardMessage, contactMessage, stickerMessage, remoteDeletedMessage, updateMessage, paymentNotification,
+      giftBadge, viewOnceMessage, directStoryReplyMessage, poll, adminDeletedMessage
+    ).isNotEmpty()
 
   private fun ChatItem.isEventThatCanRepeat(): Boolean = when {
     updateMessage?.expirationTimerChange != null -> true
@@ -615,19 +609,19 @@ class HistoryMerge private constructor(private val db: SQLiteDatabase, private v
       .expireStartDate(if (isTimerMissing) now else expireStartDate)
       .pinDetails(pinDetails.takeIf { isNewChat })
     // These are parts of a oneof: setting one of them, even to null, removes the others.
-    if (incoming != null) {
-      builder.incoming(incoming.newBuilder().read(true).build())
-    }
-    val quote = standardMessage?.quote
+    incoming?.let { builder.incoming(it.newBuilder().read(true).build()) }
+    val message = standardMessage
+    val quote = message?.quote
     if (quote != null && importState.remoteToLocalRecipientId[quote.authorId] == null) {
-      builder.standardMessage(standardMessage.newBuilder().quote(null).build())
+      builder.standardMessage(message.newBuilder().quote(null).build())
     }
-    val individualCall = updateMessage?.individualCall
-    val groupCall = updateMessage?.groupCall
+    val update = updateMessage
+    val individualCall = update?.individualCall
+    val groupCall = update?.groupCall
     if (individualCall != null) {
-      builder.updateMessage(updateMessage.newBuilder().individualCall(individualCall.newBuilder().read(true).build()).build())
+      builder.updateMessage(update.newBuilder().individualCall(individualCall.newBuilder().read(true).build()).build())
     } else if (groupCall != null) {
-      builder.updateMessage(updateMessage.newBuilder().groupCall(groupCall.newBuilder().read(true).build()).build())
+      builder.updateMessage(update.newBuilder().groupCall(groupCall.newBuilder().read(true).build()).build())
     }
     return builder.build()
   }

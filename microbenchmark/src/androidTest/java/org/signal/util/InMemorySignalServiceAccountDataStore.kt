@@ -198,6 +198,8 @@ class InMemorySignalServiceAccountDataStore : SignalServiceAccountDataStore {
     // Called, but not needed
   }
 
+  override fun setMultiDevice(isMultiDevice: Boolean) = Unit
+
   override fun isMultiDevice(): Boolean {
     return false
   }

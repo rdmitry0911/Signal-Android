@@ -8,7 +8,6 @@ import android.content.ActivityNotFoundException
 import android.content.DialogInterface
 import android.content.Intent
 import android.os.Bundle
-import android.text.SpannableStringBuilder
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -21,35 +20,36 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.snackbar.Snackbar
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.signal.core.models.recipients.RecipientId
 import org.signal.core.ui.BottomSheetUtil
 import org.signal.core.ui.FixedRoundedCornerBottomSheetDialogFragment
 import org.signal.core.util.logging.Log
+import org.signal.core.util.requireDrawable
+import org.thoughtcrime.securesms.BlockUnblockDialog
 import org.thoughtcrime.securesms.R
 import org.thoughtcrime.securesms.avatar.view.AvatarView
 import org.thoughtcrime.securesms.badges.BadgeImageView
 import org.thoughtcrime.securesms.badges.view.ViewBadgeBottomSheetDialogFragment
 import org.thoughtcrime.securesms.calls.YouAreAlreadyInACallSnackbar
+import org.thoughtcrime.securesms.components.SignalProgressDialog
 import org.thoughtcrime.securesms.components.settings.DSLSettingsIcon
 import org.thoughtcrime.securesms.components.settings.conversation.preferences.ButtonStripPreference
+import org.thoughtcrime.securesms.contacts.SystemContactUris
 import org.thoughtcrime.securesms.conversation.v2.data.AvatarDownloadStateCache
-import org.thoughtcrime.securesms.fonts.SignalSymbols
 import org.thoughtcrime.securesms.groups.GroupId
 import org.thoughtcrime.securesms.groups.memberlabel.MemberLabelEducationSheet
 import org.thoughtcrime.securesms.groups.memberlabel.MemberLabelPillView
 import org.thoughtcrime.securesms.nicknames.NicknameActivity
 import org.thoughtcrime.securesms.recipients.Recipient
 import org.thoughtcrime.securesms.recipients.RecipientExporter
-import org.thoughtcrime.securesms.recipients.RecipientId
 import org.thoughtcrime.securesms.recipients.RecipientUtil
 import org.thoughtcrime.securesms.recipients.ui.about.AboutSheet
-import org.thoughtcrime.securesms.util.ContextUtil
-import org.thoughtcrime.securesms.util.SpanUtil
-import org.thoughtcrime.securesms.util.ViewUtil
 import org.thoughtcrime.securesms.util.WindowUtil
 import org.thoughtcrime.securesms.util.visible
-import org.signal.core.ui.R as CoreUiR
 
 /**
  * A bottom sheet that shows some simple recipient details, as well as some actions (like calling,
@@ -69,7 +69,14 @@ class RecipientBottomSheetDialogFragment : FixedRoundedCornerBottomSheetDialogFr
 
     @JvmStatic
     fun show(fragmentManager: FragmentManager, recipientId: RecipientId, groupId: GroupId?) {
-      val recipient = Recipient.resolved(recipientId)
+      show(fragmentManager, Recipient.resolved(recipientId), groupId)
+    }
+
+    /**
+     * For callers that have already looked [recipient] up, so that showing the sheet does not have to.
+     */
+    fun show(fragmentManager: FragmentManager, recipient: Recipient, groupId: GroupId?) {
+      val recipientId = recipient.id
       if (recipient.isSelf) {
         AboutSheet.create(recipient, groupId as? GroupId.V2)
           .show(fragmentManager, BottomSheetUtil.STANDARD_BOTTOM_SHEET_FRAGMENT_TAG)
@@ -216,42 +223,13 @@ class RecipientBottomSheetDialogFragment : FixedRoundedCornerBottomSheetDialogFr
         tapToView.setOnClickListener(null)
       }
 
-      val name = if (recipient.isSelf) requireContext().getString(R.string.note_to_self) else recipient.getDisplayName(requireContext())
-
-      fullName.visible = name.isNotEmpty()
-      val nameBuilder = SpannableStringBuilder(name)
-      if (recipient.showVerified) {
-        SpanUtil.appendSpacer(nameBuilder, 8)
-        SpanUtil.appendCenteredImageSpanWithoutSpace(nameBuilder, ContextUtil.requireDrawable(requireContext(), R.drawable.ic_official_28), 28, 28)
-      } else if (recipient.isSystemContact) {
-        val systemContactGlyph = SignalSymbols.getSpannedString(
-          requireContext(),
-          SignalSymbols.Weight.BOLD,
-          SignalSymbols.Glyph.PERSON_CIRCLE
-        )
-
-        nameBuilder.append(" ")
-        nameBuilder.append(SpanUtil.ofSize(systemContactGlyph, 20))
+      val name = recipient.getDisplayNameForHeadline(requireContext())
+      fullName.apply {
+        text = name
+        visible = name.isNotEmpty()
       }
 
       if (!recipient.isSelf && recipient.isIndividual) {
-        val isLtr = ViewUtil.isLtr(view)
-        val chevronGlyph = SignalSymbols.getSpannedString(
-          requireContext(),
-          SignalSymbols.Weight.BOLD,
-          if (isLtr) SignalSymbols.Glyph.CHEVRON_RIGHT else SignalSymbols.Glyph.CHEVRON_LEFT,
-          CoreUiR.color.signal_colorOutline
-        )
-
-        if (isLtr) {
-          nameBuilder.append(" ")
-          nameBuilder.append(SpanUtil.ofSize(chevronGlyph, 24))
-        } else {
-          nameBuilder.insert(0, " ")
-          nameBuilder.insert(0, SpanUtil.ofSize(chevronGlyph, 24))
-        }
-
-        fullName.text = nameBuilder
         fullName.setOnClickListener {
           dismiss()
           AboutSheet.create(recipient).show(getParentFragmentManager(), null)
@@ -261,8 +239,8 @@ class RecipientBottomSheetDialogFragment : FixedRoundedCornerBottomSheetDialogFr
         nickname.setOnClickListener {
           nicknameLauncher.launch(NicknameActivity.Args(recipientId, false))
         }
-      } else if (recipient.isReleaseNotes) {
-        fullName.text = name
+      } else {
+        fullName.setOnClickListener(null)
       }
 
       noteToSelfDescription.visible = recipient.isSelf
@@ -292,7 +270,7 @@ class RecipientBottomSheetDialogFragment : FixedRoundedCornerBottomSheetDialogFr
 
       val buttonStripModel = ButtonStripPreference.Model(
         state = buttonStripState,
-        background = DSLSettingsIcon.from(ContextUtil.requireDrawable(requireContext(), R.drawable.selectable_recipient_bottom_sheet_icon_button)),
+        background = DSLSettingsIcon.from(requireContext().requireDrawable(R.drawable.selectable_recipient_bottom_sheet_icon_button)),
         enabled = !viewModel.isDeprecatedOrUnregistered,
         onMessageClick = {
           callback?.onMessageClicked()
@@ -329,7 +307,9 @@ class RecipientBottomSheetDialogFragment : FixedRoundedCornerBottomSheetDialogFr
       if (recipient.isSystemContact && !recipient.isGroup && !recipient.isSelf) {
         contactDetailsButton.visible = true
         contactDetailsButton.setOnClickListener {
-          openSystemContactSheet(Intent(Intent.ACTION_VIEW, recipient.contactUri))
+          viewLifecycleOwner.lifecycleScope.launch {
+            openSystemContactSheet(Intent(Intent.ACTION_VIEW, SystemContactUris.resolve(requireContext(), recipient)))
+          }
         }
       } else {
         contactDetailsButton.visible = false
@@ -351,7 +331,7 @@ class RecipientBottomSheetDialogFragment : FixedRoundedCornerBottomSheetDialogFr
       removeFromGroupButton.visible = adminStatus.isCanRemove
 
       if (adminStatus.isCanRemove) {
-        removeFromGroupButton.setOnClickListener { viewModel.onRemoveFromGroupClicked(requireActivity(), adminStatus.isLinkActive) { this.dismiss() } }
+        removeFromGroupButton.setOnClickListener { viewModel.onRemoveFromGroupClicked(requireActivity(), viewLifecycleOwner.lifecycle, adminStatus) { this.dismiss() } }
       }
     }
 
@@ -375,8 +355,19 @@ class RecipientBottomSheetDialogFragment : FixedRoundedCornerBottomSheetDialogFr
       ViewBadgeBottomSheetDialogFragment.show(getParentFragmentManager(), recipientId, null)
     }
 
-    blockButton.setOnClickListener { viewModel.onBlockClicked(requireActivity()) }
-    unblockButton.setOnClickListener { viewModel.onUnblockClicked(requireActivity()) }
+    blockButton.setOnClickListener {
+      val recipient = viewModel.recipient.value ?: return@setOnClickListener
+      BlockUnblockDialog.showBlockFor(requireContext(), recipient) {
+        runWithProgress { viewModel.onBlockClicked(recipient) }
+      }
+    }
+
+    unblockButton.setOnClickListener {
+      val recipient = viewModel.recipient.value ?: return@setOnClickListener
+      BlockUnblockDialog.showUnblockFor(requireContext(), recipient) {
+        runWithProgress { viewModel.onUnblockClicked(recipient) }
+      }
+    }
 
     makeGroupAdminButton.setOnClickListener { viewModel.onMakeGroupAdminClicked(requireActivity()) }
     removeAdminButton.setOnClickListener { viewModel.onRemoveGroupAdminClicked(requireActivity()) }
@@ -481,6 +472,30 @@ class RecipientBottomSheetDialogFragment : FixedRoundedCornerBottomSheetDialogFr
       else -> {
         memberLabelView.visible = false
         aboutView.visible = false
+      }
+    }
+  }
+
+  private fun runWithProgress(operation: () -> Unit) {
+    lifecycleScope.launch(Dispatchers.Main) {
+      val task = async(Dispatchers.Default) {
+        operation()
+      }
+
+      delay(250)
+
+      if (task.isActive) {
+        val dialog = SignalProgressDialog.show(
+          requireContext(),
+          indeterminate = true,
+          cancelable = false
+        )
+
+        try {
+          task.await()
+        } finally {
+          dialog.dismiss()
+        }
       }
     }
   }

@@ -4,22 +4,28 @@ import android.content.Context
 import android.net.Uri
 import androidx.annotation.AnyThread
 import androidx.annotation.WorkerThread
+import androidx.core.text.buildSpannedString
 import io.reactivex.rxjava3.core.Observable
 import io.reactivex.rxjava3.schedulers.Schedulers
 import kotlinx.collections.immutable.toImmutableList
 import org.signal.core.models.ServiceId
 import org.signal.core.models.ServiceId.ACI
 import org.signal.core.models.ServiceId.PNI
+import org.signal.core.models.badges.Badge
+import org.signal.core.models.recipients.RecipientId
+import org.signal.core.ui.fonts.SignalSymbols
+import org.signal.core.ui.util.SpanUtil
+import org.signal.core.ui.util.ViewUtil
 import org.signal.core.util.BidiUtil
+import org.signal.core.util.UsernameUtil.isValidUsernameForSearch
 import org.signal.core.util.Util
-import org.signal.core.util.UuidUtil
 import org.signal.core.util.isNotNullOrBlank
 import org.signal.core.util.logging.Log
 import org.signal.core.util.nullIfBlank
+import org.signal.core.util.requireDrawable
 import org.signal.libsignal.zkgroup.profiles.ExpiringProfileKeyCredential
 import org.thoughtcrime.securesms.R
 import org.thoughtcrime.securesms.avatar.fallback.FallbackAvatar
-import org.thoughtcrime.securesms.badges.models.Badge
 import org.thoughtcrime.securesms.contacts.avatars.ContactPhoto
 import org.thoughtcrime.securesms.contacts.avatars.GroupRecordContactPhoto
 import org.thoughtcrime.securesms.contacts.avatars.ProfileContactPhoto
@@ -48,18 +54,17 @@ import org.thoughtcrime.securesms.phonenumbers.NumberUtil
 import org.thoughtcrime.securesms.profiles.ProfileName
 import org.thoughtcrime.securesms.recipients.Recipient.Companion.external
 import org.thoughtcrime.securesms.service.webrtc.links.CallLinkRoomId
-import org.thoughtcrime.securesms.util.RemoteConfig
 import org.thoughtcrime.securesms.util.SignalE164Util
-import org.thoughtcrime.securesms.util.UsernameUtil.isValidUsernameForSearch
 import org.thoughtcrime.securesms.wallpaper.ChatWallpaper
 import org.whispersystems.signalservice.api.push.SignalServiceAddress
 import org.whispersystems.signalservice.api.util.OptionalUtil
 import java.util.LinkedList
 import java.util.Objects
 import java.util.Optional
+import org.signal.core.ui.R as CoreUiR
 
 /**
- * A recipient represents something you can send messages to, or receive messages from. They could be individuals, groups, or even distribution lists.
+ * A recipient represents something you can send messages to or receive messages from. They could be individuals, groups, or even distribution lists.
  * This class is a snapshot of common state that is used to present recipients through the UI.
  *
  * It's important to note that this is only a snapshot, and the actual state of a recipient can change over time.
@@ -80,6 +85,7 @@ class Recipient(
   val isActiveGroup: Boolean = false,
   val isSelf: Boolean = false,
   val isBlocked: Boolean = false,
+  val blockedAt: Long = 0,
   val muteUntil: Long = 0,
   val messageVibrate: VibrateState = VibrateState.DEFAULT,
   val callVibrate: VibrateState = VibrateState.DEFAULT,
@@ -99,14 +105,14 @@ class Recipient(
   val profileAvatarFileDetails: ProfileAvatarFileDetails = ProfileAvatarFileDetails.NO_DETAILS,
   val isProfileSharing: Boolean = false,
   val hiddenState: HiddenState = HiddenState.NOT_HIDDEN,
-  val lastProfileFetchTime: Long = 0,
   private val notificationChannelValue: String? = null,
   private val sealedSenderAccessModeValue: SealedSenderAccessMode = SealedSenderAccessMode.UNKNOWN,
   private val capabilities: RecipientRecord.Capabilities = RecipientRecord.Capabilities.UNKNOWN,
   val storageId: ByteArray? = null,
-  val mentionSetting: NotificationSetting = NotificationSetting.ALWAYS_NOTIFY,
-  private val callNotificationSettingValue: NotificationSetting = NotificationSetting.ALWAYS_NOTIFY,
-  private val replyNotificationSettingValue: NotificationSetting = NotificationSetting.ALWAYS_NOTIFY,
+  private val mentionSettingValue: NotificationSetting = NotificationSetting.SYSTEM_DEFAULT,
+  private val callNotificationSettingValue: NotificationSetting = NotificationSetting.SYSTEM_DEFAULT,
+  private val replyNotificationSettingValue: NotificationSetting = NotificationSetting.SYSTEM_DEFAULT,
+  private val unreadReminderValue: NotificationSetting = NotificationSetting.SYSTEM_DEFAULT,
   private val wallpaperValue: ChatWallpaper? = null,
   private val chatColorsValue: ChatColors? = null,
   val avatarColor: AvatarColor = AvatarColor.UNKNOWN,
@@ -118,12 +124,18 @@ class Recipient(
   val hasGroupsInCommon: Boolean = false,
   val badges: List<Badge> = emptyList(),
   val isReleaseNotes: Boolean = false,
+  val isDeletedContact: Boolean = false,
   val needsPniSignature: Boolean = false,
   private val callLinkRoomId: CallLinkRoomId? = null,
-  private val groupRecord: Optional<GroupRecord> = Optional.empty(),
+  val groupRecord: Optional<GroupRecord> = Optional.empty(),
   val phoneNumberSharing: PhoneNumberSharingState = PhoneNumberSharingState.UNKNOWN,
   val nickname: ProfileName = ProfileName.EMPTY,
   val note: String? = null,
+  /**
+   * A name supplied by a third party through a shared contact card, for someone we would otherwise
+   * have no name for. Deliberately ranks below [profileName], so a real profile always wins.
+   */
+  val sharedName: ProfileName = ProfileName.EMPTY,
   val keyTransparencyData: ByteArray? = null
 ) {
 
@@ -242,7 +254,7 @@ class Recipient(
       participantIdsValue.isEmpty() || participantIdsValue.size == 1 && participantIdsValue.contains(self().id)
     }
 
-  /** Whether the group is inactive. Groups become inactive when you leave them. */
+  /** Whether the group is inactive. Groups become inactive when you leave them or when the group is terminated. */
   val isInactiveGroup: Boolean
     get() = isGroup && !isActiveGroup
 
@@ -300,6 +312,7 @@ class Recipient(
   val participantAcis: List<ServiceId>
     get() {
       return groupRecord
+        .filter { it.hasV2GroupProperties }
         .map { it.requireV2GroupProperties().getMemberServiceIds().toImmutableList() }
         .orElse(emptyList<ServiceId>().toImmutableList())
     }
@@ -332,13 +345,21 @@ class Recipient(
   /** The notification channel, if both set and supported by the system. Otherwise null. */
   val notificationChannel: String? = if (!NotificationChannels.supported()) null else notificationChannelValue
 
+  /** Whether mentions should break through mute for this recipient. */
+  val mentionSetting: NotificationSetting
+    get() = NotificationSetting.resolve(mentionSettingValue, SignalStore.settings.allowMentionsWhileMuted)
+
   /** Whether calls should break through mute for this recipient. */
   val callNotificationSetting: NotificationSetting
-    get() = if (RemoteConfig.internalUser) callNotificationSettingValue else NotificationSetting.ALWAYS_NOTIFY
+    get() = NotificationSetting.resolve(callNotificationSettingValue, SignalStore.settings.allowCallsWhileMuted)
 
-  /** Whether replies should break through mute for this recipient. Only applicable to groups. */
+  /** Whether replies should break through mute for this recipient. */
   val replyNotificationSetting: NotificationSetting
-    get() = if (groupIdValue == null) NotificationSetting.DO_NOT_NOTIFY else if (RemoteConfig.internalUser) replyNotificationSettingValue else mentionSetting
+    get() = if (groupIdValue == null) NotificationSetting.DO_NOT_NOTIFY else NotificationSetting.resolve(replyNotificationSettingValue, SignalStore.settings.allowRepliesWhileMuted)
+
+  /** Whether this conversation's unread content should be included in the periodic unread reminder */
+  val unreadReminderSetting: NotificationSetting
+    get() = NotificationSetting.resolve(unreadReminderValue, SignalStore.settings.unreadReminderEnabled)
 
   /** The state around whether we can send sealed sender to this user. */
   val sealedSenderAccessMode: SealedSenderAccessMode = if (pni.isPresent && pni == serviceId) {
@@ -346,6 +367,18 @@ class Recipient(
   } else {
     sealedSenderAccessModeValue
   }
+
+  /** The user's capability to receive username sync messages */
+  val usernameSyncMessagesCapability: Capability = capabilities.usernameSyncMessages
+
+  /** The user's capability to participate on an account that has no phone number */
+  val optionalPhoneNumberCapability: Capability = capabilities.optionalPhoneNumber
+
+  /** The user's capability to receive replies that quote a message from a group in their 1:1 chat */
+  val replyPrivatelyCapability: Capability = capabilities.replyPrivately
+
+  /** The user's capability to handle an admin removing them from a group and deleting their group data */
+  val adminRemoveAndDeleteCapability: Capability = capabilities.adminRemoveAndDelete
 
   /** The wallpaper to render as the chat background, if present. */
   val wallpaper: ChatWallpaper?
@@ -364,7 +397,7 @@ class Recipient(
 
   /** A cheap way to check if wallpaper is set without doing any unnecessary proto parsing. */
   val hasWallpaper: Boolean
-    get() = wallpaperValue != null || SignalStore.wallpaper.hasWallpaperSet()
+    get() = wallpaperValue != null || SignalStore.wallpaper.hasWallpaperSet() || isReleaseNotes
 
   /** The color of the chat bubbles to use in a chat with this recipient. */
   val chatColors: ChatColors
@@ -387,13 +420,14 @@ class Recipient(
    * The badge to feature on a recipient's avatar, if any.
    * This value respects the local user's [SignalStore.inAppPayments.getDisplayBadgesOnProfile()] preference.
    */
-  val featuredBadge: Badge? get() {
-    return if (isSelf && !SignalStore.inAppPayments.getDisplayBadgesOnProfile()) {
-      null
-    } else {
-      badges.firstOrNull()
+  val featuredBadge: Badge?
+    get() {
+      return if (isSelf && !SignalStore.inAppPayments.getDisplayBadgesOnProfile()) {
+        null
+      } else {
+        badges.firstOrNull()
+      }
     }
-  }
 
   /** A string combining the about emoji + text for displaying various places. */
   val combinedAboutAndEmoji: String? by lazy { listOf(aboutEmoji, about).filter { it.isNotNullOrBlank() }.joinToString(separator = " ").nullIfBlank() }
@@ -532,7 +566,8 @@ class Recipient(
     return getGroupName(context).isNotNullOrBlank() ||
       nickname.toString().isNotNullOrBlank() ||
       systemContactName.isNotNullOrBlank() ||
-      profileName.toString().isNotNullOrBlank()
+      profileName.toString().isNotNullOrBlank() ||
+      sharedName.toString().isNotNullOrBlank()
   }
 
   fun isMatch(query: String): Boolean {
@@ -548,6 +583,8 @@ class Recipient(
       systemProfileName.givenName,
       profileName.toString(),
       profileName.givenName,
+      sharedName.toString(),
+      sharedName.givenName,
       username.orElse("")
     ).firstOrNull { it.isNotNullOrBlank() }?.lowercase()
 
@@ -568,12 +605,28 @@ class Recipient(
     return BidiUtil.isolateBidi(name)
   }
 
-  fun hasNonUsernameDisplayName(context: Context): Boolean {
-    return getNameFromLocalData(context).isNotNullOrBlank()
+  /** The first name we have for this person, ranking our own nickname for them below their real names. */
+  val sharedContactName: ProfileName?
+    get() = listOf(systemProfileName, profileName, sharedName, nickname).firstOrNull { !it.isEmpty }
+
+  val hasUsernameOrSharedName: Boolean
+    get() = username.isPresent || !sharedName.isEmpty
+
+  /** Excludes shared name and username. */
+  fun hasPersistentDisplayName(context: Context): Boolean {
+    return getNameFromLocalData(context, includeSharedName = false).isNotNullOrBlank()
+  }
+
+  /** Excludes the e164 and email, which a shared name outranks for display. */
+  fun hasDisplayNameOutrankingSharedName(): Boolean {
+    return nickname.toString().isNotBlank() ||
+      systemContactName.isNotNullOrBlank() ||
+      systemProfileName.toString().isNotBlank() ||
+      profileName.toString().isNotBlank()
   }
 
   /** A full-length display name for this user, ignoring the username. */
-  private fun getNameFromLocalData(context: Context): String? {
+  private fun getNameFromLocalData(context: Context, includeSharedName: Boolean = true): String? {
     var name = getGroupName(context)
 
     if (name.isNullOrBlank()) {
@@ -586,6 +639,10 @@ class Recipient(
 
     if (name.isBlank()) {
       name = profileName.toString()
+    }
+
+    if (name.isBlank() && includeSharedName) {
+      name = sharedName.toString()
     }
 
     if (name.isBlank() && e164Value.isNotNullOrBlank()) {
@@ -628,7 +685,8 @@ class Recipient(
     }
 
     if (name.isBlank()) {
-      name = BidiUtil.isolateBidi(context.getString(R.string.Recipient_unknown))
+      val fallback = if (isDeletedContact) R.string.Recipient_deleted_contact else R.string.Recipient_unknown
+      name = BidiUtil.isolateBidi(context.getString(fallback))
     }
 
     return name
@@ -644,6 +702,8 @@ class Recipient(
       systemProfileName.toString(),
       profileName.givenName,
       profileName.toString(),
+      sharedName.givenName,
+      sharedName.toString(),
       username.orElse(null),
       getDisplayName(context)
     ).firstOrNull { it.isNotNullOrBlank() }
@@ -652,16 +712,59 @@ class Recipient(
   }
 
   private fun getUnknownDisplayName(context: Context): String {
-    return if (registered == RegisteredState.NOT_REGISTERED) {
+    return if (isDeletedContact) {
+      context.getString(R.string.Recipient_deleted_contact)
+    } else if (!isResolving && registered == RegisteredState.NOT_REGISTERED) {
       context.getString(R.string.Recipient_deleted_account)
     } else {
       context.getString(R.string.Recipient_unknown)
     }
   }
 
+  /**
+   * Gets the recipient's display name with any applicable decorations:
+   * - A badge icon for verified recipients
+   * - A person-circle glyph for system contacts
+   * - A directional chevron for tappable individual profiles
+   */
+  fun getDisplayNameForHeadline(context: Context): CharSequence {
+    val name = if (isSelf) context.getString(R.string.note_to_self) else getDisplayName(context)
+
+    return buildSpannedString {
+      append(name)
+
+      if (showVerified) {
+        val verifiedBadge = context.requireDrawable(R.drawable.ic_official_28)
+        SpanUtil.appendSpacer(this, 8)
+        SpanUtil.appendCenteredImageSpanWithoutSpace(this, verifiedBadge, 28, 28)
+      } else if (isSystemContact) {
+        val systemContactGlyph = SignalSymbols
+          .getSpannedString(context, SignalSymbols.Weight.BOLD, SignalSymbols.Glyph.PERSON_CIRCLE)
+          .let { SpanUtil.ofSize(it, 20) }
+
+        append("\u00A0")
+        append(systemContactGlyph)
+      }
+
+      if (isIndividual && !isSelf) {
+        val isLtr = ViewUtil.isLtr(context)
+        val chevronGlyph = SignalSymbols.getSpannedString(context, SignalSymbols.Weight.BOLD, if (isLtr) SignalSymbols.Glyph.CHEVRON_RIGHT else SignalSymbols.Glyph.CHEVRON_LEFT, CoreUiR.color.signal_colorOutline)
+          .let { SpanUtil.ofSize(it, 24) }
+
+        if (isLtr) {
+          append("\u00A0")
+          append(chevronGlyph)
+        } else {
+          insert(0, "\u00A0")
+          insert(0, chevronGlyph)
+        }
+      }
+    }
+  }
+
   fun getFallbackAvatar(): FallbackAvatar {
     return if (isSelf) {
-      FallbackAvatar.Resource.Local(avatarColor)
+      FallbackAvatar.Resource.NoteToSelf(avatarColor)
     } else if (isResolving) {
       FallbackAvatar.Transparent
     } else if (isDistributionList) {
@@ -680,6 +783,8 @@ class Recipient(
       FallbackAvatar.forTextOrDefault(systemContactName, avatarColor)
     } else if (!profileName.isEmpty) {
       FallbackAvatar.forTextOrDefault(profileName.toString(), avatarColor)
+    } else if (!sharedName.isEmpty) {
+      FallbackAvatar.forTextOrDefault(sharedName.toString(), avatarColor)
     } else {
       FallbackAvatar.Resource.Person(avatarColor)
     }
@@ -792,6 +897,7 @@ class Recipient(
       isResolving == other.isResolving &&
       isSelf == other.isSelf &&
       isBlocked == other.isBlocked &&
+      blockedAt == other.blockedAt &&
       muteUntil == other.muteUntil &&
       expiresInSeconds == other.expiresInSeconds &&
       profileAvatarFileDetails == other.profileAvatarFileDetails &&
@@ -820,9 +926,10 @@ class Recipient(
       profileAvatar == other.profileAvatar &&
       notificationChannelValue == other.notificationChannelValue &&
       sealedSenderAccessModeValue == other.sealedSenderAccessModeValue &&
-      mentionSetting == other.mentionSetting &&
+      mentionSettingValue == other.mentionSettingValue &&
       callNotificationSettingValue == other.callNotificationSettingValue &&
       replyNotificationSettingValue == other.replyNotificationSettingValue &&
+      unreadReminderValue == other.unreadReminderValue &&
       wallpaperValue == other.wallpaperValue &&
       chatColorsValue == other.chatColorsValue &&
       avatarColor == other.avatarColor &&
@@ -836,6 +943,7 @@ class Recipient(
       phoneNumberSharing == other.phoneNumberSharing &&
       nickname == other.nickname &&
       note == other.note &&
+      sharedName == other.sharedName &&
       keyTransparencyData.contentEquals(other.keyTransparencyData)
   }
 
@@ -960,7 +1068,7 @@ class Recipient(
         throw AssertionError()
       }
 
-      val recipientId = RecipientId.from(SignalServiceAddress(serviceId, e164))
+      val recipientId = RecipientIds.from(SignalServiceAddress(serviceId, e164))
       val resolved = resolved(recipientId)
 
       if (resolved.id != recipientId) {
@@ -1002,28 +1110,6 @@ class Recipient(
     }
 
     /**
-     * A safety wrapper around [.external] for when you know you're using an
-     * identifier for a system contact, and therefore always want to prevent interpreting it as a
-     * UUID. This will crash if given a UUID.
-     *
-     * (This may seem strange, but apparently some devices are returning valid UUIDs for contacts)
-     */
-    @JvmStatic
-    @WorkerThread
-    fun externalContact(identifier: String): Recipient? {
-      val id: RecipientId = if (UuidUtil.isUuid(identifier)) {
-        throw AssertionError("UUIDs are not valid system contact identifiers!")
-      } else if (NumberUtil.isValidEmail(identifier)) {
-        SignalDatabase.recipients.getOrInsertFromEmail(identifier)
-      } else {
-        val e164 = SignalE164Util.formatAsE164(identifier) ?: return null
-        SignalDatabase.recipients.getOrInsertFromE164(e164)
-      }
-
-      return resolved(id)
-    }
-
-    /**
      * A version of [external] that should be used when you know the
      * identifier is a groupId.
      *
@@ -1051,12 +1137,12 @@ class Recipient(
     @JvmStatic
     @WorkerThread
     fun externalPossiblyMigratedGroup(groupId: GroupId): Recipient {
-      val id = RecipientId.from(groupId)
+      val id = RecipientIds.from(groupId)
       return try {
         resolved(id)
       } catch (ex: MissingRecipientException) {
         Log.w(TAG, "Could not find recipient ($id) for group $groupId. Clearing RecipientId cache and trying again.", ex)
-        RecipientId.clearCache()
+        RecipientIds.clearCache()
         resolved(SignalDatabase.recipients.getOrInsertFromPossiblyMigratedGroupId(groupId))
       }
     }

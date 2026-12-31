@@ -24,17 +24,14 @@ import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import org.signal.core.util.Base64
 import org.signal.core.util.logging.Log
-import org.signal.libsignal.protocol.IdentityKeyPair
-import org.signal.registration.proto.RegistrationProvisionEnvelope
+import org.signal.network.config.SignalServiceConfiguration
+import org.signal.network.websocket.WebSocketMessage
+import org.signal.network.websocket.WebSocketRequestMessage
+import org.signal.network.websocket.WebSocketResponseMessage
 import org.whispersystems.signalservice.api.buildOkHttpClient
 import org.whispersystems.signalservice.api.chooseUrl
-import org.whispersystems.signalservice.internal.configuration.SignalServiceConfiguration
 import org.whispersystems.signalservice.internal.crypto.SecondaryProvisioningCipher
-import org.whispersystems.signalservice.internal.push.ProvisionEnvelope
 import org.whispersystems.signalservice.internal.push.ProvisioningAddress
-import org.whispersystems.signalservice.internal.websocket.WebSocketMessage
-import org.whispersystems.signalservice.internal.websocket.WebSocketRequestMessage
-import org.whispersystems.signalservice.internal.websocket.WebSocketResponseMessage
 import java.io.Closeable
 import java.io.IOException
 import java.net.SocketTimeoutException
@@ -47,7 +44,6 @@ import kotlin.time.Duration.Companion.seconds
 class ProvisioningSocket<T> private constructor(
   private val mode: Mode,
   val id: Int,
-  identityKeyPair: IdentityKeyPair,
   configuration: SignalServiceConfiguration,
   private val scope: CoroutineScope
 ) {
@@ -60,7 +56,6 @@ class ProvisioningSocket<T> private constructor(
 
     fun <T> start(
       mode: Mode,
-      identityKeyPair: IdentityKeyPair,
       configuration: SignalServiceConfiguration,
       handler: ProvisioningSocketExceptionHandler,
       block: suspend CoroutineScope.(ProvisioningSocket<T>) -> Unit
@@ -71,7 +66,7 @@ class ProvisioningSocket<T> private constructor(
       scope.launch {
         var socket: ProvisioningSocket<T>? = null
         try {
-          socket = ProvisioningSocket(mode, socketId, identityKeyPair, configuration, scope)
+          socket = ProvisioningSocket(mode, socketId, configuration, scope)
           socket.connect()
           block(socket)
         } catch (e: CancellationException) {
@@ -114,7 +109,7 @@ class ProvisioningSocket<T> private constructor(
   private val serviceUrl = configuration.signalServiceUrls.chooseUrl()
   private val okhttp = serviceUrl.buildOkHttpClient(configuration)
 
-  private val cipher = SecondaryProvisioningCipher(identityKeyPair)
+  private val cipher = SecondaryProvisioningCipher.generate()
   private var webSocket: WebSocket? = null
 
   private val provisioningUrlDeferral: CompletableDeferred<String> = CompletableDeferred()
@@ -179,17 +174,19 @@ class ProvisioningSocket<T> private constructor(
     override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
       val message: WebSocketMessage = WebSocketMessage.ADAPTER.decode(bytes)
 
-      if (message.response != null && message.response.id == lastKeepAliveId) {
+      val response = message.response
+      if (response != null && response.id == lastKeepAliveId) {
         Log.d(TAG, "[$id] [onMessage] Keep alive received")
         return
       }
 
-      if (message.request == null) {
+      val request = message.request
+      if (request == null) {
         Log.w(TAG, "[$id] [onMessage] Received null request")
         return
       }
 
-      val success = webSocket.send(message.request.toResponse().encode().toByteString())
+      val success = webSocket.send(request.toResponse().encode().toByteString())
 
       if (!success) {
         Log.w(TAG, "[$id] [onMessage] Failed to send response")
@@ -199,10 +196,11 @@ class ProvisioningSocket<T> private constructor(
 
       Log.d(TAG, "[$id] [onMessage] Processing request")
 
-      if (message.request.verb == "PUT" && message.request.body != null) {
-        when (message.request.path) {
+      val body = request.body
+      if (request.verb == "PUT" && body != null) {
+        when (request.path) {
           "/v1/address" -> {
-            val address = ProvisioningAddress.ADAPTER.decode(message.request.body).address
+            val address = ProvisioningAddress.ADAPTER.decode(body).address
             if (address != null) {
               provisioningUrlDeferral.complete(generateProvisioningUrl(address))
             } else {
@@ -212,8 +210,8 @@ class ProvisioningSocket<T> private constructor(
 
           "/v1/message" -> {
             when (mode) {
-              Mode.REREG -> provisioningMessageDeferral.complete(cipher.decrypt(RegistrationProvisionEnvelope.ADAPTER.decode(message.request.body)) as SecondaryProvisioningCipher.ProvisioningDecryptResult<T>)
-              Mode.LINK -> provisioningMessageDeferral.complete(cipher.decrypt(ProvisionEnvelope.ADAPTER.decode(message.request.body)) as SecondaryProvisioningCipher.ProvisioningDecryptResult<T>)
+              is Mode.Rereg -> provisioningMessageDeferral.complete(cipher.decryptRegistrationProvisionEnvelope(body.toByteArray()) as SecondaryProvisioningCipher.ProvisioningDecryptResult<T>)
+              is Mode.Link -> provisioningMessageDeferral.complete(cipher.decryptProvisionEnvelope(body.toByteArray()) as SecondaryProvisioningCipher.ProvisioningDecryptResult<T>)
             }
           }
 
@@ -288,9 +286,9 @@ class ProvisioningSocket<T> private constructor(
     }
   }
 
-  enum class Mode(val host: String, val params: String) {
-    REREG("rereg", ""),
-    LINK("linkdevice", "&capabilities=backup5")
+  sealed class Mode(val host: String, val params: String) {
+    data object Rereg : Mode("rereg", "&capabilities=nopni")
+    data class Link(val linkAndSyncCapable: Boolean) : Mode("linkdevice", "&capabilities=" + listOfNotNull("backup5".takeIf { linkAndSyncCapable }, "nopni", "nopni2").joinToString(","))
   }
 
   fun interface ProvisioningSocketExceptionHandler {

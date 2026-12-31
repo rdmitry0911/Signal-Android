@@ -13,39 +13,53 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.style.Hyphens
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.sp
 import org.signal.core.ui.CoreUiDependencies
 import org.signal.core.ui.compose.ProvideIncognitoKeyboard
 
+/**
+ * Headings and labels hyphenate a word too long for its line, rather than breaking it at an arbitrary letter. This also
+ * lets lines break at a hyphen already in the text, which they otherwise don't. Body text is left alone.
+ */
 private val typography = Typography().run {
   copy(
+    displayLarge = displayLarge.copy(hyphens = Hyphens.Auto),
+    displayMedium = displayMedium.copy(hyphens = Hyphens.Auto),
+    displaySmall = displaySmall.copy(hyphens = Hyphens.Auto),
     headlineLarge = headlineLarge.copy(
       fontSize = 32.sp,
       lineHeight = 40.sp,
-      letterSpacing = 0.sp
+      letterSpacing = 0.sp,
+      hyphens = Hyphens.Auto
     ),
     headlineMedium = headlineMedium.copy(
       fontSize = 28.sp,
       lineHeight = 36.sp,
-      letterSpacing = 0.sp
+      letterSpacing = 0.sp,
+      hyphens = Hyphens.Auto
     ),
+    headlineSmall = headlineSmall.copy(hyphens = Hyphens.Auto),
     titleLarge = titleLarge.copy(
       fontSize = 22.sp,
       lineHeight = 28.sp,
-      letterSpacing = 0.sp
+      letterSpacing = 0.sp,
+      hyphens = Hyphens.Auto
     ),
     titleMedium = titleMedium.copy(
       fontSize = 18.sp,
       lineHeight = 24.sp,
       letterSpacing = 0.0125.sp,
       fontFamily = FontFamily.SansSerif,
-      fontStyle = FontStyle.Normal
+      fontStyle = FontStyle.Normal,
+      hyphens = Hyphens.Auto
     ),
     titleSmall = titleSmall.copy(
       fontSize = 16.sp,
       lineHeight = 22.sp,
-      letterSpacing = 0.0125.sp
+      letterSpacing = 0.0125.sp,
+      hyphens = Hyphens.Auto
     ),
     bodyLarge = bodyLarge.copy(
       fontSize = 16.sp,
@@ -65,17 +79,20 @@ private val typography = Typography().run {
     labelLarge = labelLarge.copy(
       fontSize = 14.sp,
       lineHeight = 20.sp,
-      letterSpacing = 0.0107.sp
+      letterSpacing = 0.0107.sp,
+      hyphens = Hyphens.Auto
     ),
     labelMedium = labelMedium.copy(
       fontSize = 13.sp,
       lineHeight = 16.sp,
-      letterSpacing = 0.0192.sp
+      letterSpacing = 0.0192.sp,
+      hyphens = Hyphens.Auto
     ),
     labelSmall = labelSmall.copy(
       fontSize = 12.sp,
       lineHeight = 16.sp,
-      letterSpacing = 0.025.sp
+      letterSpacing = 0.025.sp,
+      hyphens = Hyphens.Auto
     )
   )
 }
@@ -87,6 +104,7 @@ private val lightColorScheme = lightColorScheme(
   secondaryContainer = Color(0xFFDCE5F9),
   surface = Color(0xFFFBFCFF),
   surfaceContainerLow = Color(0xFFF2F5F9),
+  surfaceContainerHighest = Color(0xFFE7EBF3),
   surfaceVariant = Color(0xFFE7EBF3),
   background = Color(0xFFFBFCFF),
   error = Color(0xFFBA1B1B),
@@ -103,13 +121,16 @@ private val lightColorScheme = lightColorScheme(
 
 private val lightExtendedColors = ExtendedColors(
   neutralSurface = Color(0x99FFFFFF),
+  neutralFill = Color(0x1A000000),
   colorOnCustom = Color(0xFFFFFFFF),
   colorOnCustomVariant = Color(0xB3FFFFFF),
-  colorSurface1 = Color(0xFFF2F5F9),
+  colorSecondaryContainer1 = Color(0xFFF5F8FD),
+  colorSurface1 = Color(0xFFF1F3F8),
   colorSurface2 = Color(0xFFEDF0F6),
   colorSurface3 = Color(0xFFE8ECF4),
   colorSurface4 = Color(0xFFE6EAF3),
   colorSurface5 = Color(0xFFE3E7F1),
+  colorSurfaceVariantFill = Color(0xCCFFFFFF),
   colorTransparent1 = Color(0x14FFFFFF),
   colorTransparent2 = Color(0x29FFFFFF),
   colorTransparent3 = Color(0x8FFFFFFF),
@@ -123,18 +144,25 @@ private val lightExtendedColors = ExtendedColors(
   colorTransparentInverse4 = Color(0xB8000000),
   colorTransparentInverse5 = Color(0xE0000000),
   colorNeutralInverse = Color(0xFF121212),
-  colorNeutralVariantInverse = Color(0xFF5C5C5C)
+  colorNeutralVariantInverse = Color(0xFF5C5C5C),
+  colorWarning = Color(0x1FB44828),
+  colorOnWarning = Color(0xFFB44828),
+  colorAlert = Color(0xFFEF5350),
+  colorAlertDisabled = Color(0x80EF5350)
 )
 
 private val darkExtendedColors = ExtendedColors(
   neutralSurface = Color(0x14FFFFFF),
+  neutralFill = Color(0x33FFFFFF),
   colorOnCustom = Color(0xFFFFFFFF),
-  colorOnCustomVariant = Color(0xB3FFFFFF),
+  colorOnCustomVariant = Color(0x18FFFFFF),
+  colorSecondaryContainer1 = Color(0xFF585C6D),
   colorSurface1 = Color(0xFF23242A),
   colorSurface2 = Color(0xFF272A31),
   colorSurface3 = Color(0xFF2C2F37),
   colorSurface4 = Color(0xFF2E3039),
   colorSurface5 = Color(0xFF31343E),
+  colorSurfaceVariantFill = Color(0x33FFFFFF),
   colorTransparent1 = Color(0x0AFFFFFF),
   colorTransparent2 = Color(0x1FFFFFFF),
   colorTransparent3 = Color(0x29FFFFFF),
@@ -148,7 +176,11 @@ private val darkExtendedColors = ExtendedColors(
   colorTransparentInverse4 = Color(0xB8000000),
   colorTransparentInverse5 = Color(0xF5000000),
   colorNeutralInverse = Color(0xE0FFFFFF),
-  colorNeutralVariantInverse = Color(0xA3FFFFFF)
+  colorNeutralVariantInverse = Color(0xA3FFFFFF),
+  colorWarning = Color(0x1FEB977D),
+  colorOnWarning = Color(0xFFEB977D),
+  colorAlert = Color(0xFFF44336),
+  colorAlertDisabled = Color(0x80F44336)
 )
 
 private val darkColorScheme = darkColorScheme(
@@ -158,6 +190,7 @@ private val darkColorScheme = darkColorScheme(
   secondaryContainer = Color(0xFF414659),
   surface = Color(0xFF1B1C1F),
   surfaceContainerLow = Color(0xFF23242A),
+  surfaceContainerHighest = Color(0xFF303133),
   surfaceVariant = Color(0xFF303133),
   background = Color(0xFF1B1C1F),
   error = Color(0xFFFFB4A9),
@@ -205,6 +238,19 @@ fun SignalTheme(
         content = content
       )
     }
+  }
+}
+
+/**
+ * Applies the light color scheme to [content] regardless of the ambient theme, leaving typography and shapes untouched.
+ */
+@Composable
+fun ForceLightColors(content: @Composable () -> Unit) {
+  CompositionLocalProvider(LocalExtendedColors provides lightExtendedColors) {
+    MaterialTheme(
+      colorScheme = lightColorScheme,
+      content = content
+    )
   }
 }
 

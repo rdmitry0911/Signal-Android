@@ -13,10 +13,10 @@ import io.mockk.verify
 import org.junit.Before
 import org.junit.Ignore
 import org.junit.Test
+import org.signal.core.util.Debouncer
 import org.thoughtcrime.securesms.jobmanager.persistence.DependencySpec
 import org.thoughtcrime.securesms.jobmanager.persistence.JobSpec
 import org.thoughtcrime.securesms.jobmanager.persistence.JobStorage
-import org.thoughtcrime.securesms.util.Debouncer
 import kotlin.time.Duration.Companion.seconds
 
 @Ignore("When running tests in bulk, this causes the JVM to OOM, I think because we're creating lots of threads that don't get cleaned up, and I haven't figured out a nice way to fix it yet.")
@@ -137,6 +137,18 @@ class JobControllerTest {
     // Then
     verify { testJob.onFailure() }
     verify(exactly = 0) { jobStorage.insertJobs(any()) }
+  }
+
+  @Test
+  fun `getJobSpecs returns specs for known ids and skips unknown ones`() {
+    val job1Spec = createJobSpec("job-1", "TestFactory")
+    every { jobStorage.getJobSpec("job-1") } returns job1Spec
+    every { jobStorage.getJobSpec("missing") } returns null
+
+    val result = jobController.getJobSpecs(listOf("job-1", "missing"))
+
+    assertThat(result).isEqualTo(listOf(job1Spec))
+    verify(exactly = 0) { jobStorage.getAllMatchingFilter(any()) }
   }
 
   @Test

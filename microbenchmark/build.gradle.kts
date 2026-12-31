@@ -1,24 +1,25 @@
 @file:Suppress("UnstableApiUsage")
 
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+
 plugins {
   id("com.android.library")
   id("androidx.benchmark")
-  id("org.jetbrains.kotlin.android")
   id("ktlint")
 }
 
 android {
   namespace = "org.signal.microbenchmark"
-  compileSdkVersion = libs.versions.compileSdk.get()
+
+  compileSdk {
+    version = release(libs.versions.compileSdk.get().toInt())
+  }
 
   compileOptions {
     isCoreLibraryDesugaringEnabled = true
     sourceCompatibility = JavaVersion.toVersion(libs.versions.javaVersion.get())
     targetCompatibility = JavaVersion.toVersion(libs.versions.javaVersion.get())
-  }
-
-  kotlinOptions {
-    jvmTarget = libs.versions.kotlinJvmTarget.get()
   }
 
   defaultConfig {
@@ -43,12 +44,17 @@ android {
   }
 }
 
+kotlin {
+  compilerOptions {
+    jvmTarget = JvmTarget.fromTarget(libs.versions.kotlinJvmTarget.get())
+  }
+}
+
 dependencies {
   coreLibraryDesugaring(libs.android.tools.desugar)
   lintChecks(project(":lintchecks"))
 
   implementation(project(":core:util"))
-  implementation(project(":core:models-jvm"))
 
   // Base dependencies
   androidTestImplementation(testLibs.junit.junit)

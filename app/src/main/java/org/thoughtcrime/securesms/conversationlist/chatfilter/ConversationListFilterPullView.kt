@@ -54,7 +54,12 @@ class ConversationListFilterPullView @JvmOverloads constructor(
     private val COLOR_EVALUATOR = ArgbEvaluatorCompat.getInstance()
   }
 
+  private var inflatedBinding: ConversationListFilterPullViewBinding? = null
   private val binding: ConversationListFilterPullViewBinding
+    get() = inflatedBinding ?: inflateContents()
+
+  @StringRes
+  private var pillText: Int? = null
   private var state: FilterPullState = FilterPullState.CLOSED
   private var source: ConversationFilterSource = ConversationFilterSource.DRAG
 
@@ -62,14 +67,8 @@ class ConversationListFilterPullView @JvmOverloads constructor(
   var onCloseClicked: OnCloseClicked? = null
 
   init {
-    inflate(context, R.layout.conversation_list_filter_pull_view, this)
-    binding = ConversationListFilterPullViewBinding.bind(this)
-    binding.filterText.setOnClickListener {
-      onCloseClicked?.onCloseClicked()
-    }
-
     doOnEachLayout {
-      binding.filterCircle.textFieldMetrics = Pair(binding.filterText.width, binding.filterText.height)
+      inflatedBinding?.let { it.filterCircle.textFieldMetrics = Pair(it.filterText.width, it.filterText.height) }
     }
   }
 
@@ -78,12 +77,34 @@ class ConversationListFilterPullView @JvmOverloads constructor(
   private val velocityTracker = ProgressVelocityTracker(5)
   private var animateHelpText = 0
   private var helpTextStartFraction = 0.35f
+  private var previousDragProgress: Float? = null
 
   private val pillDefaultBackgroundTint = ContextCompat.getColor(context, CoreUiR.color.signal_colorSecondaryContainer)
   private val pillWillCloseBackgroundTint = ContextCompat.getColor(context, CoreUiR.color.signal_colorSurface1)
 
   fun setPillText(@StringRes textId: Int) {
-    binding.filterText.setText(textId)
+    pillText = textId
+    inflatedBinding?.filterText?.setText(textId)
+  }
+
+  private fun inflateContents(): ConversationListFilterPullViewBinding {
+    inflate(context, R.layout.conversation_list_filter_pull_view, this)
+
+    val binding = ConversationListFilterPullViewBinding.bind(this)
+    inflatedBinding = binding
+
+    pillText?.let { binding.filterText.setText(it) }
+
+    binding.filterText.setOnClickListener {
+      onCloseClicked?.onCloseClicked()
+    }
+
+    val pill = binding.filterText
+    val widthSpec = if (width > 0) MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST) else MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+    pill.measure(widthSpec, MeasureSpec.makeMeasureSpec(pill.layoutParams.height, MeasureSpec.EXACTLY))
+    binding.filterCircle.textFieldMetrics = Pair(pill.measuredWidth, pill.measuredHeight)
+
+    return binding
   }
 
   override fun onSaveInstanceState(): Parcelable {
@@ -114,6 +135,15 @@ class ConversationListFilterPullView @JvmOverloads constructor(
   }
 
   fun onUserDrag(progress: Float) {
+    val previousProgress = previousDragProgress ?: progress
+    val enteredApexFromBelow = previousProgress < 1f && progress >= 1f
+
+    if (inflatedBinding == null && state == FilterPullState.CLOSED && progress <= 0f) {
+      setState(FilterPullState.CLOSED, ConversationFilterSource.DRAG)
+      previousDragProgress = progress
+      return
+    }
+
     binding.filterCircle.progress = progress
 
     if (state == FilterPullState.CLOSED && progress <= 0) {
@@ -123,7 +153,7 @@ class ConversationListFilterPullView @JvmOverloads constructor(
       vibrate()
       resetHelpText()
       resetPillColor()
-    } else if (state == FilterPullState.OPEN && progress >= 1f) {
+    } else if (state == FilterPullState.OPEN && enteredApexFromBelow) {
       setState(FilterPullState.CLOSE_APEX, ConversationFilterSource.DRAG)
       vibrate()
       animatePillColor()
@@ -167,6 +197,8 @@ class ConversationListFilterPullView @JvmOverloads constructor(
     if (state == FilterPullState.CLOSE_APEX) {
       binding.filterText.alpha = FilterLerp.getPillCloseApexAlphaLerp(progress)
     }
+
+    previousDragProgress = progress
   }
 
   fun onUserDragFinished() {
@@ -288,7 +320,11 @@ class ConversationListFilterPullView @JvmOverloads constructor(
   private fun setState(state: FilterPullState, source: ConversationFilterSource) {
     this.state = state
     this.source = source
-    binding.filterCircle.state = state
+    if (state == FilterPullState.CLOSED) {
+      inflatedBinding?.filterCircle?.state = state
+    } else {
+      binding.filterCircle.state = state
+    }
     onFilterStateChanged?.newState(state, source)
   }
 

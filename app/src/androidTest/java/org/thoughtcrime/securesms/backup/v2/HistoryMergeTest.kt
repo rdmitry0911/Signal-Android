@@ -17,18 +17,42 @@ import assertk.assertions.isGreaterThan
 import assertk.assertions.isInstanceOf
 import assertk.assertions.isNotEqualTo
 import assertk.assertions.isNull
-import assertk.assertions.isTrue
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.signal.archive.proto.BackupInfo
+import org.signal.archive.proto.Chat
+import org.signal.archive.proto.ChatItem
+import org.signal.archive.proto.ChatUpdateMessage
+import org.signal.archive.proto.Contact
+import org.signal.archive.proto.ExpirationTimerChatUpdate
+import org.signal.archive.proto.FilePointer
+import org.signal.archive.proto.Frame
+import org.signal.archive.proto.Group
+import org.signal.archive.proto.GroupChangeChatUpdate
+import org.signal.archive.proto.GroupMemberJoinedUpdate
+import org.signal.archive.proto.GroupNameUpdate
+import org.signal.archive.proto.IndividualCall
+import org.signal.archive.proto.MessageAttachment
+import org.signal.archive.proto.Quote
+import org.signal.archive.proto.Reaction
+import org.signal.archive.proto.Self
+import org.signal.archive.proto.SendStatus
+import org.signal.archive.proto.SimpleChatUpdate
+import org.signal.archive.proto.StandardMessage
+import org.signal.archive.proto.Text
+import org.signal.archive.stream.BackupImportReader
+import org.signal.archive.stream.PlainTextBackupReader
+import org.signal.core.database.getAllTableDefinitions
 import org.signal.core.models.ServiceId.ACI
+import org.signal.core.models.database.AttachmentId
+import org.signal.core.models.recipients.RecipientId
 import org.signal.core.util.Base64
 import org.signal.core.util.CryptoUtil
 import org.signal.core.util.forEach
-import org.signal.core.util.getAllTableDefinitions
 import org.signal.core.util.logging.Log
 import org.signal.core.util.readFully
 import org.signal.core.util.readToList
@@ -37,31 +61,7 @@ import org.signal.libsignal.protocol.IdentityKeyPair
 import org.signal.storageservice.storage.protos.groups.local.DecryptedGroup
 import org.signal.storageservice.storage.protos.groups.local.DecryptedGroupChange
 import org.signal.storageservice.storage.protos.groups.local.DecryptedString
-import org.thoughtcrime.securesms.attachments.AttachmentId
 import org.thoughtcrime.securesms.attachments.ArchivedAttachment
-import org.thoughtcrime.securesms.backup.v2.proto.BackupInfo
-import org.thoughtcrime.securesms.backup.v2.proto.Chat
-import org.thoughtcrime.securesms.backup.v2.proto.ChatItem
-import org.thoughtcrime.securesms.backup.v2.proto.ChatUpdateMessage
-import org.thoughtcrime.securesms.backup.v2.proto.Contact
-import org.thoughtcrime.securesms.backup.v2.proto.ExpirationTimerChatUpdate
-import org.thoughtcrime.securesms.backup.v2.proto.FilePointer
-import org.thoughtcrime.securesms.backup.v2.proto.Frame
-import org.thoughtcrime.securesms.backup.v2.proto.Group
-import org.thoughtcrime.securesms.backup.v2.proto.GroupChangeChatUpdate
-import org.thoughtcrime.securesms.backup.v2.proto.GroupMemberJoinedUpdate
-import org.thoughtcrime.securesms.backup.v2.proto.GroupNameUpdate
-import org.thoughtcrime.securesms.backup.v2.proto.IndividualCall
-import org.thoughtcrime.securesms.backup.v2.proto.MessageAttachment
-import org.thoughtcrime.securesms.backup.v2.proto.Quote
-import org.thoughtcrime.securesms.backup.v2.proto.Reaction
-import org.thoughtcrime.securesms.backup.v2.proto.Self
-import org.thoughtcrime.securesms.backup.v2.proto.SendStatus
-import org.thoughtcrime.securesms.backup.v2.proto.SimpleChatUpdate
-import org.thoughtcrime.securesms.backup.v2.proto.StandardMessage
-import org.thoughtcrime.securesms.backup.v2.proto.Text
-import org.thoughtcrime.securesms.backup.v2.stream.BackupImportReader
-import org.thoughtcrime.securesms.backup.v2.stream.PlainTextBackupReader
 import org.thoughtcrime.securesms.database.AttachmentTable
 import org.thoughtcrime.securesms.database.DraftTable
 import org.thoughtcrime.securesms.database.IdentityTable
@@ -77,13 +77,12 @@ import org.thoughtcrime.securesms.dependencies.AppDependencies
 import org.thoughtcrime.securesms.mms.IncomingMessage
 import org.thoughtcrime.securesms.mms.OutgoingMessage
 import org.thoughtcrime.securesms.recipients.Recipient
-import org.thoughtcrime.securesms.recipients.RecipientId
 import org.thoughtcrime.securesms.testing.SignalActivityRule
 import org.whispersystems.signalservice.internal.push.GroupContextV2
 import java.io.IOException
 import java.util.UUID
 import kotlin.concurrent.thread
-import org.thoughtcrime.securesms.backup.v2.proto.Recipient as ArchiveRecipient
+import org.signal.archive.proto.Recipient as ArchiveRecipient
 
 /** Adds backups to a database with messages, and compares every row that was there before. */
 @RunWith(AndroidJUnit4::class)
@@ -152,28 +151,28 @@ class HistoryMergeTest {
     val changes = before.mapNotNull { (key, row) ->
       val now = after[key] ?: return@mapNotNull "$key is gone"
       val columns = row.keys.filter {
-        row[it] != now[it] && !(key.startsWith("thread ") && it in SUMMARY) &&
-        // Signal notes that itself, a little later: the contact is in a group that was added.
-        !(key.startsWith("recipient ") && it == "groups_in_common" && now[it] == "1")
+        row[it] != now[it] &&
+          !(key.startsWith("thread ") && it in SUMMARY) &&
+          // Signal notes that itself, a little later: the contact is in a group that was added.
+          !(key.startsWith("recipient ") && it == "groups_in_common" && now[it] == "1")
       }
       if (columns.isEmpty()) null else "$key: ${columns.map { "$it: ${row[it]} -> ${now[it]}" }}"
     }
     assertThat(changes).isEmpty()
   }
 
-  private fun incoming(from: RecipientId = friend, sent: Long, body: String, group: Boolean = false, expiresIn: Long = 0): Long =
-    SignalDatabase.messages.insertMessageInbox(
-      IncomingMessage(
-        type = MessageType.NORMAL,
-        from = from,
-        sentTimeMillis = sent,
-        serverTimeMillis = sent,
-        receivedTimeMillis = sent,
-        groupId = if (group) harness.group!!.groupId else null,
-        body = body,
-        expiresIn = expiresIn
-      )
-    ).get().messageId
+  private fun incoming(from: RecipientId = friend, sent: Long, body: String, group: Boolean = false, expiresIn: Long = 0): Long = SignalDatabase.messages.insertMessageInbox(
+    IncomingMessage(
+      type = MessageType.NORMAL,
+      from = from,
+      sentTimeMillis = sent,
+      serverTimeMillis = sent,
+      receivedTimeMillis = sent,
+      groupId = if (group) harness.group!!.groupId else null,
+      body = body,
+      expiresIn = expiresIn
+    )
+  ).get().messageId
 
   private fun outgoing(sent: Long, body: String): Long {
     val recipient = Recipient.resolved(friend)
@@ -185,8 +184,7 @@ class HistoryMergeTest {
     return id
   }
 
-  private fun react(messageId: Long, emoji: String) =
-    SignalDatabase.reactions.addReaction(MessageId(messageId), ReactionRecord(emoji, friend, old, old))
+  private fun react(messageId: Long, emoji: String) = SignalDatabase.reactions.addReaction(MessageId(messageId), ReactionRecord(emoji, friend, old, old))
 
   private fun attach(messageId: Long, data: ByteArray, localKey: ByteArray = ByteArray(64) { 7 }): AttachmentId {
     val attachment = localPointer(data, localKey).let {
@@ -489,7 +487,10 @@ class HistoryMergeTest {
   @Test
   fun aCallThatIsKnownStays() {
     fun call(id: Long, sent: Long) = ChatItem(
-      chatId = FRIEND_CHAT, authorId = FRIEND, dateSent = sent, directionless = ChatItem.DirectionlessMessageDetails(),
+      chatId = FRIEND_CHAT,
+      authorId = FRIEND,
+      dateSent = sent,
+      directionless = ChatItem.DirectionlessMessageDetails(),
       updateMessage = ChatUpdateMessage(individualCall = IndividualCall(callId = id, type = IndividualCall.Type.AUDIO_CALL, direction = IndividualCall.Direction.INCOMING, state = IndividualCall.State.MISSED, startedCallTimestamp = sent, read = false))
     )
     merge(call(1, old + 1000))
@@ -507,7 +508,10 @@ class HistoryMergeTest {
   @Test
   fun aTimerIsKnownWhoeverSetIt() {
     fun timer(sent: Long, expiresIn: Long) = ChatItem(
-      chatId = FRIEND_CHAT, authorId = SELF, dateSent = sent, directionless = ChatItem.DirectionlessMessageDetails(),
+      chatId = FRIEND_CHAT,
+      authorId = SELF,
+      dateSent = sent,
+      directionless = ChatItem.DirectionlessMessageDetails(),
       updateMessage = ChatUpdateMessage(expirationTimerChange = ExpirationTimerChatUpdate(expiresInMs = expiresIn))
     )
     SignalDatabase.messages.insertMessageInbox(IncomingMessage(MessageType.EXPIRATION_UPDATE, friend, old, old, old, expiresIn = 5000)).get()
@@ -530,7 +534,10 @@ class HistoryMergeTest {
     val before = dump()
 
     val timer = ChatItem(
-      chatId = FRIEND_CHAT, authorId = FRIEND, dateSent = old + 1000, directionless = ChatItem.DirectionlessMessageDetails(),
+      chatId = FRIEND_CHAT,
+      authorId = FRIEND,
+      dateSent = old + 1000,
+      directionless = ChatItem.DirectionlessMessageDetails(),
       updateMessage = ChatUpdateMessage(expirationTimerChange = ExpirationTimerChatUpdate(expiresInMs = 7000))
     )
     val backup = arrayOf(text(old, "at the time of the notice"), text(old + 1000, "here"), timer)
@@ -556,12 +563,19 @@ class HistoryMergeTest {
   }
 
   private fun renamed(name: String, sent: Long, by: ByteString? = Recipient.resolved(friend).requireAci().toByteString()) = ChatItem(
-    chatId = GROUP_CHAT, authorId = FRIEND, dateSent = sent, directionless = ChatItem.DirectionlessMessageDetails(),
+    chatId = GROUP_CHAT,
+    authorId = FRIEND,
+    dateSent = sent,
+    directionless = ChatItem.DirectionlessMessageDetails(),
     updateMessage = ChatUpdateMessage(groupChange = GroupChangeChatUpdate(listOf(GroupChangeChatUpdate.Update(groupNameUpdate = GroupNameUpdate(by, name)))))
   )
 
   private fun simple(type: SimpleChatUpdate.Type, sent: Long) = ChatItem(
-    chatId = FRIEND_CHAT, authorId = FRIEND, dateSent = sent, directionless = ChatItem.DirectionlessMessageDetails(), updateMessage = ChatUpdateMessage(simpleUpdate = SimpleChatUpdate(type))
+    chatId = FRIEND_CHAT,
+    authorId = FRIEND,
+    dateSent = sent,
+    directionless = ChatItem.DirectionlessMessageDetails(),
+    updateMessage = ChatUpdateMessage(simpleUpdate = SimpleChatUpdate(type))
   )
 
   /** Another device has its own time for them. */
@@ -596,7 +610,10 @@ class HistoryMergeTest {
   @Test
   fun whatHappenedTwiceStaysTwice() {
     fun joined(sent: Long) = ChatItem(
-      chatId = GROUP_CHAT, authorId = STRANGER, dateSent = sent, directionless = ChatItem.DirectionlessMessageDetails(),
+      chatId = GROUP_CHAT,
+      authorId = STRANGER,
+      dateSent = sent,
+      directionless = ChatItem.DirectionlessMessageDetails(),
       updateMessage = ChatUpdateMessage(groupChange = GroupChangeChatUpdate(listOf(GroupChangeChatUpdate.Update(groupMemberJoinedUpdate = GroupMemberJoinedUpdate(strangerAci.toByteString())))))
     )
     fun times() = SignalDatabase.rawDatabase.query("SELECT date_sent FROM message ORDER BY date_sent").readToList { it.getLong(0) }

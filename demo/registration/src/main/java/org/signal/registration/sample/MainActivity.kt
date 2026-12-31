@@ -24,17 +24,12 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -51,11 +46,12 @@ import kotlinx.serialization.Serializable
 import org.signal.core.ui.compose.theme.SignalTheme
 import org.signal.registration.RegistrationDependencies
 import org.signal.registration.RegistrationNavHost
-import org.signal.registration.RegistrationRepository
 import org.signal.registration.sample.debug.NetworkDebugOverlay
 import org.signal.registration.sample.screens.RegistrationCompleteScreen
 import org.signal.registration.sample.screens.main.MainScreen
 import org.signal.registration.sample.screens.main.MainScreenViewModel
+import org.signal.registration.sample.screens.olddevicetransfer.TransferAccountScreen
+import org.signal.registration.sample.screens.olddevicetransfer.TransferAccountViewModel
 import org.signal.registration.sample.screens.pinsettings.PinSettingsScreen
 import org.signal.registration.sample.screens.pinsettings.PinSettingsViewModel
 
@@ -75,6 +71,9 @@ sealed interface SampleRoute : NavKey {
   data object RegistrationComplete : SampleRoute
 
   @Serializable
+  data object TransferAccount : SampleRoute
+
+  @Serializable
   data object PinSettings : SampleRoute
 }
 
@@ -83,8 +82,8 @@ sealed interface SampleRoute : NavKey {
  */
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
-    super.onCreate(savedInstanceState)
     enableEdgeToEdge()
+    super.onCreate(savedInstanceState)
 
     setContent {
       SignalTheme {
@@ -103,11 +102,7 @@ class MainActivity : ComponentActivity() {
 fun AppScreen(registrationDependencies: RegistrationDependencies) {
   val backStack = rememberNavBackStack(SampleRoute.Main)
 
-  Box(
-    modifier = Modifier
-      .fillMaxSize()
-      .windowInsetsPadding(WindowInsets.safeDrawing)
-  ) {
+  Box(modifier = Modifier.fillMaxSize()) {
     SampleNavHost(
       backStack = backStack,
       registrationDependencies = registrationDependencies,
@@ -131,22 +126,14 @@ private fun SampleNavHost(
   backStack: NavBackStack<NavKey>,
   modifier: Modifier = Modifier
 ) {
-  val context = LocalContext.current
-
-  val registrationRepository = remember {
-    RegistrationRepository(
-      context = context.applicationContext,
-      networkController = registrationDependencies.networkController,
-      storageController = registrationDependencies.storageController
-    )
-  }
-
   val entryProvider: (NavKey) -> NavEntry<NavKey> = entryProvider {
     entry<SampleRoute.Main> {
       val viewModel: MainScreenViewModel = viewModel(
         factory = MainScreenViewModel.Factory(
           storageController = registrationDependencies.storageController,
+          networkController = registrationDependencies.networkController,
           onLaunchRegistration = { backStack.add(SampleRoute.Registration) },
+          onTransferAccount = { backStack.add(SampleRoute.TransferAccount) },
           onOpenPinSettings = { backStack.add(SampleRoute.PinSettings) }
         )
       )
@@ -165,7 +152,6 @@ private fun SampleNavHost(
 
     entry<SampleRoute.Registration> {
       RegistrationNavHost(
-        registrationRepository,
         modifier = Modifier.fillMaxSize(),
         onRegistrationComplete = {
           backStack.add(SampleRoute.RegistrationComplete)
@@ -175,6 +161,20 @@ private fun SampleNavHost(
 
     entry<SampleRoute.RegistrationComplete> {
       RegistrationCompleteScreen(onStartOver = onStartOver)
+    }
+
+    entry<SampleRoute.TransferAccount> {
+      val viewModel: TransferAccountViewModel = viewModel(
+        factory = TransferAccountViewModel.Factory(
+          onBack = { backStack.removeLastOrNull() }
+        )
+      )
+      val state by viewModel.state.collectAsStateWithLifecycle()
+
+      TransferAccountScreen(
+        state = state,
+        onEvent = { viewModel.onEvent(it) }
+      )
     }
 
     entry<SampleRoute.PinSettings>(

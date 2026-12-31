@@ -21,20 +21,24 @@ import org.signal.libsignal.net.AuthenticatedChatConnection
 import org.signal.libsignal.net.ChatConnection
 import org.signal.libsignal.net.ChatConnectionListener
 import org.signal.libsignal.net.ChatServiceException
+import org.signal.libsignal.net.ConnectedElsewhereException
 import org.signal.libsignal.net.ConnectionInvalidatedException
 import org.signal.libsignal.net.DeviceDeregisteredException
 import org.signal.libsignal.net.Network
 import org.signal.libsignal.net.UnauthenticatedChatConnection
-import org.whispersystems.signalservice.api.push.exceptions.NonSuccessfulResponseCodeException
+import org.signal.network.exceptions.NonSuccessfulResponseCodeException
+import org.signal.network.websocket.WebSocketRequestMessage
+import org.signal.network.websocket.WebSocketResponseMessage
+import org.signal.network.websocket.WebsocketResponse
 import org.whispersystems.signalservice.api.util.CredentialsProvider
 import org.whispersystems.signalservice.api.websocket.HealthMonitor
 import org.whispersystems.signalservice.api.websocket.WebSocketConnectionState
+import org.whispersystems.signalservice.internal.util.awaitRequest
 import org.whispersystems.signalservice.internal.util.whenComplete
 import java.io.IOException
 import java.net.SocketException
 import java.time.Instant
 import java.util.Optional
-import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
@@ -43,6 +47,7 @@ import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.time.Duration
@@ -54,7 +59,6 @@ import org.signal.libsignal.net.ChatConnection.Request as LibSignalRequest
  *
  * Notable implementation choices:
  * - [chatConnection] contains either an authenticated or an unauthenticated connections
- * - keep-alive requests are sent on both authenticated and unauthenticated connections, mirroring the existing OkHttp behavior
  * - [org.whispersystems.signalservice.api.websocket.WebSocketConnectionState] reporting is implemented
  *   as close as possible to the original implementation in
  *   [org.whispersystems.signalservice.internal.websocket.OkHttpWebSocketConnection].
@@ -98,6 +102,8 @@ class LibSignalChatConnection(
   // chatConnectionFuture: Set only when state == CONNECTING
   private val CHAT_SERVICE_LOCK = ReentrantLock()
   private val stateChangedOrMessageReceivedCondition = CHAT_SERVICE_LOCK.newCondition()
+
+  @Volatile
   private var chatConnection: ChatConnection? = null
   private var chatConnectionFuture: CompletableFuture<out ChatConnection>? = null
 
@@ -205,9 +211,10 @@ class LibSignalChatConnection(
             single.onSuccess(response.toWebsocketResponse(isUnidentified = (chatConnection is UnauthenticatedChatConnection)))
           },
           onFailure = { throwable ->
-            Log.w(TAG, "$name [sendRequest] Failure:", throwable)
+            logRequestFailure("sendRequest", throwable)
             val downstreamThrowable = when (throwable) {
               is ConnectionInvalidatedException -> NonSuccessfulResponseCodeException(4401)
+              is ConnectedElsewhereException -> NonSuccessfulResponseCodeException(4409)
               // The clients of WebSocketConnection are often sensitive to the exact type of exception returned.
               // This is the exception that OkHttpWebSocketConnection throws in the closest scenario to this, when
               //   the connection fails before the request completes.
@@ -251,7 +258,7 @@ class LibSignalChatConnection(
         WebSocketConnectionState.CONNECTING -> {
           chatConnection = connection
           chatConnection?.start()
-          Log.i(TAG, "$name Connected")
+          Log.i(TAG, "$name Connected (direct: ${connection.info().isDirect})")
           state.onNext(WebSocketConnectionState.CONNECTED)
 
           pendingCallbacks.forEach { pending ->
@@ -264,6 +271,7 @@ class LibSignalChatConnection(
 
           pendingCallbacks.clear()
         }
+
         else -> {
           Log.i(TAG, "$name Dropped successful connection because we are now ${state.value}")
           disconnect()
@@ -292,9 +300,11 @@ class LibSignalChatConnection(
         is DeviceDeregisteredException -> {
           state.onNext(WebSocketConnectionState.AUTHENTICATION_FAILED)
         }
+
         is AppExpiredException -> {
           state.onNext(WebSocketConnectionState.REMOTE_DEPRECATED)
         }
+
         else -> {
           Log.w(TAG, "Unknown connection failure reason", throwable)
           state.onNext(WebSocketConnectionState.FAILED)
@@ -315,20 +325,22 @@ class LibSignalChatConnection(
     }
   }
 
+  override fun isConnectedDirectly(): Boolean {
+    return chatConnection?.info()?.isDirect == true
+  }
+
   override fun isDead(): Boolean {
-    CHAT_SERVICE_LOCK.withLock {
-      return when (state.value) {
-        WebSocketConnectionState.DISCONNECTED,
-        WebSocketConnectionState.DISCONNECTING,
-        WebSocketConnectionState.FAILED,
-        WebSocketConnectionState.AUTHENTICATION_FAILED,
-        WebSocketConnectionState.REMOTE_DEPRECATED -> true
+    return when (state.value) {
+      WebSocketConnectionState.DISCONNECTED,
+      WebSocketConnectionState.DISCONNECTING,
+      WebSocketConnectionState.FAILED,
+      WebSocketConnectionState.AUTHENTICATION_FAILED,
+      WebSocketConnectionState.REMOTE_DEPRECATED -> true
 
-        WebSocketConnectionState.CONNECTING,
-        WebSocketConnectionState.CONNECTED -> false
+      WebSocketConnectionState.CONNECTING,
+      WebSocketConnectionState.CONNECTED -> false
 
-        null -> throw IllegalStateException("LibSignalChatConnection.state can never be null")
-      }
+      null -> throw IllegalStateException("LibSignalChatConnection.state can never be null")
     }
   }
 
@@ -369,6 +381,11 @@ class LibSignalChatConnection(
     }
   }
 
+  override fun shutdown() {
+    disconnect()
+    listener.shutdown()
+  }
+
   override fun sendRequest(request: WebSocketRequestMessage, timeoutSeconds: Long): Single<WebsocketResponse> {
     CHAT_SERVICE_LOCK.withLock {
       if (isDead()) {
@@ -389,10 +406,12 @@ class LibSignalChatConnection(
           )
           single
         }
+
         WebSocketConnectionState.CONNECTED -> {
           sendRequestInternal(request, timeoutSeconds, single)
           single
         }
+
         else -> {
           throw IllegalStateException("LibSignalChatConnection.state was neither dead, CONNECTING, or CONNECTED.")
         }
@@ -400,34 +419,47 @@ class LibSignalChatConnection(
     }
   }
 
+  /**
+   * Coroutine-friendly version of [sendRequest] by mirroring [sendRequestInternal].
+   */
+  override suspend fun sendRequestSuspend(request: WebSocketRequestMessage, timeout: Duration): WebsocketResponse {
+    val (future, isUnidentified) = runWithChatConnection { connection ->
+      connection.send(request.toLibSignalRequest(timeout)) to (connection is UnauthenticatedChatConnection)
+    }
+
+    val response: ChatConnection.Response = try {
+      future.awaitRequest()
+    } catch (e: CancellationException) {
+      throw e
+    } catch (_: ConnectionInvalidatedException) {
+      throw NonSuccessfulResponseCodeException(4401)
+    } catch (_: ConnectedElsewhereException) {
+      throw NonSuccessfulResponseCodeException(4409)
+    } catch (e: Throwable) {
+      logRequestFailure("sendRequestSuspend", e)
+      throw SocketException("Failed to get response for request").apply { initCause(e) }
+    }
+
+    if (response.status in 400..599) {
+      healthMonitor.onMessageError(status = response.status, isIdentifiedWebSocket = !isUnidentified)
+    }
+    return response.toWebsocketResponse(isUnidentified = isUnidentified)
+  }
+
   override fun sendKeepAlive() {
     CHAT_SERVICE_LOCK.withLock {
       if (isDead()) {
-        // This matches the behavior of OkHttpWebSocketConnection, where if a keep alive is sent
-        //   while we are not connected, we simply drop the keep alive.
         return
       }
 
       if (state.value == WebSocketConnectionState.CONNECTING) {
-        // Handle the special case where we are connecting, so we cannot (yet) send the keep-alive.
-        // OkHttpWebSocketConnection buffers the keep alive request, and sends it when the connection
-        //   completes.
-        // We just checked that we are in the CONNECTING state, and we hold the CHAT_SERVICE_LOCK, so
-        //   our state cannot change, thus there is no nullability concern with chatConnectionFuture.
         Log.i(TAG, "$name Buffering keep alive to send after connection establishment")
         chatConnectionFuture!!.whenComplete(
           onSuccess = {
             Log.i(TAG, "$name Sending buffered keep alive")
-            // sendKeepAlive() will internally grab the CHAT_SERVICE_LOCK and check to ensure we are
-            //   still in the CONNECTED state when this callback runs, so we do not need to worry about
-            //   any state here.
             sendKeepAlive()
           },
-          onFailure = {
-            // OkHttpWebSocketConnection did not report a keep alive failure to the healthMonitor
-            //   when a buffered keep alive failed to send because the underlying connection
-            //   establishment failed, so neither do we.
-          }
+          onFailure = {}
         )
         return
       }
@@ -440,7 +472,7 @@ class LibSignalChatConnection(
             when (response!!.status) {
               in 200..299 -> {
                 healthMonitor.onKeepAliveResponse(
-                  sentTimestamp = Instant.now().toEpochMilli(), // ignored. can be any value
+                  sentTimestamp = Instant.now().toEpochMilli(),
                   isIdentifiedWebSocket = chatConnection is AuthenticatedChatConnection
                 )
               }
@@ -456,7 +488,7 @@ class LibSignalChatConnection(
           },
           onFailure = { throwable ->
             Log.w(TAG, "$name [sendKeepAlive] Failure:", throwable)
-            state.onNext(WebSocketConnectionState.DISCONNECTED)
+            disconnect()
           }
         )
     }
@@ -518,7 +550,8 @@ class LibSignalChatConnection(
           // This condition variable is created from CHAT_SERVICE_LOCK, and thus releases CHAT_SERVICE_LOCK
           //   while we await the condition variable.
           stateChangedOrMessageReceivedCondition.await(remainingTimeoutMillis, TimeUnit.MILLISECONDS)
-        } catch (_: InterruptedException) { }
+        } catch (_: InterruptedException) {
+        }
         val elapsedTimeMillis = System.currentTimeMillis() - startTime
         remainingTimeoutMillis = timeoutMillis - elapsedTimeMillis
       }
@@ -554,49 +587,64 @@ class LibSignalChatConnection(
   }
 
   @OptIn(InternalCoroutinesApi::class)
-  override suspend fun <T> runWithChatConnection(callback: (ChatConnection) -> T): T = suspendCancellableCoroutine { continuation ->
-    CHAT_SERVICE_LOCK.withLock {
-      when (state.value) {
-        WebSocketConnectionState.CONNECTED -> {
-          try {
-            val result = callback(chatConnection!!)
-            continuation.resume(result)
-          } catch (e: Exception) {
-            continuation.resumeWithException(e)
-          }
-        }
+  override suspend fun <T> runWithChatConnection(callback: (ChatConnection) -> T): T {
+    if (state.value == WebSocketConnectionState.CONNECTED) {
+      chatConnection?.let { return callback(it) }
+    }
 
-        WebSocketConnectionState.CONNECTING -> {
-          val action = PendingAction(
-            onConnectionSuccess = { connection ->
-              CHAT_SERVICE_LOCK.withLock {
-                try {
-                  val result = callback(connection)
-                  // NB: We use the experimental tryResume* methods here to avoid crashing if the continuation is
-                  // canceled before we finish the connection attempt, but the PendingAction cannot be removed from
-                  // pendingActions before we get to executing it.
-                  continuation.tryResume(result)?.let(continuation::completeResume)
-                } catch (e: Throwable) {
-                  continuation.tryResumeWithException(e)?.let(continuation::completeResume)
+    return suspendCancellableCoroutine { continuation ->
+      CHAT_SERVICE_LOCK.withLock {
+        when (state.value) {
+          WebSocketConnectionState.CONNECTED -> {
+            try {
+              val result = callback(chatConnection!!)
+              continuation.resume(result)
+            } catch (e: Exception) {
+              continuation.resumeWithException(e)
+            }
+          }
+
+          WebSocketConnectionState.CONNECTING -> {
+            val action = PendingAction(
+              onConnectionSuccess = { connection ->
+                CHAT_SERVICE_LOCK.withLock {
+                  try {
+                    val result = callback(connection)
+                    // NB: We use the experimental tryResume* methods here to avoid crashing if the continuation is
+                    // canceled before we finish the connection attempt, but the PendingAction cannot be removed from
+                    // pendingActions before we get to executing it.
+                    continuation.tryResume(result)?.let(continuation::completeResume)
+                  } catch (e: Throwable) {
+                    continuation.tryResumeWithException(e)?.let(continuation::completeResume)
+                  }
                 }
+              },
+              onFailure = { error ->
+                continuation.tryResumeWithException(error)?.let(continuation::completeResume)
               }
-            },
-            onFailure = { error ->
-              continuation.tryResumeWithException(error)?.let(continuation::completeResume)
-            }
-          )
-          pendingCallbacks.add(action)
+            )
+            pendingCallbacks.add(action)
 
-          continuation.invokeOnCancellation {
-            CHAT_SERVICE_LOCK.withLock {
-              pendingCallbacks.removeIf { it === action }
+            continuation.invokeOnCancellation {
+              CHAT_SERVICE_LOCK.withLock {
+                pendingCallbacks.removeIf { it === action }
+              }
             }
           }
-        }
-        else -> {
-          continuation.resumeWithException(IOException("WebSocket is not connected (state: ${state.value})"))
+
+          else -> {
+            continuation.resumeWithException(IOException("WebSocket is not connected (state: ${state.value})"))
+          }
         }
       }
+    }
+  }
+
+  private fun logRequestFailure(method: String, throwable: Throwable) {
+    if (throwable is ChatServiceException) {
+      Log.w(TAG, "$name [$method] Failure: ${throwable.javaClass.simpleName}: ${throwable.message}")
+    } else {
+      Log.w(TAG, "$name [$method] Failure:", throwable)
     }
   }
 
@@ -604,6 +652,10 @@ class LibSignalChatConnection(
 
   private inner class LibSignalChatListener : ChatConnectionListener {
     private val executor = Executors.newSingleThreadExecutor()
+
+    fun shutdown() {
+      executor.shutdown()
+    }
 
     override fun onIncomingMessage(chat: ChatConnection, envelope: ByteArray, serverDeliveryTimestamp: Long, sendAck: ChatConnectionListener.ServerMessageAck?) {
       // NB: The order here is intentional to ensure concurrency-safety, so that when a request is pulled off the queue, its sendAck is
@@ -665,6 +717,11 @@ class LibSignalChatConnection(
       if (alerts.isNotEmpty()) {
         Log.i(TAG, "$name Received ${alerts.size} alerts from the server")
       }
+      healthMonitor.onReceivedAlerts(alerts, isIdentifiedWebSocket = chat is AuthenticatedChatConnection)
+    }
+
+    override fun onServerTimestamp(chat: ChatConnection, serverTimestamp: Long) {
+      healthMonitor.onServerTimestamp(serverTimestamp, isIdentifiedWebSocket = chat is AuthenticatedChatConnection)
     }
   }
 }

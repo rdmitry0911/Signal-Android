@@ -9,36 +9,52 @@ import org.signal.core.models.ServiceId;
 import org.signal.core.models.ServiceId.PNI;
 import org.signal.core.util.Base64;
 import org.signal.core.util.ProtoUtil;
+import org.signal.core.util.Uint64RangeException;
+import org.signal.core.util.Uint64Util;
 import org.signal.core.util.UuidUtil;
+import org.signal.core.util.logging.Log;
 import org.signal.libsignal.metadata.certificate.SenderCertificate;
+import org.signal.libsignal.net.MismatchedDeviceException;
+import org.signal.libsignal.net.MultiRecipientMessageResponse;
+import org.signal.libsignal.net.MultiRecipientSendAuthorization;
+import org.signal.libsignal.net.MultiRecipientSendFailure;
+import org.signal.libsignal.net.RequestResult;
+import org.signal.libsignal.net.RequestUnauthorizedException;
+import org.signal.libsignal.net.RetryLaterException;
 import org.signal.libsignal.protocol.IdentityKey;
 import org.signal.libsignal.protocol.IdentityKeyPair;
 import org.signal.libsignal.protocol.InvalidKeyException;
 import org.signal.libsignal.protocol.InvalidRegistrationIdException;
+import org.signal.libsignal.protocol.InvalidSessionException;
 import org.signal.libsignal.protocol.NoSessionException;
 import org.signal.libsignal.protocol.SessionBuilder;
 import org.signal.libsignal.protocol.SignalProtocolAddress;
 import org.signal.libsignal.protocol.groups.GroupSessionBuilder;
-import org.signal.libsignal.protocol.logging.Log;
 import org.signal.libsignal.protocol.message.DecryptionErrorMessage;
 import org.signal.libsignal.protocol.message.PlaintextContent;
 import org.signal.libsignal.protocol.message.SenderKeyDistributionMessage;
 import org.signal.libsignal.protocol.state.PreKeyBundle;
 import org.signal.libsignal.protocol.state.SessionRecord;
 import org.signal.libsignal.zkgroup.groupsend.GroupSendFullToken;
-import org.whispersystems.signalservice.api.attachment.AttachmentApi;
+import org.signal.network.NetworkResult;
+import org.signal.network.crypto.SealedSenderAccess;
+import org.signal.network.crypto.UnidentifiedAccess;
+import org.signal.network.exceptions.NonSuccessfulResponseCodeException;
+import org.signal.network.exceptions.PushNetworkException;
+import org.signal.network.util.Preconditions;
 import org.whispersystems.signalservice.api.crypto.AttachmentCipherStreamUtil;
 import org.whispersystems.signalservice.api.crypto.ContentHint;
 import org.whispersystems.signalservice.api.crypto.EnvelopeContent;
-import org.whispersystems.signalservice.api.crypto.SealedSenderAccess;
 import org.whispersystems.signalservice.api.crypto.SignalGroupSessionBuilder;
 import org.whispersystems.signalservice.api.crypto.SignalServiceCipher;
 import org.whispersystems.signalservice.api.crypto.SignalSessionBuilder;
-import org.whispersystems.signalservice.api.crypto.UnidentifiedAccess;
 import org.whispersystems.signalservice.api.crypto.UntrustedIdentityException;
 import org.whispersystems.signalservice.api.groupsv2.GroupSendEndorsements;
 import org.whispersystems.signalservice.api.keys.KeysApi;
+import org.whispersystems.signalservice.api.keys.PreKeyRepository;
 import org.whispersystems.signalservice.api.message.MessageApi;
+import org.whispersystems.signalservice.api.message.MessageApiKt;
+import org.whispersystems.signalservice.api.messages.AttachmentUploader;
 import org.whispersystems.signalservice.api.messages.SendMessageResult;
 import org.whispersystems.signalservice.api.messages.SignalServiceAttachment;
 import org.whispersystems.signalservice.api.messages.SignalServiceAttachmentPointer;
@@ -47,6 +63,7 @@ import org.whispersystems.signalservice.api.messages.SignalServiceAttachmentStre
 import org.whispersystems.signalservice.api.messages.SignalServiceDataMessage;
 import org.whispersystems.signalservice.api.messages.SignalServiceEditMessage;
 import org.whispersystems.signalservice.api.messages.SignalServiceGroupV2;
+import org.whispersystems.signalservice.api.messages.SignalServiceMessageLimits;
 import org.whispersystems.signalservice.api.messages.SignalServicePreview;
 import org.whispersystems.signalservice.api.messages.SignalServiceReceiptMessage;
 import org.whispersystems.signalservice.api.messages.SignalServiceStoryMessage;
@@ -74,42 +91,33 @@ import org.whispersystems.signalservice.api.messages.shared.SharedContact;
 import org.whispersystems.signalservice.api.push.DistributionId;
 import org.whispersystems.signalservice.api.push.SignalServiceAddress;
 import org.whispersystems.signalservice.api.push.exceptions.AuthorizationFailedException;
-import org.whispersystems.signalservice.api.push.exceptions.NonSuccessfulResponseCodeException;
-import org.whispersystems.signalservice.api.push.exceptions.NotFoundException;
 import org.whispersystems.signalservice.api.push.exceptions.ProofRequiredException;
-import org.whispersystems.signalservice.api.push.exceptions.PushNetworkException;
 import org.whispersystems.signalservice.api.push.exceptions.RateLimitException;
+import org.whispersystems.signalservice.api.push.exceptions.RetryNetworkException;
 import org.whispersystems.signalservice.api.push.exceptions.ServerRejectedException;
+import org.whispersystems.signalservice.api.push.exceptions.UnknownGroupSendException;
 import org.whispersystems.signalservice.api.push.exceptions.UnregisteredUserException;
 import org.whispersystems.signalservice.api.util.AttachmentPointerUtil;
 import org.whispersystems.signalservice.api.util.CredentialsProvider;
-import org.whispersystems.signalservice.api.util.Preconditions;
-import org.whispersystems.signalservice.api.util.Uint64RangeException;
-import org.whispersystems.signalservice.api.util.Uint64Util;
 import org.whispersystems.signalservice.api.websocket.WebSocketUnavailableException;
 import org.whispersystems.signalservice.internal.crypto.AttachmentDigest;
 import org.whispersystems.signalservice.internal.crypto.PaddingInputStream;
 import org.whispersystems.signalservice.internal.push.AttachmentPointer;
-import org.whispersystems.signalservice.internal.push.AttachmentUploadForm;
 import org.whispersystems.signalservice.internal.push.BodyRange;
 import org.whispersystems.signalservice.internal.push.CallMessage;
 import org.whispersystems.signalservice.internal.push.Content;
 import org.whispersystems.signalservice.internal.push.DataMessage;
 import org.whispersystems.signalservice.internal.push.EditMessage;
 import org.whispersystems.signalservice.internal.push.GroupContextV2;
-import org.whispersystems.signalservice.internal.push.GroupMismatchedDevices;
-import org.whispersystems.signalservice.internal.push.GroupStaleDevices;
 import org.whispersystems.signalservice.internal.push.MismatchedDevices;
 import org.whispersystems.signalservice.internal.push.NullMessage;
 import org.whispersystems.signalservice.internal.push.OutgoingPushMessage;
 import org.whispersystems.signalservice.internal.push.OutgoingPushMessageList;
 import org.whispersystems.signalservice.internal.push.PniSignatureMessage;
 import org.whispersystems.signalservice.internal.push.Preview;
-import org.whispersystems.signalservice.internal.push.ProvisioningVersion;
 import org.whispersystems.signalservice.internal.push.PushAttachmentData;
 import org.whispersystems.signalservice.internal.push.PushServiceSocket;
 import org.whispersystems.signalservice.internal.push.ReceiptMessage;
-import org.whispersystems.signalservice.internal.push.SendGroupMessageResponse;
 import org.whispersystems.signalservice.internal.push.SendMessageResponse;
 import org.whispersystems.signalservice.internal.push.StaleDevices;
 import org.whispersystems.signalservice.internal.push.StoryMessage;
@@ -117,8 +125,6 @@ import org.whispersystems.signalservice.internal.push.SyncMessage;
 import org.whispersystems.signalservice.internal.push.TextAttachment;
 import org.whispersystems.signalservice.internal.push.TypingMessage;
 import org.whispersystems.signalservice.internal.push.Verified;
-import org.whispersystems.signalservice.internal.push.exceptions.GroupMismatchedDevicesException;
-import org.whispersystems.signalservice.internal.push.exceptions.GroupStaleDevicesException;
 import org.whispersystems.signalservice.internal.push.exceptions.InvalidUnidentifiedAccessHeaderException;
 import org.whispersystems.signalservice.internal.push.exceptions.MismatchedDevicesException;
 import org.whispersystems.signalservice.internal.push.exceptions.StaleDevicesException;
@@ -165,34 +171,34 @@ import okio.Utf8;
  */
 public class SignalServiceMessageSender {
 
-  private static final String TAG = SignalServiceMessageSender.class.getSimpleName();
+  private static final String TAG = SignalServiceMessageSender.class.getSimpleName().substring(0, 23);
 
-  private static final int RETRY_COUNT = 4;
+  private static final int RETRY_COUNT          = 4;
+  private static final int MAX_CONCURRENT_SENDS = 32;
 
   private final PushServiceSocket             socket;
   private final SignalServiceAccountDataStore aciStore;
   private final SignalSessionLock             sessionLock;
   private final SignalServiceAddress          localAddress;
+  private final SignalProtocolAddress         localProtocolAddress;
   private final int                           localDeviceId;
   private final PNI                           localPni;
   private final Optional<EventListener>       eventListener;
-  private final IdentityKeyPair               localPniIdentity;
+  private final @Nullable IdentityKeyPair     localPniIdentity;
 
-  private final AttachmentApi attachmentApi;
-  private final MessageApi    messageApi;
-  private final KeysApi       keysApi;
+  private final MessageApi         messageApi;
+  private final KeysApi            keysApi;
+  private final PreKeyRepository   preKeyRepository;
+  private final AttachmentUploader attachmentUploader;
 
   private final Scheduler       scheduler;
   private final long            maxEnvelopeSize;
   private final int             maxIncrementalMacsPerEnvelope;
   private final BooleanSupplier useRestFallback;
-  private final boolean         useBinaryId;
-  private final boolean         useStringId;
 
   public SignalServiceMessageSender(PushServiceSocket pushServiceSocket,
                                     SignalServiceDataStore store,
                                     SignalSessionLock sessionLock,
-                                    AttachmentApi attachmentApi,
                                     MessageApi messageApi,
                                     KeysApi keysApi,
                                     Optional<EventListener> eventListener,
@@ -200,8 +206,8 @@ public class SignalServiceMessageSender {
                                     long maxEnvelopeSize,
                                     int maxIncrementalMacsPerEnvelope,
                                     BooleanSupplier useRestFallback,
-                                    boolean useBinaryId,
-                                    boolean useStringId)
+                                    PreKeyRepository preKeyRepository,
+                                    AttachmentUploader attachmentUploader)
   {
     CredentialsProvider credentialsProvider = pushServiceSocket.getCredentialsProvider();
 
@@ -210,18 +216,23 @@ public class SignalServiceMessageSender {
     this.sessionLock                   = sessionLock;
     this.localAddress                  = new SignalServiceAddress(credentialsProvider.getAci(), credentialsProvider.getE164());
     this.localDeviceId                 = credentialsProvider.getDeviceId();
+    this.localProtocolAddress          = new SignalProtocolAddress(localAddress.getIdentifier(), localDeviceId);
     this.localPni                      = credentialsProvider.getPni();
-    this.attachmentApi                 = attachmentApi;
     this.messageApi                    = messageApi;
     this.eventListener                 = eventListener;
     this.maxEnvelopeSize               = maxEnvelopeSize;
     this.maxIncrementalMacsPerEnvelope = maxIncrementalMacsPerEnvelope;
-    this.localPniIdentity              = store.pni().getIdentityKeyPair();
+    this.localPniIdentity              = localPniIdentity(store);
     this.scheduler                     = Schedulers.from(executor, false, false);
     this.keysApi                       = keysApi;
+    this.preKeyRepository              = preKeyRepository;
     this.useRestFallback               = useRestFallback;
-    this.useBinaryId                   = useBinaryId;
-    this.useStringId                   = useStringId;
+    this.attachmentUploader            = attachmentUploader;
+  }
+
+  private static @Nullable IdentityKeyPair localPniIdentity(SignalServiceDataStore store) {
+    SignalServiceAccountDataStore pniStore = store.pniOrNull();
+    return pniStore != null ? pniStore.getIdentityKeyPair() : null;
   }
 
   /**
@@ -234,7 +245,7 @@ public class SignalServiceMessageSender {
                                        @Nullable SealedSenderAccess sealedSenderAccess,
                                        SignalServiceReceiptMessage message,
                                        boolean includePniSignature)
-      throws IOException, UntrustedIdentityException
+      throws IOException, UntrustedIdentityException, NoSessionException
   {
     Log.d(TAG, "[" + message.getWhen() + "] Sending a receipt.");
 
@@ -258,7 +269,7 @@ public class SignalServiceMessageSender {
                                @Nullable SealedSenderAccess sealedSenderAccess,
                                Optional<byte[]> groupId,
                                DecryptionErrorMessage errorMessage)
-      throws IOException, UntrustedIdentityException
+      throws IOException, UntrustedIdentityException, NoSessionException
 
   {
     long timestamp = System.currentTimeMillis();
@@ -295,13 +306,14 @@ public class SignalServiceMessageSender {
                               List<SignalServiceAddress> recipients,
                               List<UnidentifiedAccess> unidentifiedAccess,
                               @Nonnull GroupSendEndorsements groupSendEndorsements,
-                              SignalServiceTypingMessage message)
+                              SignalServiceTypingMessage message,
+                              @Nullable CancelationSignal cancelationSignal)
       throws IOException, UntrustedIdentityException, InvalidKeyException, NoSessionException, InvalidRegistrationIdException
   {
     Log.d(TAG, "[" + message.getTimestamp() + "] Sending a typing message to " + recipients.size() + " recipient(s) using sender key.");
 
     Content content = createTypingContent(message);
-    sendGroupMessage(distributionId, recipients, unidentifiedAccess, groupSendEndorsements, message.getTimestamp(), content, ContentHint.IMPLICIT, message.getGroupId(), true, SenderKeyGroupEvents.EMPTY, false, false);
+    sendGroupMessage(distributionId, recipients, unidentifiedAccess, groupSendEndorsements, message.getTimestamp(), content, ContentHint.IMPLICIT, message.getGroupId(), true, SenderKeyGroupEvents.EMPTY, false, false, cancelationSignal);
   }
 
   /**
@@ -312,7 +324,7 @@ public class SignalServiceMessageSender {
                                    long timestamp,
                                    boolean isRecipientUpdate,
                                    Set<SignalServiceStoryMessageRecipient> manifest)
-      throws IOException, UntrustedIdentityException
+      throws IOException, UntrustedIdentityException, NoSessionException
   {
     Log.d(TAG, "[" + timestamp + "] Sending a story sync message.");
 
@@ -344,7 +356,7 @@ public class SignalServiceMessageSender {
     Log.d(TAG, "[" + timestamp + "] Sending a story.");
 
     Content                  content            = createStoryContent(message);
-    List<SendMessageResult>  sendMessageResults = sendGroupMessage(distributionId, recipients, unidentifiedAccess, groupSendEndorsements, timestamp, content, ContentHint.IMPLICIT, groupId, false, SenderKeyGroupEvents.EMPTY, false, true);
+    List<SendMessageResult>  sendMessageResults = sendGroupMessage(distributionId, recipients, unidentifiedAccess, groupSendEndorsements, timestamp, content, ContentHint.IMPLICIT, groupId, false, SenderKeyGroupEvents.EMPTY, false, true, null);
 
     if (partialListener != null) {
       partialListener.onPartialSendComplete(sendMessageResults);
@@ -368,7 +380,7 @@ public class SignalServiceMessageSender {
   public void sendCallMessage(SignalServiceAddress recipient,
                               @Nullable SealedSenderAccess sealedSenderAccess,
                               SignalServiceCallMessage message)
-      throws IOException, UntrustedIdentityException
+      throws IOException, UntrustedIdentityException, NoSessionException
   {
     long timestamp = System.currentTimeMillis();
     Log.d(TAG, "[" + timestamp + "] Sending a call message (single recipient).");
@@ -405,7 +417,7 @@ public class SignalServiceMessageSender {
 
     Content content = createCallContent(message);
 
-    List<SendMessageResult> results = sendGroupMessage(distributionId, recipients, unidentifiedAccess, groupSendEndorsements, message.getTimestamp().get(), content, ContentHint.IMPLICIT, message.getGroupId(), false, SenderKeyGroupEvents.EMPTY, message.isUrgent(), false);
+    List<SendMessageResult> results = sendGroupMessage(distributionId, recipients, unidentifiedAccess, groupSendEndorsements, message.getTimestamp().get(), content, ContentHint.IMPLICIT, message.getGroupId(), false, SenderKeyGroupEvents.EMPTY, message.isUrgent(), false, null);
 
     if (partialListener != null) {
       partialListener.onPartialSendComplete(results);
@@ -429,7 +441,7 @@ public class SignalServiceMessageSender {
                                            IndividualSendEvents sendEvents,
                                            boolean urgent,
                                            boolean includePniSignature)
-      throws UntrustedIdentityException, IOException
+      throws UntrustedIdentityException, IOException, NoSessionException
   {
     Log.d(TAG, "[" + message.getTimestamp() + "] Sending a data message.");
 
@@ -448,7 +460,7 @@ public class SignalServiceMessageSender {
                                            IndividualSendEvents sendEvents,
                                            boolean urgent,
                                            long targetSentTimestamp)
-      throws UntrustedIdentityException, IOException
+      throws UntrustedIdentityException, IOException, NoSessionException
   {
     Log.d(TAG, "[" + message.getTimestamp() + "] Sending an edit message for " + targetSentTimestamp + ".");
 
@@ -468,7 +480,7 @@ public class SignalServiceMessageSender {
                                         boolean urgent,
                                         boolean includePniSignature,
                                         Content content)
-      throws UntrustedIdentityException, IOException
+      throws UntrustedIdentityException, IOException, NoSessionException
   {
     if (includePniSignature) {
       Log.d(TAG, "[" + message.getTimestamp() + "] Including PNI signature.");
@@ -488,7 +500,7 @@ public class SignalServiceMessageSender {
       Content         syncMessage        = createMultiDeviceSentTranscriptContent(content, Optional.of(recipient), timestamp, Collections.singletonList(result), false, Collections.emptySet());
       EnvelopeContent syncMessageContent = EnvelopeContent.encrypted(syncMessage, ContentHint.IMPLICIT, Optional.empty());
 
-      sendMessage(localAddress, SealedSenderAccess.NONE, timestamp, syncMessageContent, false, null, null, false, false);
+      sendMessage(localAddress, SealedSenderAccess.NONE, timestamp, syncMessageContent, false, null, sendEvents, false, false);
     }
 
     sendEvents.onSyncMessageSent();
@@ -514,7 +526,8 @@ public class SignalServiceMessageSender {
                                                                   SenderKeyDistributionMessage message,
                                                                   Optional<byte[]> groupId,
                                                                   boolean urgent,
-                                                                  boolean story)
+                                                                  boolean story,
+                                                                  @Nullable CancelationSignal cancelationSignal)
       throws IOException
   {
     ByteString      distributionBytes = ByteString.of(message.serialize());
@@ -524,7 +537,7 @@ public class SignalServiceMessageSender {
 
     Log.d(TAG, "[" + timestamp + "] Sending SKDM to " + recipients.size() + " recipients for DistributionId " + distributionId);
 
-    return sendMessage(recipients, sealedSenderAccesses, timestamp, envelopeContent, false, null, null, null, urgent, story);
+    return sendMessage(recipients, sealedSenderAccesses, timestamp, envelopeContent, false, null, cancelationSignal, null, urgent, story);
   }
 
   /**
@@ -537,7 +550,7 @@ public class SignalServiceMessageSender {
                                          ContentHint contentHint,
                                          Optional<byte[]> groupId,
                                          boolean urgent)
-      throws UntrustedIdentityException, IOException
+      throws UntrustedIdentityException, IOException, NoSessionException
   {
     Log.d(TAG, "[" + timestamp + "] Resending content.");
 
@@ -578,7 +591,7 @@ public class SignalServiceMessageSender {
     }
 
     Optional<byte[]>        groupId = message.getGroupId();
-    List<SendMessageResult> results = sendGroupMessage(distributionId, recipients, unidentifiedAccess, groupSendEndorsements, message.getTimestamp(), content, contentHint, groupId, false, sendEvents, urgent, isForStory);
+    List<SendMessageResult> results = sendGroupMessage(distributionId, recipients, unidentifiedAccess, groupSendEndorsements, message.getTimestamp(), content, contentHint, groupId, false, sendEvents, urgent, isForStory, null);
 
     if (partialListener != null) {
       partialListener.onPartialSendComplete(results);
@@ -590,7 +603,7 @@ public class SignalServiceMessageSender {
       Content         syncMessage        = createMultiDeviceSentTranscriptContent(content, Optional.empty(), message.getTimestamp(), results, isRecipientUpdate, Collections.emptySet());
       EnvelopeContent syncMessageContent = EnvelopeContent.encrypted(syncMessage, ContentHint.IMPLICIT, Optional.empty());
 
-      sendMessage(localAddress, SealedSenderAccess.NONE, message.getTimestamp(), syncMessageContent, false, null, null, false, false);
+      sendMessage(localAddress, SealedSenderAccess.NONE, message.getTimestamp(), syncMessageContent, false, null, sendEvents, false, false);
     }
 
     sendEvents.onSyncMessageSent();
@@ -613,7 +626,7 @@ public class SignalServiceMessageSender {
                                                  PartialSendCompleteListener partialListener,
                                                  CancelationSignal cancelationSignal,
                                                  boolean urgent)
-      throws IOException, UntrustedIdentityException
+      throws IOException, UntrustedIdentityException, NoSessionException
   {
     Log.d(TAG, "[" + message.getTimestamp() + "] Sending a data message to " + recipients.size() + " recipients.");
 
@@ -641,7 +654,7 @@ public class SignalServiceMessageSender {
       Content         syncMessage        = createMultiDeviceSentTranscriptContent(content, recipient, timestamp, results, isRecipientUpdate, Collections.emptySet());
       EnvelopeContent syncMessageContent = EnvelopeContent.encrypted(syncMessage, ContentHint.IMPLICIT, Optional.empty());
 
-      sendMessage(localAddress, SealedSenderAccess.NONE, timestamp, syncMessageContent, false, null, null, false, false);
+      sendMessage(localAddress, SealedSenderAccess.NONE, timestamp, syncMessageContent, false, null, sendEvents, false, false);
     }
 
     sendEvents.onSyncMessageSent();
@@ -665,7 +678,7 @@ public class SignalServiceMessageSender {
                                                  CancelationSignal cancelationSignal,
                                                  boolean urgent,
                                                  long targetSentTimestamp)
-      throws IOException, UntrustedIdentityException
+      throws IOException, UntrustedIdentityException, NoSessionException
   {
     Log.d(TAG, "[" + message.getTimestamp() + "] Sending a edit message to " + recipients.size() + " recipients.");
 
@@ -693,7 +706,7 @@ public class SignalServiceMessageSender {
       Content         syncMessage        = createMultiDeviceSentTranscriptContent(content, recipient, timestamp, results, isRecipientUpdate, Collections.emptySet());
       EnvelopeContent syncMessageContent = EnvelopeContent.encrypted(syncMessage, ContentHint.IMPLICIT, Optional.empty());
 
-      sendMessage(localAddress, SealedSenderAccess.NONE, timestamp, syncMessageContent, false, null, null, false, false);
+      sendMessage(localAddress, SealedSenderAccess.NONE, timestamp, syncMessageContent, false, null, sendEvents, false, false);
     }
 
     sendEvents.onSyncMessageSent();
@@ -702,21 +715,21 @@ public class SignalServiceMessageSender {
   }
 
   public SendMessageResult sendSyncMessage(SignalServiceDataMessage dataMessage)
-      throws IOException, UntrustedIdentityException
+      throws IOException, UntrustedIdentityException, NoSessionException
   {
     Log.d(TAG, "[" + dataMessage.getTimestamp() + "] Sending self-sync message.");
     return sendSyncMessage(createSelfSendSyncMessage(dataMessage));
   }
 
   public SendMessageResult sendSelfSyncEditMessage(SignalServiceEditMessage editMessage)
-      throws IOException, UntrustedIdentityException
+      throws IOException, UntrustedIdentityException, NoSessionException
   {
     Log.d(TAG, "[" + editMessage.getDataMessage().getTimestamp() + "] Sending self-sync edit message for " + editMessage.getTargetSentTimestamp() + ".");
     return sendSyncMessage(createSelfSendSyncEditMessage(editMessage));
   }
 
   public SendMessageResult sendSyncMessage(SignalServiceSyncMessage message)
-      throws IOException, UntrustedIdentityException
+      throws IOException, UntrustedIdentityException, NoSessionException
   {
     Content content;
     boolean urgent = false;
@@ -766,6 +779,9 @@ public class SignalServiceMessageSender {
       content = createDeviceNameChangeContent(message.getDeviceNameChange().get());
     } else if (message.getAttachmentBackfillResponse().isPresent()) {
       content = createAttachmentBackfillResponseContent(message.getAttachmentBackfillResponse().get());
+    } else if (message.getAttachmentBackfillRequest().isPresent()) {
+      content = createAttachmentBackfillRequestContent(message.getAttachmentBackfillRequest().get());
+      urgent = true;
     } else {
       throw new IOException("Unsupported sync message!");
     }
@@ -776,7 +792,7 @@ public class SignalServiceMessageSender {
   }
 
   public @Nonnull SendMessageResult sendSyncMessage(Content content, boolean urgent, Optional<Long> sent)
-      throws IOException, UntrustedIdentityException
+      throws IOException, UntrustedIdentityException, NoSessionException
   {
     long timestamp = sent.orElseGet(System::currentTimeMillis);
 
@@ -794,7 +810,7 @@ public class SignalServiceMessageSender {
    * @return Encrypted {@link OutgoingPushMessage} to be included in the change number request sent to the server
    */
   public @Nonnull OutgoingPushMessage getEncryptedSyncPniInitializeDeviceMessage(int deviceId, @Nonnull SyncMessage.PniChangeNumber pniChangeNumber)
-      throws UntrustedIdentityException, IOException, InvalidKeyException
+      throws UntrustedIdentityException, IOException, InvalidKeyException, NoSessionException
   {
     SyncMessage.Builder syncMessage     = createSyncMessageBuilder().pniChangeNumber(pniChangeNumber);
     Content.Builder     content         = new Content.Builder().syncMessage(syncMessage.build());
@@ -829,15 +845,8 @@ public class SignalServiceMessageSender {
     return uploadAttachmentV4(attachment, attachmentKey, attachmentData);
   }
 
-  public ResumableUploadSpec getResumableUploadSpec() throws IOException {
-    Log.d(TAG, "Using pipe to retrieve attachment upload attributes...");
-    AttachmentUploadForm v4UploadAttributes = NetworkResultUtil.toBasicLegacy(attachmentApi.getAttachmentV4UploadForm());
-
-    return socket.getResumableUploadSpec(v4UploadAttributes);
-  }
-
   private SignalServiceAttachmentPointer uploadAttachmentV4(SignalServiceAttachmentStream attachment, byte[] attachmentKey, PushAttachmentData attachmentData) throws IOException {
-    AttachmentDigest digest = socket.uploadAttachment(attachmentData);
+    AttachmentDigest digest = attachmentUploader.uploadAttachmentBlocking(attachmentData);
     return new SignalServiceAttachmentPointer(attachmentData.getResumableUploadSpec().getCdnNumber(),
                                               new SignalServiceAttachmentRemoteId.V4(attachmentData.getResumableUploadSpec().getCdnKey()),
                                               attachment.getContentType(),
@@ -860,7 +869,7 @@ public class SignalServiceMessageSender {
   }
 
   private SendMessageResult sendVerifiedSyncMessage(VerifiedMessage message)
-      throws IOException, UntrustedIdentityException
+      throws IOException, UntrustedIdentityException, NoSessionException
   {
     byte[] nullMessageBody = new DataMessage.Builder()
                                             .body(Base64.encodeWithPadding(Util.getRandomLengthSecretBytes(140)))
@@ -890,7 +899,7 @@ public class SignalServiceMessageSender {
   }
 
   public SendMessageResult sendNullMessage(SignalServiceAddress address, @Nullable SealedSenderAccess sealedSenderAccess)
-      throws UntrustedIdentityException, IOException
+      throws UntrustedIdentityException, IOException, NoSessionException
   {
     byte[] nullMessageBody = new DataMessage.Builder()
                                             .body(Base64.encodeWithPadding(Util.getRandomLengthSecretBytes(140)))
@@ -910,7 +919,12 @@ public class SignalServiceMessageSender {
     return sendMessage(address, sealedSenderAccess, System.currentTimeMillis(), envelopeContent, false, null, null, false, false);
   }
 
-  private PniSignatureMessage createPniSignatureMessage() {
+  public @Nullable PniSignatureMessage createPniSignatureMessage() {
+    if (localPni == null || localPniIdentity == null) {
+      Log.w(TAG, "Tried to create a PNI signature message, but we have no PNI! Skipping.");
+      return null;
+    }
+
     byte[] signature = localPniIdentity.signAlternateIdentity(aciStore.getIdentityKeyPair().getPublicKey());
 
     return new PniSignatureMessage.Builder()
@@ -998,8 +1012,8 @@ public class SignalServiceMessageSender {
     Content.Builder     container   = new Content.Builder();
     DataMessage.Builder dataMessage = createDataMessage(message);
 
-    if (dataMessage.body != null && Utf8.size(dataMessage.body) > 2048) {
-      throw new ContentTooLargeException(Utf8.size(dataMessage.body), "UTF-8 size of the data message body was over 2048 bytes!");
+    if (dataMessage.body != null && Utf8.size(dataMessage.body) > SignalServiceMessageLimits.MAX_INLINE_BODY_SIZE_BYTES) {
+      throw new ContentTooLargeException(Utf8.size(dataMessage.body), "UTF-8 size of the data message body was over " + SignalServiceMessageLimits.MAX_INLINE_BODY_SIZE_BYTES + " bytes!");
     }
 
     return enforceMaxContentSize(container.dataMessage(dataMessage.build()).build());
@@ -1041,10 +1055,6 @@ public class SignalServiceMessageSender {
       builder.groupV2(createGroupContent(message.getGroupContext().get()));
     }
 
-    if (message.isEndSession()) {
-      builder.flags(DataMessage.Flags.END_SESSION.getValue());
-    }
-
     if (message.isExpirationUpdate()) {
       builder.flags(DataMessage.Flags.EXPIRATION_TIMER_UPDATE.getValue());
     }
@@ -1066,27 +1076,19 @@ public class SignalServiceMessageSender {
       DataMessage.Quote.Builder quoteBuilder = new DataMessage.Quote.Builder()
                                                                 .id(message.getQuote().get().getId())
                                                                 .text(message.getQuote().get().getText())
-                                                                .authorAci(useStringId ? message.getQuote().get().getAuthor().toString() : null)
-                                                                .authorAciBinary(useBinaryId ? message.getQuote().get().getAuthor().toByteString() : null)
-                                                                .type(message.getQuote().get().getType().getProtoType());
+                                                                .authorAciBinary(message.getQuote().get().getAuthor().toByteString())
+                                                                .type(message.getQuote().get().getType().getProtoType())
+                                                                .groupId(message.getQuote().get().getGroupId());
 
       List<SignalServiceDataMessage.Mention> mentions = message.getQuote().get().getMentions();
       if (mentions != null && !mentions.isEmpty()) {
         List<BodyRange> bodyRanges = new ArrayList<>(quoteBuilder.bodyRanges);
         for (SignalServiceDataMessage.Mention mention : mentions) {
-          if (useStringId) {
-            bodyRanges.add(new BodyRange.Builder()
-                               .start(mention.getStart())
-                               .length(mention.getLength())
-                               .mentionAci(mention.getServiceId().toString())
-                               .build());
-          } else {
-            bodyRanges.add(new BodyRange.Builder()
-                               .start(mention.getStart())
-                               .length(mention.getLength())
-                               .mentionAciBinary(mention.getServiceId().toByteString())
-                               .build());
-          }
+          bodyRanges.add(new BodyRange.Builder()
+                             .start(mention.getStart())
+                             .length(mention.getLength())
+                             .mentionAciBinary(mention.getServiceId().toByteString())
+                             .build());
         }
         quoteBuilder.bodyRanges(bodyRanges);
 
@@ -1143,19 +1145,11 @@ public class SignalServiceMessageSender {
     if (message.getMentions().isPresent()) {
       List<BodyRange> bodyRanges = new ArrayList<>(builder.bodyRanges);
       for (SignalServiceDataMessage.Mention mention : message.getMentions().get()) {
-        if (useStringId) {
-          bodyRanges.add(new BodyRange.Builder()
-                             .start(mention.getStart())
-                             .length(mention.getLength())
-                             .mentionAci(mention.getServiceId().toString())
-                             .build());
-        } else {
-          bodyRanges.add(new BodyRange.Builder()
-                             .start(mention.getStart())
-                             .length(mention.getLength())
-                             .mentionAciBinary(mention.getServiceId().toByteString())
-                             .build());
-        }
+        bodyRanges.add(new BodyRange.Builder()
+                           .start(mention.getStart())
+                           .length(mention.getLength())
+                           .mentionAciBinary(mention.getServiceId().toByteString())
+                           .build());
       }
       builder.bodyRanges(bodyRanges);
       builder.requiredProtocolVersion(Math.max(DataMessage.ProtocolVersion.MENTIONS.getValue(), builder.requiredProtocolVersion));
@@ -1191,8 +1185,7 @@ public class SignalServiceMessageSender {
                                                                              .emoji(message.getReaction().get().getEmoji())
                                                                              .remove(message.getReaction().get().isRemove())
                                                                              .targetSentTimestamp(message.getReaction().get().getTargetSentTimestamp())
-                                                                             .targetAuthorAci(useStringId ? message.getReaction().get().getTargetAuthor().toString() : null)
-                                                                             .targetAuthorAciBinary(useBinaryId ? message.getReaction().get().getTargetAuthor().toByteString() : null);
+                                                                             .targetAuthorAciBinary(message.getReaction().get().getTargetAuthor().toByteString());
 
       builder.reaction(reactionBuilder.build());
       builder.requiredProtocolVersion(Math.max(DataMessage.ProtocolVersion.REACTIONS.getValue(), builder.requiredProtocolVersion));
@@ -1236,8 +1229,7 @@ public class SignalServiceMessageSender {
       SignalServiceDataMessage.StoryContext storyContext = message.getStoryContext().get();
 
       builder.storyContext(new DataMessage.StoryContext.Builder()
-                                                       .authorAci(useStringId ? storyContext.getAuthorServiceId().toString() : null)
-                                                       .authorAciBinary(useBinaryId ? storyContext.getAuthorServiceId().toByteString() : null)
+                                                       .authorAciBinary(storyContext.getAuthorServiceId().toByteString())
                                                        .sentTimestamp(storyContext.getSentTimestamp())
                                                        .build());
     }
@@ -1461,8 +1453,7 @@ public class SignalServiceMessageSender {
         }
 
         unidentifiedDeliveryStatuses.add(new SyncMessage.Sent.UnidentifiedDeliveryStatus.Builder()
-                                                                                        .destinationServiceId(useStringId ? result.getAddress().getServiceId().toString() : null)
-                                                                                        .destinationServiceIdBinary(useBinaryId ? result.getAddress().getServiceId().toByteString() : null)
+                                                                                        .destinationServiceIdBinary(result.getAddress().getServiceId().toByteString())
                                                                                         .unidentified(false)
                                                                                         .destinationPniIdentityKey(identity)
                                                                                         .build());
@@ -1471,8 +1462,7 @@ public class SignalServiceMessageSender {
     sentMessage.unidentifiedStatus(unidentifiedDeliveryStatuses);
 
     if (recipient.isPresent()) {
-      sentMessage.destinationServiceId(useStringId ? recipient.get().getServiceId().toString() : null);
-      sentMessage.destinationServiceIdBinary(useBinaryId ? recipient.get().getServiceId().toByteString() : null);
+      sentMessage.destinationServiceIdBinary(recipient.get().getServiceId().toByteString());
       if (recipient.get().getNumber().isPresent()) {
         sentMessage.destinationE164(recipient.get().getNumber().get());
       }
@@ -1507,12 +1497,11 @@ public class SignalServiceMessageSender {
 
     return container.syncMessage(syncMessage.sent(sentMessage.build()).build()).build();
   }
-  
+
   private SyncMessage.Sent.StoryMessageRecipient createStoryMessageRecipient(SignalServiceStoryMessageRecipient storyMessageRecipient) {
     return new SyncMessage.Sent.StoryMessageRecipient.Builder()
                                                      .distributionListIds(storyMessageRecipient.getDistributionListIds())
-                                                     .destinationServiceId(useStringId ? storyMessageRecipient.getSignalServiceAddress().getIdentifier() : null)
-                                                     .destinationServiceIdBinary(useBinaryId ? storyMessageRecipient.getSignalServiceAddress().getServiceId().toByteString() : null)
+                                                     .destinationServiceIdBinary(storyMessageRecipient.getSignalServiceAddress().getServiceId().toByteString())
                                                      .isAllowedToReply(storyMessageRecipient.isAllowedToReply())
                                                      .build();
   }
@@ -1525,8 +1514,7 @@ public class SignalServiceMessageSender {
         readMessages.stream()
                     .map(readMessage -> new SyncMessage.Read.Builder()
                                                             .timestamp(readMessage.getTimestamp())
-                                                            .senderAci(useStringId ? readMessage.getSenderAci().toString() : null)
-                                                            .senderAciBinary(useBinaryId ? readMessage.getSenderAci().toByteString() : null)
+                                                            .senderAciBinary(readMessage.getSenderAci().toByteString())
                                                             .build())
                     .collect(Collectors.toList())
     );
@@ -1542,8 +1530,7 @@ public class SignalServiceMessageSender {
         readMessages.stream()
                     .map(readMessage -> new SyncMessage.Viewed.Builder()
                                                               .timestamp(readMessage.getTimestamp())
-                                                              .senderAci(useStringId ? readMessage.getSender().toString() : null)
-                                                              .senderAciBinary(useBinaryId ? readMessage.getSender().toByteString() : null)
+                                                              .senderAciBinary(readMessage.getSender().toByteString())
                                                               .build())
                     .collect(Collectors.toList())
     );
@@ -1557,8 +1544,7 @@ public class SignalServiceMessageSender {
 
     builder.viewOnceOpen(new SyncMessage.ViewOnceOpen.Builder()
                                                      .timestamp(readMessage.getTimestamp())
-                                                     .senderAci(useStringId ? readMessage.getSender().toString() : null)
-                                                     .senderAciBinary(useBinaryId ? readMessage.getSender().toByteString() : null)
+                                                     .senderAciBinary(readMessage.getSender().toByteString())
                                                      .build());
 
     return container.syncMessage(builder.build()).build();
@@ -1569,10 +1555,22 @@ public class SignalServiceMessageSender {
     SyncMessage.Builder         syncMessage    = createSyncMessageBuilder();
     SyncMessage.Blocked.Builder blockedMessage = new SyncMessage.Blocked.Builder();
 
-    blockedMessage.acis(useStringId ? blocked.individuals.stream().filter(a -> a.getAci() != null).map(a -> a.getAci().toString()).collect(Collectors.toList()) : Collections.emptyList());
-    blockedMessage.acisBinary(useBinaryId ? blocked.individuals.stream().filter(a -> a.getAci() != null).map(a -> a.getAci().toByteString()).collect(Collectors.toList()) : Collections.emptyList());
+    blockedMessage.acisBinary(blocked.individuals.stream().filter(a -> a.getAci() != null).map(a -> a.getAci().toByteString()).collect(Collectors.toList()));
     blockedMessage.numbers(blocked.individuals.stream().filter(a -> a.getE164() != null).map(a -> a.getE164()).collect(Collectors.toList()));
-    blockedMessage.groupIds(blocked.groupIds.stream().map(ByteString::of).collect(Collectors.toList()));
+    blockedMessage.groupIds(blocked.groups.stream().map(g -> ByteString.of(g.getGroupId())).collect(Collectors.toList()));
+
+    blockedMessage.blockedE164s(blocked.individuals.stream().filter(a -> a.getE164() != null).map(a -> new SyncMessage.Blocked.BlockedE164.Builder()
+                                                                                                                              .e164(a.getE164())
+                                                                                                                              .timestamp(a.getBlockedAt())
+                                                                                                                              .build()).collect(Collectors.toList()));
+    blockedMessage.blockedAcis(blocked.individuals.stream().filter(a -> a.getAci() != null).map(a -> new SyncMessage.Blocked.BlockedAci.Builder()
+                                                                                                                            .aciBinary(a.getAci().toByteString())
+                                                                                                                            .timestamp(a.getBlockedAt())
+                                                                                                                            .build()).collect(Collectors.toList()));
+    blockedMessage.blockedGroups(blocked.groups.stream().map(g -> new SyncMessage.Blocked.BlockedGroup.Builder()
+                                                                                         .groupId(ByteString.of(g.getGroupId()))
+                                                                                         .timestamp(g.getBlockedAt())
+                                                                                         .build()).collect(Collectors.toList()));
 
     return container.syncMessage(syncMessage.blocked(blockedMessage.build()).build()).build();
   }
@@ -1597,8 +1595,6 @@ public class SignalServiceMessageSender {
     if (configuration.getLinkPreviews().isPresent()) {
       configurationMessage.linkPreviews(configuration.getLinkPreviews().get());
     }
-
-    configurationMessage.provisioningVersion(ProvisioningVersion.CURRENT.getValue());
 
     return container.syncMessage(syncMessage.configuration(configurationMessage.build()).build()).build();
   }
@@ -1669,8 +1665,7 @@ public class SignalServiceMessageSender {
     }
 
     if (message.getPerson().isPresent()) {
-      responseMessage.threadAci(useStringId ? message.getPerson().get().toString() : null);
-      responseMessage.threadAciBinary(useBinaryId ? message.getPerson().get().toByteString() : null);
+      responseMessage.threadAciBinary(message.getPerson().get().toByteString());
     }
 
     switch (message.getType()) {
@@ -1745,10 +1740,6 @@ public class SignalServiceMessageSender {
     SyncMessage.Builder      syncMessage = createSyncMessageBuilder();
     SyncMessage.Keys.Builder builder     = new SyncMessage.Keys.Builder();
 
-    if (keysMessage.getMaster() != null) {
-      builder.master(ByteString.of(keysMessage.getMaster().serialize()));
-    }
-
     if (keysMessage.getAccountEntropyPool() != null) {
       builder.accountEntropyPool(keysMessage.getAccountEntropyPool().getValue());
     }
@@ -1767,8 +1758,7 @@ public class SignalServiceMessageSender {
 
     verifiedMessageBuilder.nullMessage(ByteString.of(nullMessage));
     verifiedMessageBuilder.identityKey(ByteString.of(verifiedMessage.getIdentityKey().serialize()));
-    verifiedMessageBuilder.destinationAci(useStringId ? verifiedMessage.getDestination().getServiceId().toString() : null);
-    verifiedMessageBuilder.destinationAciBinary(useBinaryId ? verifiedMessage.getDestination().getServiceId().toByteString() : null);
+    verifiedMessageBuilder.destinationAciBinary(verifiedMessage.getDestination().getServiceId().toByteString());
 
 
     switch (verifiedMessage.getVerified()) {
@@ -1828,6 +1818,13 @@ public class SignalServiceMessageSender {
     return container.syncMessage(builder.build()).build();
   }
 
+  private Content createAttachmentBackfillRequestContent(SyncMessage.AttachmentBackfillRequest proto) {
+    Content.Builder     container = new Content.Builder();
+    SyncMessage.Builder builder   = createSyncMessageBuilder().attachmentBackfillRequest(proto);
+
+    return container.syncMessage(builder.build()).build();
+  }
+
   private SyncMessage.Builder createSyncMessageBuilder() {
     byte[]       padding = Util.getRandomLengthSecretBytes(512);
 
@@ -1845,6 +1842,7 @@ public class SignalServiceMessageSender {
     byte[] signedGroupChange = group.getSignedGroupChange();
     if (signedGroupChange != null && signedGroupChange.length <= 2048) {
       builder.groupChange(ByteString.of(signedGroupChange));
+      builder.deleteData(group.getDeleteData());
     }
 
     return builder.build();
@@ -1944,6 +1942,28 @@ public class SignalServiceMessageSender {
         contactBuilder.organization(contact.getOrganization().get());
       }
 
+      if (contact.getAci().isPresent()) {
+        contactBuilder.aciBinary(contact.getAci().get().toByteString());
+      }
+
+      if (contact.getNickname().isPresent() && !contact.getNickname().get().isEmpty()) {
+        DataMessage.Contact.SignalNickname.Builder nicknameBuilder = new DataMessage.Contact.SignalNickname.Builder();
+
+        if (contact.getNickname().get().getGiven().isPresent()) {
+          nicknameBuilder.given(contact.getNickname().get().getGiven().get());
+        }
+
+        if (contact.getNickname().get().getFamily().isPresent()) {
+          nicknameBuilder.family(contact.getNickname().get().getFamily().get());
+        }
+
+        contactBuilder.nickname(nicknameBuilder.build());
+      }
+
+      if (contact.getNote().isPresent()) {
+        contactBuilder.note(contact.getNote().get());
+      }
+
       results.add(contactBuilder.build());
     }
 
@@ -2003,33 +2023,47 @@ public class SignalServiceMessageSender {
                                         SendEvents sendEvents,
                                         boolean urgent,
                                         boolean story)
-      throws UntrustedIdentityException, IOException
+      throws UntrustedIdentityException, IOException, NoSessionException
   {
     enforceMaxEnvelopeContentSize(content);
 
-    long startTime = System.currentTimeMillis();
+    long    startTime             = System.currentTimeMillis();
+    boolean retriedInvalidSession = false;
+    boolean retriedNoSession      = false;
 
     for (int i = 0; i < RETRY_COUNT; i++) {
       if (cancelationSignal != null && cancelationSignal.isCanceled()) {
         return SendMessageResult.canceledFailure(recipient);
       }
 
+      OutgoingPushMessageList messages = null;
       try {
-        OutgoingPushMessageList messages = getEncryptedMessages(recipient,
-                                                                sealedSenderAccess,
-                                                                timestamp,
-                                                                content,
-                                                                online,
-                                                                urgent,
-                                                                story);
+        messages = getEncryptedMessages(recipient,
+                                        sealedSenderAccess,
+                                        timestamp,
+                                        content,
+                                        online,
+                                        urgent,
+                                        story);
+        boolean isSentSyncTranscript = content.getContent().isPresent() && content.getContent().get().syncMessage != null && content.getContent().get().syncMessage.sent != null;
+
         if (i == 0 && sendEvents != null) {
-          sendEvents.onMessageEncrypted();
+          if (isSentSyncTranscript) {
+            sendEvents.onSyncMessageEncrypted();
+          } else {
+            sendEvents.onMessageEncrypted();
+          }
         }
 
-        if (content.getContent().isPresent() && content.getContent().get().syncMessage != null && content.getContent().get().syncMessage.sent != null) {
+        if (isSentSyncTranscript) {
           Log.d(TAG, "[sendMessage][" + timestamp + "] Sending a sent sync message to devices: " + messages.getDevices());
         } else if (content.getContent().isPresent() && content.getContent().get().senderKeyDistributionMessage != null) {
           Log.d(TAG, "[sendMessage][" + timestamp + "] Sending a SKDM to " + messages.getDestination() + " for devices: " + messages.getDevices() + (content.getContent().get().dataMessage != null ? " (it's piggy-backing on a DataMessage)" : ""));
+        }
+
+        if (messages.getDevices().isEmpty()) {
+          Log.w(TAG, "[sendMessage][" + timestamp + "] Skipping send - no devices with valid sessions (isMultiDevice=" + aciStore.isMultiDevice() + ").");
+          return SendMessageResult.success(recipient, messages.getDevices(), false, false, System.currentTimeMillis() - startTime, content.getContent());
         }
 
         if (cancelationSignal != null && cancelationSignal.isCanceled()) {
@@ -2038,7 +2072,7 @@ public class SignalServiceMessageSender {
 
         try {
           SendMessageResponse response = NetworkResultUtil.toMessageSendLegacy(messages.getDestination(), messageApi.sendMessage(messages, sealedSenderAccess, story));
-          return SendMessageResult.success(recipient, messages.getDevices(), response.sentUnidentified(), response.getNeedsSync() || aciStore.isMultiDevice(), System.currentTimeMillis() - startTime, content.getContent());
+          return SendMessageResult.success(recipient, messages.getDevices(), response.getSentUnidentified(), response.getNeedsSync() || aciStore.isMultiDevice(), System.currentTimeMillis() - startTime, content.getContent());
         } catch (AuthorizationFailedException |
                  UnregisteredUserException |
                  MismatchedDevicesException |
@@ -2077,7 +2111,7 @@ public class SignalServiceMessageSender {
 
         SendMessageResponse response = socket.sendMessage(messages, sealedSenderAccess, story);
 
-        return SendMessageResult.success(recipient, messages.getDevices(), response.sentUnidentified(), response.getNeedsSync() || aciStore.isMultiDevice(), System.currentTimeMillis() - startTime, content.getContent());
+        return SendMessageResult.success(recipient, messages.getDevices(), response.getSentUnidentified(), response.getNeedsSync() || aciStore.isMultiDevice(), System.currentTimeMillis() - startTime, content.getContent());
 
       } catch (InvalidKeyException ike) {
         Log.w(TAG, ike);
@@ -2094,10 +2128,42 @@ public class SignalServiceMessageSender {
         }
       } catch (MismatchedDevicesException mde) {
         Log.w(TAG, "[sendMessage][" + timestamp + "] Handling mismatched devices. (" + mde.getMessage() + ")");
-        handleMismatchedDevices(recipient, mde.getMismatchedDevices());
+
+        MismatchedDevices mismatchedDevices = mde.getMismatchedDevices();
+        boolean           sentOnlyToSelf    = recipient.matches(localAddress) && messages != null && messages.getDevices().equals(Collections.singletonList(localDeviceId));
+        if (sentOnlyToSelf && mismatchedDevices.getMissingDevices().isEmpty()) {
+          Log.w(TAG, "[sendMessage][" + timestamp + "] Sent only to our own device and the server reports no other devices. Marking as no longer multi-device and skipping send.");
+          archiveSessions(recipient, mismatchedDevices.getExtraDevices());
+          aciStore.setMultiDevice(false);
+          return SendMessageResult.success(recipient, Collections.emptyList(), false, false, System.currentTimeMillis() - startTime, content.getContent());
+        }
+
+        try {
+          handleMismatchedDevices(recipient, mismatchedDevices);
+        } catch (InvalidPreKeyException e) {
+          return SendMessageResult.invalidPreKeyFailure(recipient);
+        }
       } catch (StaleDevicesException ste) {
         Log.w(TAG, "[sendMessage][" + timestamp + "] Handling stale devices. (" + ste.getMessage() + ")");
         handleStaleDevices(recipient, ste.getStaleDevices());
+      } catch (InvalidSessionException ise) {
+        if (retriedInvalidSession) {
+          Log.w(TAG, "[sendMessage][" + timestamp + "] Session still invalid after retry. Archiving sessions to force a rebuild.", ise);
+          List<Integer> devices = new ArrayList<>(aciStore.getSubDeviceSessions(recipient.getIdentifier()));
+          devices.add(SignalServiceAddress.DEFAULT_DEVICE_ID);
+          archiveSessions(recipient, devices);
+        } else {
+          Log.w(TAG, "[sendMessage][" + timestamp + "] Session was invalidated mid-send. Retrying.", ise);
+          retriedInvalidSession = true;
+        }
+      } catch (NoSessionException nse) {
+        if (retriedNoSession) {
+          Log.w(TAG, "[sendMessage][" + timestamp + "] Still no session after retry. Rethrowing.", nse);
+          throw nse;
+        }
+
+        Log.w(TAG, "[sendMessage][" + timestamp + "] No session mid-send. Retrying.", nse);
+        retriedNoSession = true;
       }
     }
 
@@ -2125,26 +2191,47 @@ public class SignalServiceMessageSender {
     Log.d(TAG, "[" + timestamp + "] Sending to " + recipients.size() + " recipients.");
     enforceMaxEnvelopeContentSize(content);
 
+    if (cancelationSignal != null && cancelationSignal.isCanceled()) {
+      Log.i(TAG, "[" + timestamp + "] Canceled before sending.");
+      return recipients.stream().map(SendMessageResult::canceledFailure).collect(Collectors.toList());
+    }
+
     long startTime = System.currentTimeMillis();
 
-    eagerlyFetchMissingPreKeys(recipients, sealedSenderAccesses, story);
-
-    List<Observable<SendMessageResult>> singleResults              = new LinkedList<>();
-    Iterator<SignalServiceAddress>      recipientIterator          = recipients.iterator();
-    Iterator<SealedSenderAccess>        sealedSenderAccessIterator = sealedSenderAccesses.iterator();
-
-    while (recipientIterator.hasNext()) {
-      SignalServiceAddress recipient          = recipientIterator.next();
-      SealedSenderAccess   sealedSenderAccess = sealedSenderAccessIterator.next();
-
-      singleResults.add(sendMessageRx(recipient, sealedSenderAccess, timestamp, content, online, cancelationSignal, sendEvents, urgent, story, 0).toObservable());
+    List<PreKeyRepository.EagerPreKeyRequest> eagerRequests = new ArrayList<>(recipients.size());
+    for (int i = 0; i < recipients.size(); i++) {
+      eagerRequests.add(new PreKeyRepository.EagerPreKeyRequest(recipients.get(i), sealedSenderAccesses.get(i), story));
     }
+    preKeyRepository.eagerlyFetchMissingPreKeys(eagerRequests, recipient -> {
+      if (eventListener.isPresent()) {
+        eventListener.get().onSecurityEvent(recipient);
+      }
+      return kotlin.Unit.INSTANCE;
+    });
+
+    Observable<Observable<SendMessageResult>> singleResults = Observable.create(emitter -> {
+      Iterator<SignalServiceAddress> recipientIterator          = recipients.iterator();
+      Iterator<SealedSenderAccess>   sealedSenderAccessIterator = sealedSenderAccesses.iterator();
+
+      while (recipientIterator.hasNext() && !emitter.isDisposed()) {
+        SignalServiceAddress recipient          = recipientIterator.next();
+        SealedSenderAccess   sealedSenderAccess = sealedSenderAccessIterator.next();
+
+        if (cancelationSignal != null && cancelationSignal.isCanceled()) {
+          emitter.onNext(Observable.just(SendMessageResult.canceledFailure(recipient)));
+        } else {
+          emitter.onNext(sendMessageRx(recipient, sealedSenderAccess, timestamp, content, online, cancelationSignal, sendEvents, urgent, story, 0).toObservable());
+        }
+      }
+
+      emitter.onComplete();
+    });
 
     List<SendMessageResult> results;
     try {
-      results = Observable.mergeDelayError(singleResults, Integer.MAX_VALUE, 1)
+      results = Observable.mergeDelayError(singleResults, MAX_CONCURRENT_SENDS)
                           .observeOn(scheduler, true)
-                          .scan(new ArrayList<SendMessageResult>(singleResults.size()), (state, result) -> {
+                          .scan(new ArrayList<SendMessageResult>(recipients.size()), (state, result) -> {
                             state.add(result);
                             if (partialListener != null) {
                               partialListener.onPartialSendComplete(result);
@@ -2194,9 +2281,9 @@ public class SignalServiceMessageSender {
    * Sends a message over the appropriate websocket, falls back to REST when unavailable, and emits a {@link SendMessageResult} for most business
    * logic error cases.
    * <p>
-   * Uses a "feature" or Rx where if no {@link Single#subscribeOn(Scheduler)} operator is used, the subscribing thread is used to perform the
-   * initial work. This allows the calling thread to do the starting of the send work (encryption and putting it on the wire) and can be called
-   * multiple times in a loop, but allow the network transit/processing/error retry logic to run on a background thread.
+   * Encryption is performed eagerly on the calling thread when this method is called, before the returned single is subscribed to. This keeps
+   * encryption on a single thread to avoid session lock contention, while allowing subscribers to limit how many sends are in flight. The
+   * network transit/processing/error retry logic runs on a background thread.
    * <p>
    * Processing happens on the background thread via an {@link Single#observeOn(Scheduler)} call after the encrypt and send. Error
    * handling operators are added after the observe so they will also run on a background thread. Retry logic during error handling
@@ -2220,7 +2307,8 @@ public class SignalServiceMessageSender {
     long startTime = System.currentTimeMillis();
     enforceMaxEnvelopeContentSize(content);
 
-    Single<OutgoingPushMessageList> messagesSingle = Single.fromCallable(() -> {
+    Single<OutgoingPushMessageList> messagesSingle;
+    try {
       OutgoingPushMessageList messages = getEncryptedMessages(recipient, sealedSenderAccess, timestamp, content, online, urgent, story);
 
       if (retryCount == 0 && sendEvents != null) {
@@ -2233,8 +2321,10 @@ public class SignalServiceMessageSender {
         Log.d(TAG, "[sendMessage][" + timestamp + "] Sending a SKDM to " + messages.getDestination() + " for devices: " + messages.getDevices() + (content.getContent().get().dataMessage != null ? " (it's piggy-backing on a DataMessage) via Rx" : " via Rx"));
       }
 
-      return messages;
-    });
+      messagesSingle = Single.just(messages);
+    } catch (Exception e) {
+      messagesSingle = Single.error(e);
+    }
 
     Single<SendMessageResult> sendWithFallback = messagesSingle
         .flatMap(messages -> {
@@ -2258,7 +2348,7 @@ public class SignalServiceMessageSender {
             SendMessageResult   result   = SendMessageResult.success(
                 recipient,
                 messages.getDevices(),
-                response.sentUnidentified(),
+                response.getSentUnidentified(),
                 response.getNeedsSync() || aciStore.isMultiDevice(),
                 System.currentTimeMillis() - startTime,
                 content.getContent()
@@ -2301,7 +2391,7 @@ public class SignalServiceMessageSender {
               return SendMessageResult.success(
                   recipient,
                   messages.getDevices(),
-                  response.sentUnidentified(),
+                  response.getSentUnidentified(),
                   response.getNeedsSync() || aciStore.isMultiDevice(),
                   System.currentTimeMillis() - startTime,
                   content.getContent()
@@ -2408,7 +2498,8 @@ public class SignalServiceMessageSender {
   /**
    * Converts common exceptions thrown during message sending to the appropriate {@link SendMessageResult}.
    * <p>
-   * Exceptions that cannot be mapped will be rethrown as wrapped {@link IOException}s.
+   * Transport failures become {@link SendMessageResult#networkFailure} so that callers can keep the results of the
+   * recipients that did succeed. Exceptions that cannot be mapped will be rethrown as wrapped {@link IOException}s.
    */
   public static @Nonnull SendMessageResult mapSendErrorToSendResult(@Nonnull Throwable t, long timestamp, @Nonnull SignalServiceAddress recipient) throws IOException {
     if (t instanceof UntrustedIdentityException) {
@@ -2432,6 +2523,9 @@ public class SignalServiceMessageSender {
     } else if (t instanceof InvalidPreKeyException) {
       Log.w(TAG, "[" + timestamp + "] Hit invalid prekey: " + recipient.getIdentifier(), t);
       return SendMessageResult.invalidPreKeyFailure(recipient);
+    } else if (t instanceof IOException && !(t instanceof NonSuccessfulResponseCodeException)) {
+      Log.w(TAG, "[" + timestamp + "] Hit transport failure: " + recipient.getIdentifier(), t);
+      return SendMessageResult.networkFailure(recipient);
     } else {
       Log.w(TAG, "[" + timestamp + "] Hit unknown exception: " + recipient.getIdentifier(), t);
       throw new IOException(t);
@@ -2455,7 +2549,8 @@ public class SignalServiceMessageSender {
                                                    boolean online,
                                                    SenderKeyGroupEvents sendEvents,
                                                    boolean urgent,
-                                                   boolean story)
+                                                   boolean story,
+                                                   @Nullable CancelationSignal cancelationSignal)
       throws IOException, UntrustedIdentityException, NoSessionException, InvalidKeyException, InvalidRegistrationIdException
   {
     if (recipients.isEmpty()) {
@@ -2474,11 +2569,20 @@ public class SignalServiceMessageSender {
       accessBySid.put(addressIterator.next().getServiceId(), accessIterator.next());
     }
 
-    SenderCertificate  senderCertificate  = unidentifiedAccess.stream().filter(Objects::nonNull).findFirst().map(UnidentifiedAccess::getUnidentifiedCertificate).orElse(null);
-    SealedSenderAccess sealedSenderAccess = SealedSenderAccess.forGroupSend(senderCertificate, groupSendEndorsements, story);
+    SenderCertificate senderCertificate       = unidentifiedAccess.stream().filter(Objects::nonNull).findFirst().map(UnidentifiedAccess::getUnidentifiedCertificate).orElse(null);
+    SenderCertificate sealedSenderCertificate = story ? senderCertificate : groupSendEndorsements.getSealedSenderCertificate();
+
+    List<SignalServiceAddress> workingRecipients = new ArrayList<>(recipients);
+    List<SendMessageResult>    deferredResults   = new LinkedList<>();
+    Set<ServiceId>             quarantined       = new HashSet<>();
 
     for (int i = 0; i < RETRY_COUNT; i++) {
-            GroupTargetInfo targetInfo         = buildGroupTargetInfo(recipients);
+      if (cancelationSignal != null && cancelationSignal.isCanceled()) {
+        Log.i(TAG, "[sendGroupMessage][" + timestamp + "] Canceled before building group target info.");
+        return buildCanceledGroupResults(workingRecipients, deferredResults);
+      }
+
+            GroupTargetInfo targetInfo         = buildGroupTargetInfo(workingRecipients);
       final GroupTargetInfo targetInfoSnapshot = targetInfo;
 
       Set<SignalProtocolAddress> sharedWith            = aciStore.getSenderKeySharedWith(distributionId);
@@ -2496,7 +2600,7 @@ public class SignalServiceMessageSender {
                                                                                          .collect(Collectors.toList());
 
         List<GroupSendFullToken> needsSenderKeyGroupSendTokens      = groupSendEndorsements != null ? groupSendEndorsements.forIndividuals(needsSenderKeyTargets) : null;
-        List<SealedSenderAccess> needsSenderKeySealedSenderAccesses = SealedSenderAccess.forFanOutGroupSend(needsSenderKeyGroupSendTokens, sealedSenderAccess.getSenderCertificate(), needsSenderKeyAccesses);
+        List<SealedSenderAccess> needsSenderKeySealedSenderAccesses = SealedSenderAccess.forFanOutGroupSend(needsSenderKeyGroupSendTokens, sealedSenderCertificate, needsSenderKeyAccesses);
 
         List<SendMessageResult> results = sendSenderKeyDistributionMessage(distributionId,
                                                                            needsSenderKeyTargets,
@@ -2504,7 +2608,8 @@ public class SignalServiceMessageSender {
                                                                            senderKeyDistributionMessage,
                                                                            groupId,
                                                                            urgent,
-                                                                           story && groupId.isEmpty()); // We don't want to flag SKDM's as stories for group stories, since we reuse distributionIds for normal group messages
+                                                                           story && groupId.isEmpty(), // We don't want to flag SKDM's as stories for group stories, since we reuse distributionIds for normal group messages
+                                                                           cancelationSignal);
 
         List<SignalServiceAddress> successes = results.stream()
                                                       .filter(SendMessageResult::isSuccess)
@@ -2520,29 +2625,29 @@ public class SignalServiceMessageSender {
 
         int failureCount = results.size() - successes.size();
         if (failureCount > 0) {
-          Log.w(TAG, "[sendGroupMessage][" + timestamp + "] Failed to send sender keys to " + failureCount + " recipients. Sending back failed results now.");
+          Log.w(TAG, "[sendGroupMessage][" + timestamp + "] Failed to send sender keys to " + failureCount + " recipient(s). Quarantining and continuing send to the rest.");
 
-          List<SendMessageResult> trueFailures = results.stream()
-                                                        .filter(r -> !r.isSuccess())
-                                                        .collect(Collectors.toList());
+          for (SendMessageResult failure : results) {
+            if (!failure.isSuccess() && quarantined.add(failure.getAddress().getServiceId())) {
+              deferredResults.add(failure);
+            }
+          }
 
-          Set<ServiceId> failedAddresses = trueFailures.stream()
-                                                       .map(result -> result.getAddress().getServiceId())
-                                                       .collect(Collectors.toSet());
+          workingRecipients = workingRecipients.stream()
+                                               .filter(r -> !quarantined.contains(r.getServiceId()))
+                                               .collect(Collectors.toList());
 
-          List<SendMessageResult> fakeNetworkFailures = recipients.stream()
-                                                                  .filter(r -> !failedAddresses.contains(r.getServiceId()))
-                                                                  .map(SendMessageResult::networkFailure)
-                                                                  .collect(Collectors.toList());
-
-          List<SendMessageResult> modifiedResults = new LinkedList<>();
-          modifiedResults.addAll(trueFailures);
-          modifiedResults.addAll(fakeNetworkFailures);
-
-          return modifiedResults;
-        } else {
-          targetInfo = buildGroupTargetInfo(recipients);
+          if (workingRecipients.isEmpty()) {
+            return deferredResults;
+          }
         }
+
+        if (cancelationSignal != null && cancelationSignal.isCanceled()) {
+          Log.i(TAG, "[sendGroupMessage][" + timestamp + "] Canceled before the sender key send.");
+          return buildCanceledGroupResults(workingRecipients, deferredResults);
+        }
+
+        targetInfo = buildGroupTargetInfo(workingRecipients);
       }
 
       sendEvents.onSenderKeyShared();
@@ -2551,65 +2656,99 @@ public class SignalServiceMessageSender {
 
       byte[] ciphertext;
       try {
-        ciphertext = cipher.encryptForGroup(distributionId, targetInfo.destinations, targetInfo.sessions, sealedSenderAccess.getSenderCertificate(), content.encode(), contentHint, groupId);
+        ciphertext = cipher.encryptForGroup(distributionId, targetInfo.destinations, targetInfo.sessions, sealedSenderCertificate, content.encode(), contentHint, groupId);
       } catch (org.signal.libsignal.protocol.UntrustedIdentityException e) {
         throw new UntrustedIdentityException("Untrusted during group encrypt", e.getName(), e.getUntrustedIdentity());
       }
 
       sendEvents.onMessageEncrypted();
 
-      try {
-        try {
+      MultiRecipientSendAuthorization multiRecipientAuth = story ? MultiRecipientSendAuthorization.Story.INSTANCE
+                                                                 : new MultiRecipientSendAuthorization.GroupSend(groupSendEndorsements.toFullToken(workingRecipients));
 
-          SendGroupMessageResponse response = NetworkResultUtil.toGroupMessageSendLegacy(messageApi.sendGroupMessage(ciphertext, sealedSenderAccess, timestamp, online, urgent, story));
-          return transformGroupResponseToMessageResults(targetInfo.devices, response, content);
-        } catch (InvalidUnidentifiedAccessHeaderException |
-                 NotFoundException |
-                 GroupMismatchedDevicesException |
-                 GroupStaleDevicesException |
-                 ServerRejectedException |
-                 RateLimitException e) {
-          // Non-technical failures shouldn't be retried with socket
-          throw e;
-        } catch (WebSocketUnavailableException e) {
-          if (useRestFallback.getAsBoolean()) {
-            Log.i(TAG, "[sendGroupMessage][" + timestamp + "] Pipe unavailable, falling back... (" + e.getClass().getSimpleName() + ": " + e.getMessage() + ")");
-          } else {
-            Log.i(TAG, "[sendGroupMessage][" + timestamp + "] Pipe unavailable (" + e.getClass().getSimpleName() + ": " + e.getMessage() + ")");
-            throw e;
-          }
-        } catch (IOException e) {
-          if (useRestFallback.getAsBoolean()) {
-            Log.w(TAG, "[sendGroupMessage][" + timestamp + "] Pipe failed, falling back... (" + e.getClass().getSimpleName() + ": " + e.getMessage() + ")");
-          } else {
-            Log.w(TAG, "[sendGroupMessage][" + timestamp + "] Pipe failed (" + e.getClass().getSimpleName() + ": " + e.getMessage() + ")");
-            throw e;
-          }
-        }
+      RequestResult<MultiRecipientMessageResponse, MultiRecipientSendFailure> result = messageApi.sendGroupMessage(ciphertext, multiRecipientAuth, timestamp, online, urgent);
 
-        SendGroupMessageResponse response = socket.sendGroupMessage(ciphertext, sealedSenderAccess, timestamp, online, urgent, story);
-        return transformGroupResponseToMessageResults(targetInfo.devices, response, content);
-      } catch (GroupMismatchedDevicesException e) {
-        Log.w(TAG, "[sendGroupMessage][" + timestamp + "] Handling mismatched devices. (" + e.getMessage() + ")");
-        for (GroupMismatchedDevices mismatched : e.getMismatchedDevices()) {
-          SignalServiceAddress address = new SignalServiceAddress(ServiceId.parseOrThrow(mismatched.getUuid()), Optional.empty());
-          handleMismatchedDevices(address, mismatched.getDevices());
+      if (result instanceof RequestResult.Success) {
+        MultiRecipientMessageResponse response    = ((RequestResult.Success<MultiRecipientMessageResponse>) result).getResult();
+        List<SendMessageResult>       sendResults = new LinkedList<>(transformGroupResponseToMessageResults(targetInfo.devices, MessageApiKt.unsentTargets(response), content));
+        sendResults.addAll(deferredResults);
+        return sendResults;
+      } else if (result instanceof RequestResult.NonSuccess) {
+        MultiRecipientSendFailure error = ((RequestResult.NonSuccess<MultiRecipientSendFailure>) result).getError();
+        if (error instanceof MismatchedDeviceException) {
+          MismatchedDeviceException mismatchedDeviceException = (MismatchedDeviceException) error;
+          Log.w(TAG, "[sendGroupMessage][" + timestamp + "] Handling mismatched devices. (" + mismatchedDeviceException.getMessage() + ")");
+
+          for (MismatchedDeviceException.Entry entry : mismatchedDeviceException.getEntries()) {
+            SignalServiceAddress address = new SignalServiceAddress(ServiceId.fromLibSignal(entry.getAccount()));
+            MismatchedDevices    devices = MismatchedDevices.fromLibSignal(entry);
+            try {
+              handleMismatchedDevices(address, devices);
+            } catch (InvalidPreKeyException e) {
+              Log.w(TAG, "[sendGroupMessage][" + timestamp + "] Invalid prekey for " + address.getIdentifier() + " during mismatch handling. Quarantining.");
+              if (quarantined.add(address.getServiceId())) {
+                deferredResults.add(SendMessageResult.invalidPreKeyFailure(address));
+              }
+              continue;
+            } catch (RateLimitException e) {
+              Log.w(TAG, "[sendGroupMessage][" + timestamp + "] Rate limited fetching prekeys for " + address.getIdentifier() + " during mismatch handling. Quarantining.");
+              if (quarantined.add(address.getServiceId())) {
+                deferredResults.add(SendMessageResult.rateLimitFailure(address, e));
+              }
+              continue;
+            }
+            if (entry.getStaleDevices().length > 0) {
+              StaleDevices staleDevices = StaleDevices.fromLibSignal(entry);
+              handleStaleDevices(address, staleDevices);
+            }
+          }
+
+          if (!quarantined.isEmpty()) {
+            workingRecipients = workingRecipients.stream()
+                                                 .filter(r -> !quarantined.contains(r.getServiceId()))
+                                                 .collect(Collectors.toList());
+
+            if (workingRecipients.isEmpty()) {
+              return deferredResults;
+            }
+          }
+        } else if (error instanceof RequestUnauthorizedException) {
+          Log.w(TAG, "[sendGroupMessage][" + timestamp + "] Invalid access header.");
+          throw new InvalidUnidentifiedAccessHeaderException();
+        } else {
+          throw new IOException("Unknown multi-recipient send failure: " + error.getClass().getSimpleName());
         }
-      } catch (GroupStaleDevicesException e) {
-        Log.w(TAG, "[sendGroupMessage][" + timestamp + "] Handling stale devices. (" + e.getMessage() + ")");
-        for (GroupStaleDevices stale : e.getStaleDevices()) {
-          SignalServiceAddress address = new SignalServiceAddress(ServiceId.parseOrThrow(stale.getUuid()), Optional.empty());
-          handleStaleDevices(address, stale.getDevices());
+      } else if (result instanceof RequestResult.RetryableNetworkError) {
+        RequestResult.RetryableNetworkError retryableError = (RequestResult.RetryableNetworkError) result;
+        IOException                         exception      = retryableError.getNetworkError();
+        if (exception instanceof RetryLaterException) {
+          throw exception;
+        } else if (retryableError.getRetryAfter() != null && retryableError.getRetryAfter().toMillis() > 0) {
+          throw new RetryNetworkException(retryableError.getRetryAfter().toMillis(), exception);
+        } else {
+          throw exception;
         }
-      } catch (InvalidUnidentifiedAccessHeaderException e) {
-        Log.w(TAG, "[sendGroupMessage][" + timestamp + "] Invalid access header. (" + e.getMessage() + ")");
-        throw e;
+      } else if (result instanceof RequestResult.ApplicationError) {
+        Throwable cause = ((RequestResult.ApplicationError) result).getCause();
+        if (cause instanceof IOException) {
+          throw (IOException) cause;
+        } else if (cause instanceof RuntimeException) {
+          throw (RuntimeException) cause;
+        } else {
+          throw new UnknownGroupSendException(cause);
+        }
       }
 
       Log.w(TAG, "[sendGroupMessage][" + timestamp + "] Attempt failed (i = " + i + ")");
     }
 
     throw new IOException("Failed to resolve conflicts after " + RETRY_COUNT + " attempts!");
+  }
+
+  private static List<SendMessageResult> buildCanceledGroupResults(List<SignalServiceAddress> workingRecipients, List<SendMessageResult> deferredResults) {
+    List<SendMessageResult> canceledResults = workingRecipients.stream().map(SendMessageResult::canceledFailure).collect(Collectors.toCollection(LinkedList::new));
+    canceledResults.addAll(deferredResults);
+    return canceledResults;
   }
 
   private GroupTargetInfo buildGroupTargetInfo(List<SignalServiceAddress> recipients) {
@@ -2656,9 +2795,7 @@ public class SignalServiceMessageSender {
     }
   }
 
-  private List<SendMessageResult> transformGroupResponseToMessageResults(Map<SignalServiceAddress, List<Integer>> recipients, SendGroupMessageResponse response, Content content) {
-    Set<ServiceId> unregistered = response.getUnsentTargets();
-
+  private List<SendMessageResult> transformGroupResponseToMessageResults(Map<SignalServiceAddress, List<Integer>> recipients, Set<ServiceId> unregistered, Content content) {
     List<SendMessageResult> failures = unregistered.stream()
                                                    .map(SignalServiceAddress::new)
                                                    .map(SendMessageResult::unregisteredFailure)
@@ -2804,24 +2941,26 @@ public class SignalServiceMessageSender {
                                                        boolean                      online,
                                                        boolean                      urgent,
                                                        boolean                      story)
-      throws IOException, InvalidKeyException, UntrustedIdentityException
+      throws IOException, InvalidKeyException, UntrustedIdentityException, NoSessionException
   {
-    List<OutgoingPushMessage> messages = new LinkedList<>();
+    List<OutgoingPushMessage> messages   = new LinkedList<>();
+    List<Integer>             subDevices = aciStore.getSubDeviceSessions(recipient.getIdentifier());
+    Set<Integer>              deviceIds  = subDevices.stream()
+                                                     .filter((id) -> aciStore.containsSession(new SignalProtocolAddress(recipient.getIdentifier(), id)))
+                                                     .collect(Collectors.toSet());
 
-    List<Integer> subDevices = aciStore.getSubDeviceSessions(recipient.getIdentifier());
-
-    List<Integer> deviceIds = new ArrayList<>(subDevices.size() + 1);
     deviceIds.add(SignalServiceAddress.DEFAULT_DEVICE_ID);
-    deviceIds.addAll(subDevices);
 
     if (recipient.matches(localAddress)) {
-      deviceIds.remove(Integer.valueOf(localDeviceId));
+      deviceIds.remove(localDeviceId);
+
+      if (deviceIds.isEmpty()) {
+        deviceIds.add(localDeviceId);
+      }
     }
 
     for (int deviceId : deviceIds) {
-      if (deviceId == SignalServiceAddress.DEFAULT_DEVICE_ID || aciStore.containsSession(new SignalProtocolAddress(recipient.getIdentifier(), deviceId))) {
-        messages.add(getEncryptedMessage(recipient, sealedSenderAccess, deviceId, plaintext, story));
-      }
+      messages.add(getEncryptedMessage(recipient, sealedSenderAccess, deviceId, plaintext, story));
     }
 
     return new OutgoingPushMessageList(recipient.getIdentifier(), timestamp, messages, online, urgent);
@@ -2833,7 +2972,7 @@ public class SignalServiceMessageSender {
                                                  int                          deviceId,
                                                  EnvelopeContent              plaintext,
                                                  boolean                      story)
-      throws IOException, InvalidKeyException, UntrustedIdentityException
+      throws IOException, InvalidKeyException, UntrustedIdentityException, NoSessionException
   {
     SignalProtocolAddress signalProtocolAddress = new SignalProtocolAddress(recipient.getIdentifier(), deviceId);
     SignalServiceCipher   cipher                = new SignalServiceCipher(localAddress, localDeviceId, aciStore, sessionLock, null);
@@ -2842,12 +2981,16 @@ public class SignalServiceMessageSender {
       try {
         List<PreKeyBundle> preKeys = getPreKeys(recipient, sealedSenderAccess, deviceId, story);
 
+        if (preKeys.isEmpty()) {
+          throw new InvalidKeyException("No valid prekey bundles available for " + signalProtocolAddress);
+        }
+
         for (PreKeyBundle preKey : preKeys) {
           Log.d(TAG, "Initializing prekey session for " + signalProtocolAddress);
 
           try {
             SignalProtocolAddress preKeyAddress  = new SignalProtocolAddress(recipient.getIdentifier(), preKey.getDeviceId());
-            SignalSessionBuilder  sessionBuilder = new SignalSessionBuilder(sessionLock, new SessionBuilder(aciStore, preKeyAddress));
+            SignalSessionBuilder  sessionBuilder = new SignalSessionBuilder(sessionLock, new SessionBuilder(aciStore, preKeyAddress, localProtocolAddress));
             sessionBuilder.process(preKey);
           } catch (org.signal.libsignal.protocol.UntrustedIdentityException e) {
             throw new UntrustedIdentityException("Untrusted identity key!", recipient.getIdentifier(), preKey.getIdentityKey());
@@ -2869,81 +3012,6 @@ public class SignalServiceMessageSender {
     }
   }
 
-  private void eagerlyFetchMissingPreKeys(List<SignalServiceAddress> recipients, List<SealedSenderAccess> sealedSenderAccesses, boolean story) {
-    long start = System.currentTimeMillis();
-
-    Iterator<SignalServiceAddress> recipientIterator          = recipients.iterator();
-    Iterator<SealedSenderAccess>   sealedSenderAccessIterator = sealedSenderAccesses.iterator();
-    List<Observable<Boolean>>      eagerFetches               = new LinkedList<>();
-
-    while (recipientIterator.hasNext()) {
-      SignalServiceAddress  recipient             = recipientIterator.next();
-      SealedSenderAccess    sealedSenderAccess    = sealedSenderAccessIterator.next();
-      SignalProtocolAddress signalProtocolAddress = new SignalProtocolAddress(recipient.getIdentifier(), SignalServiceAddress.DEFAULT_DEVICE_ID);
-
-      if (!aciStore.containsSession(signalProtocolAddress)) {
-        Observable<Boolean> thing = Single.fromCallable(() -> {
-                                            eagerlyFetchMissingPreKeys(recipient, sealedSenderAccess, story);
-                                            return true;
-                                          })
-                                          .subscribeOn(scheduler)
-                                          .toObservable();
-
-        eagerFetches.add(thing);
-      }
-    }
-
-    if (eagerFetches.isEmpty()) {
-      return;
-    }
-
-    Log.i(TAG, "[eagerPrefetch] Attempting to fetch prekeys for " + eagerFetches.size() + " recipients");
-
-    try {
-      //noinspection ResultOfMethodCallIgnored
-      Observable.mergeDelayError(eagerFetches, Integer.MAX_VALUE, 1)
-                .observeOn(scheduler)
-                .lastOrError()
-                .blockingGet();
-    } catch (RuntimeException e) {
-      Log.w(TAG, "[eagerPrefetch] Unexpectedly failed eager fetching prekeys", e);
-      return;
-    }
-
-    Log.i(TAG, "[eagerPrefetch] Completed in " + (System.currentTimeMillis() - start) + "ms");
-  }
-
-  private void eagerlyFetchMissingPreKeys(SignalServiceAddress recipient, SealedSenderAccess sealedSenderAccess, boolean story) {
-    SignalProtocolAddress signalProtocolAddress = new SignalProtocolAddress(recipient.getIdentifier(), SignalServiceAddress.DEFAULT_DEVICE_ID);
-
-    try {
-      List<PreKeyBundle> preKeys = getPreKeys(recipient, sealedSenderAccess, SignalServiceAddress.DEFAULT_DEVICE_ID, story);
-
-      for (PreKeyBundle preKey : preKeys) {
-        Log.d(TAG, "[eagerFetch] Initializing prekey session for " + signalProtocolAddress);
-
-        try {
-          SignalProtocolAddress preKeyAddress  = new SignalProtocolAddress(recipient.getIdentifier(), preKey.getDeviceId());
-          SignalSessionBuilder  sessionBuilder = new SignalSessionBuilder(sessionLock, new SessionBuilder(aciStore, preKeyAddress));
-          sessionBuilder.process(preKey);
-        } catch (org.signal.libsignal.protocol.UntrustedIdentityException e) {
-          Log.i(TAG, "[eagerPrefetch] Untrusted identity for recipient");
-          return;
-
-        }
-      }
-
-      if (eventListener.isPresent()) {
-        eventListener.get().onSecurityEvent(recipient);
-      }
-    } catch (IOException e) {
-      Log.i(TAG, "[eagerPrefetch] Network issue encountered");
-    } catch (InvalidKeyException e) {
-      Log.i(TAG, "[eagerPrefetch] Invalid pre-key");
-      return;
-    }
-  }
-
   private List<PreKeyBundle> getPreKeys(SignalServiceAddress recipient, @Nullable SealedSenderAccess sealedSenderAccess, int deviceId, boolean story) throws IOException {
     try {
       // If it's only unrestricted because it's a story send, then we know it'll fail
@@ -2951,11 +3019,11 @@ public class SignalServiceMessageSender {
         sealedSenderAccess = null;
       }
 
-      return NetworkResultUtil.toPreKeysLegacy(keysApi.getPreKeys(recipient, sealedSenderAccess, deviceId));
+      return NetworkResultUtil.toPreKeysLegacy(keysApi.getPreKeysSync(recipient, sealedSenderAccess, deviceId));
     } catch (NonSuccessfulResponseCodeException e) {
       if (e.code == 401 && story) {
         Log.d(TAG, "Got 401 when fetching prekey for story. Trying without UD.");
-        return NetworkResultUtil.toPreKeysLegacy(keysApi.getPreKeys(recipient, null, deviceId));
+        return NetworkResultUtil.toPreKeysLegacy(keysApi.getPreKeysSync(recipient, null, deviceId));
       } else {
         throw e;
       }
@@ -2976,10 +3044,10 @@ public class SignalServiceMessageSender {
       clearSenderKeySharedWith(recipient, mismatchedDeviceIds);
 
       for (int missingDeviceId : mismatchedDevices.getMissingDevices()) {
-        PreKeyBundle preKey = NetworkResultUtil.toPreKeysLegacy(keysApi.getPreKey(recipient, missingDeviceId));
+        PreKeyBundle preKey = NetworkResultUtil.toPreKeysLegacy(keysApi.getPreKeySync(recipient, missingDeviceId));
 
         try {
-          SignalSessionBuilder sessionBuilder = new SignalSessionBuilder(sessionLock, new SessionBuilder(aciStore, new SignalProtocolAddress(recipient.getIdentifier(), missingDeviceId)));
+          SignalSessionBuilder sessionBuilder = new SignalSessionBuilder(sessionLock, new SessionBuilder(aciStore, new SignalProtocolAddress(recipient.getIdentifier(), missingDeviceId), localProtocolAddress));
           sessionBuilder.process(preKey);
         } catch (org.signal.libsignal.protocol.UntrustedIdentityException e) {
           throw new UntrustedIdentityException("Untrusted identity key!", recipient.getIdentifier(), preKey.getIdentityKey());
@@ -3019,10 +3087,6 @@ public class SignalServiceMessageSender {
 
     for (int staleDeviceId : devices) {
       addresses.add(new SignalProtocolAddress(recipient.getServiceId().toString(), staleDeviceId));
-
-      if (recipient.getNumber().isPresent()) {
-        addresses.add(new SignalProtocolAddress(recipient.getNumber().get(), staleDeviceId));
-      }
     }
 
     return addresses;
@@ -3065,6 +3129,7 @@ public class SignalServiceMessageSender {
     void onMessageEncrypted();
     void onMessageSent();
     void onSyncMessageSent();
+    void onSyncMessageEncrypted();
   }
 
   public interface IndividualSendEvents extends SendEvents {
@@ -3077,6 +3142,9 @@ public class SignalServiceMessageSender {
 
       @Override
       public void onSyncMessageSent() { }
+
+      @Override
+      public void onSyncMessageEncrypted() { }
     };
   }
 
@@ -3093,6 +3161,9 @@ public class SignalServiceMessageSender {
 
       @Override
       public void onSyncMessageSent() { }
+
+      @Override
+      public void onSyncMessageEncrypted() { }
     };
 
     void onSenderKeyShared();
@@ -3108,6 +3179,9 @@ public class SignalServiceMessageSender {
 
       @Override
       public void onSyncMessageSent() { }
+
+      @Override
+      public void onSyncMessageEncrypted() { }
     };
 
   }

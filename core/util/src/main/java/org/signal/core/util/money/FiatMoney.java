@@ -15,6 +15,8 @@ public class FiatMoney {
   private static final Set<String> SPECIAL_CASE_MULTIPLICANDS = new HashSet<>() {{
     add("UGX");
     add("ISK");
+    add("HUF");
+    add("COP");
   }};
 
   private final BigDecimal amount;
@@ -46,13 +48,6 @@ public class FiatMoney {
   /**
    * @return amount, rounded to the default fractional amount.
    */
-  public @NonNull String getDefaultPrecisionString() {
-    return getDefaultPrecisionString(Locale.getDefault());
-  }
-
-  /**
-   * @return amount, rounded to the default fractional amount.
-   */
   public @NonNull String getDefaultPrecisionString(@NonNull Locale locale) {
     NumberFormat formatter = NumberFormat.getInstance(locale);
     formatter.setMinimumFractionDigits(currency.getDefaultFractionDigits());
@@ -79,7 +74,7 @@ public class FiatMoney {
 
   /**
    * Transforms the given currency / amount pair from a signal network amount to a FiatMoney, accounting for the special
-   * cased multiplicands for ISK and UGX
+   * cased multiplicands for ISK, UGX, HUF, and COP
    */
   public static @NonNull FiatMoney fromSignalNetworkAmount(@NonNull BigDecimal amount, @NonNull Currency currency) {
     String     currencyCode  = currency.getCurrencyCode();

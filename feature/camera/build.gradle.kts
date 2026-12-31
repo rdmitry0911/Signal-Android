@@ -21,7 +21,7 @@ dependencies {
   lintChecks(project(":lintchecks"))
 
   // Signal Core
-  implementation(project(":core:util-jvm"))
+  implementation(project(":core:util"))
   implementation(project(":core:ui"))
   implementation(project(":lib:glide"))
 
@@ -62,6 +62,7 @@ dependencies {
   testImplementation(testLibs.assertk)
   testImplementation(testLibs.kotlinx.coroutines.test)
   testImplementation(testLibs.robolectric.robolectric)
+  testImplementation(libs.androidx.compose.ui.test.junit4)
   androidTestImplementation(testLibs.androidx.test.ext.junit)
   androidTestImplementation(libs.androidx.compose.ui.test.junit4)
 }

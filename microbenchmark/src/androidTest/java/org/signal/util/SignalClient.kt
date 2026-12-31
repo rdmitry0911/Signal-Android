@@ -19,14 +19,14 @@ import org.signal.libsignal.protocol.state.KyberPreKeyRecord
 import org.signal.libsignal.protocol.state.PreKeyBundle
 import org.signal.libsignal.protocol.state.PreKeyRecord
 import org.signal.libsignal.protocol.state.SignedPreKeyRecord
+import org.signal.network.crypto.SealedSenderAccess
+import org.signal.network.crypto.UnidentifiedAccess
 import org.whispersystems.signalservice.api.SignalServiceAccountDataStore
 import org.whispersystems.signalservice.api.SignalSessionLock
 import org.whispersystems.signalservice.api.crypto.ContentHint
 import org.whispersystems.signalservice.api.crypto.EnvelopeContent
-import org.whispersystems.signalservice.api.crypto.SealedSenderAccess
 import org.whispersystems.signalservice.api.crypto.SignalGroupSessionBuilder
 import org.whispersystems.signalservice.api.crypto.SignalServiceCipher
-import org.whispersystems.signalservice.api.crypto.UnidentifiedAccess
 import org.whispersystems.signalservice.api.push.DistributionId
 import org.whispersystems.signalservice.api.push.SignalServiceAddress
 import org.whispersystems.signalservice.internal.push.Content
@@ -75,7 +75,8 @@ class SignalClient {
    */
   fun initializeSession(to: SignalClient) {
     val address = SignalProtocolAddress(to.aci.toString(), 1)
-    SessionBuilder(store, address).process(to.createPreKeyBundle())
+    val localAddress = SignalProtocolAddress(aci.libSignalAci, 1)
+    SessionBuilder(store, address, localAddress).process(to.createPreKeyBundle())
   }
 
   fun initializedGroupSession(distributionId: DistributionId): SenderKeyDistributionMessage {
@@ -104,9 +105,9 @@ class SignalClient {
 
     return Envelope(
       sourceServiceId = aci.toString(),
-      sourceDevice = 1,
+      sourceDeviceId = 1,
       destinationServiceId = to.aci.toString(),
-      timestamp = sentTimestamp,
+      clientTimestamp = sentTimestamp,
       serverTimestamp = sentTimestamp,
       serverGuid = serviceGuid.toString(),
       type = Envelope.Type.fromValue(outgoingPushMessage.type),
@@ -139,9 +140,9 @@ class SignalClient {
 
     return Envelope(
       sourceServiceId = aci.toString(),
-      sourceDevice = 1,
+      sourceDeviceId = 1,
       destinationServiceId = to.aci.toString(),
-      timestamp = sentTimestamp,
+      clientTimestamp = sentTimestamp,
       serverTimestamp = sentTimestamp,
       serverGuid = serverGuid.toString(),
       type = Envelope.Type.fromValue(outgoingPushMessage.type),

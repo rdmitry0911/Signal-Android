@@ -15,14 +15,15 @@ import assertk.assertions.isNotEqualTo
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.signal.core.util.forceForeignKeyConstraintsEnabled
+import org.signal.core.database.forceForeignKeyConstraintsEnabled
+import org.signal.core.models.recipients.RecipientId
 import org.thoughtcrime.securesms.crypto.ProfileKeyUtil
 import org.thoughtcrime.securesms.database.SignalDatabase
 import org.thoughtcrime.securesms.dependencies.AppDependencies
 import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.mms.OutgoingMessage
 import org.thoughtcrime.securesms.recipients.Recipient
-import org.thoughtcrime.securesms.recipients.RecipientId
+import org.thoughtcrime.securesms.recipients.RecipientIds
 import org.thoughtcrime.securesms.testing.SignalActivityRule
 import java.io.ByteArrayInputStream
 import java.io.IOException
@@ -66,7 +67,7 @@ class ImportBesideOtherThreadsTest {
   }
 
   private fun clearCaches() {
-    RecipientId.clearCache()
+    RecipientIds.clearCache()
     AppDependencies.recipientCache.clear()
     AppDependencies.recipientCache.clearSelf()
   }
@@ -84,8 +85,7 @@ class ImportBesideOtherThreadsTest {
     }
   }
 
-  private fun import(backup: ByteArray, stream: InputStream = ByteArrayInputStream(backup)): ImportResult =
-    BackupRepository.importPlaintextTest(backup.size.toLong(), { stream }, selfData)
+  private fun import(backup: ByteArray, stream: InputStream = ByteArrayInputStream(backup)): ImportResult = BackupRepository.importPlaintextTest(backup.size.toLong(), { stream }, selfData)
 
   @Test
   fun theMessagesOfTheUserAreImported() {

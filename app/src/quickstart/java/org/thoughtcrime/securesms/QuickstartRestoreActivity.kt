@@ -24,21 +24,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.greenrobot.eventbus.Subscribe
-import org.greenrobot.eventbus.ThreadMode
 import org.signal.core.ui.compose.theme.SignalTheme
+import org.signal.core.util.eventbus.EventBus
+import org.signal.core.util.eventbus.RestartableSubscription
+import org.signal.core.util.eventbus.ThreadMode
 import org.signal.core.util.logging.Log
 import org.signal.libsignal.zkgroup.profiles.ProfileKey
 import org.thoughtcrime.securesms.backup.v2.BackupRepository
 import org.thoughtcrime.securesms.backup.v2.ImportResult
 import org.thoughtcrime.securesms.backup.v2.RestoreV2Event
 import org.thoughtcrime.securesms.backup.v2.local.ArchiveFileSystem
-import org.thoughtcrime.securesms.conversation.v2.registerForLifecycle
 import org.thoughtcrime.securesms.jobs.RestoreLocalAttachmentJob
+import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.recipients.Recipient
 import org.thoughtcrime.securesms.registration.ui.shared.RegistrationScreen
 import java.io.File
@@ -109,7 +111,11 @@ class QuickstartRestoreActivity : BaseActivity() {
       }
     }
 
-    org.greenrobot.eventbus.EventBus.getDefault().registerForLifecycle(subscriber = this, lifecycleOwner = this)
+    RestartableSubscription {
+      EventBus.default.subscribe<RestoreV2Event>(ThreadMode.MAIN) { restoreEvent ->
+        restoreStatus = "${restoreEvent.type}: ${restoreEvent.count} / ${restoreEvent.estimatedTotalCount}"
+      }
+    }.bindTo(this, Lifecycle.State.RESUMED)
 
     if (hasStorageAccess()) {
       startRestore()
@@ -122,14 +128,14 @@ class QuickstartRestoreActivity : BaseActivity() {
   }
 
   private fun hasStorageAccess(): Boolean {
-    return Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
+    return Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()
   }
 
   private fun startRestore() {
     lifecycleScope.launch(Dispatchers.IO) {
       try {
         val self = Recipient.self()
-        val selfData = BackupRepository.SelfData(self.aci.get(), self.pni.get(), self.e164.get(), ProfileKey(self.profileKey))
+        val selfData = BackupRepository.SelfData(self.aci.get(), self.pni.orElse(null), self.e164.orElse(null), ProfileKey(self.profileKey))
 
         val backupDir = QuickstartInitializer.pendingBackupDir!!
 
@@ -152,10 +158,15 @@ class QuickstartRestoreActivity : BaseActivity() {
 
         // Import directly via BackupRepository, bypassing SnapshotFileSystem/LocalArchiver
         // to avoid DocumentFile.findFile name-matching issues
+        val backupKey = SignalStore.backup.messageBackupKey
+        val backupId = backupKey.deriveBackupId(selfData.aci)
+
         val importResult = BackupRepository.importLocal(
           mainStreamFactory = { FileInputStream(mainFile) },
           mainStreamLength = mainFile.length(),
-          selfData = selfData
+          selfData = selfData,
+          backupId = backupId,
+          messageBackupKey = backupKey
         )
 
         Log.i(TAG, "Import result: $importResult")
@@ -166,9 +177,7 @@ class QuickstartRestoreActivity : BaseActivity() {
 
         withContext(Dispatchers.Main) { restoreStatus = "Restoring attachments..." }
 
-        // Enqueue attachment restore jobs via ArchiveFileSystem (which handles the files/ directory)
-        val archiveFileSystem = ArchiveFileSystem.fromFile(applicationContext, backupDir)
-        val mediaNameToFileInfo = archiveFileSystem.filesFileSystem.allFiles()
+        val mediaNameToFileInfo = ArchiveFileSystem.fromFile(this@QuickstartRestoreActivity, signalBackupsDir).filesFileSystem.allFiles()
         RestoreLocalAttachmentJob.enqueueRestoreLocalAttachmentsJobs(mediaNameToFileInfo)
 
         QuickstartInitializer.pendingBackupDir = null
@@ -189,10 +198,5 @@ class QuickstartRestoreActivity : BaseActivity() {
         }
       }
     }
-  }
-
-  @Subscribe(threadMode = ThreadMode.MAIN)
-  fun onEvent(restoreEvent: RestoreV2Event) {
-    restoreStatus = "${restoreEvent.type}: ${restoreEvent.count} / ${restoreEvent.estimatedTotalCount}"
   }
 }

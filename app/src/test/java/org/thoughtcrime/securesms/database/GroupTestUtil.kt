@@ -2,6 +2,7 @@ package org.thoughtcrime.securesms.database
 
 import okio.ByteString.Companion.toByteString
 import org.signal.core.models.ServiceId
+import org.signal.core.models.recipients.RecipientId
 import org.signal.libsignal.zkgroup.groups.GroupMasterKey
 import org.signal.storageservice.storage.protos.groups.AccessControl
 import org.signal.storageservice.storage.protos.groups.GroupChange
@@ -16,7 +17,6 @@ import org.signal.storageservice.storage.protos.groups.local.DecryptedTimer
 import org.signal.storageservice.storage.protos.groups.local.EnabledState
 import org.thoughtcrime.securesms.database.model.GroupRecord
 import org.thoughtcrime.securesms.groups.GroupId
-import org.thoughtcrime.securesms.recipients.RecipientId
 import org.whispersystems.signalservice.api.groupsv2.DecryptedGroupChangeLog
 import org.whispersystems.signalservice.api.groupsv2.GroupHistoryPage
 import org.whispersystems.signalservice.api.groupsv2.GroupsV2Operations
@@ -107,6 +107,10 @@ class GroupChangeData(private val revision: Int, private val groupOperations: Gr
   fun changeMemberLabelAccess(access: AccessControl.AccessRequired) {
     actionsBuilder.modifyMemberLabelAccess = GroupChange.Actions.ModifyMemberLabelAccessControlAction(memberLabelAccess = access)
   }
+
+  fun terminateGroup() {
+    actionsBuilder.terminate_group = GroupChange.Actions.TerminateGroupAction()
+  }
 }
 
 class GroupStateTestData(private val masterKey: GroupMasterKey, private val groupOperations: GroupsV2Operations.GroupOperations? = null) {
@@ -134,9 +138,12 @@ class GroupStateTestData(private val masterKey: GroupMasterKey, private val grou
     requestingMembers: List<DecryptedRequestingMember> = emptyList(),
     inviteLinkPassword: ByteArray = ByteArray(0),
     disappearingMessageTimer: DecryptedTimer = DecryptedTimer(),
-    isPlaceholderGroup: Boolean = false
+    isPlaceholderGroup: Boolean = false,
+    terminated: Boolean = false,
+    needsServerSnapshot: Boolean = false,
+    isDeletedDataTombstone: Boolean = false
   ) {
-    localState = decryptedGroup(revision, title, avatar, description, accessControl, members, pendingMembers, requestingMembers, inviteLinkPassword, disappearingMessageTimer, isPlaceholderGroup)
+    localState = decryptedGroup(revision, title, avatar, description, accessControl, members, pendingMembers, requestingMembers, inviteLinkPassword, disappearingMessageTimer, isPlaceholderGroup, terminated, needsServerSnapshot, isDeletedDataTombstone)
     groupRecord = groupRecord(masterKey, localState!!, active = active)
   }
 
@@ -151,9 +158,10 @@ class GroupStateTestData(private val masterKey: GroupMasterKey, private val grou
     pendingMembers: List<DecryptedPendingMember> = extendGroup?.pendingMembers ?: emptyList(),
     requestingMembers: List<DecryptedRequestingMember> = extendGroup?.requestingMembers ?: emptyList(),
     inviteLinkPassword: ByteArray = extendGroup?.inviteLinkPassword?.toByteArray() ?: ByteArray(0),
-    disappearingMessageTimer: DecryptedTimer = extendGroup?.disappearingMessagesTimer ?: DecryptedTimer()
+    disappearingMessageTimer: DecryptedTimer = extendGroup?.disappearingMessagesTimer ?: DecryptedTimer(),
+    terminated: Boolean = extendGroup?.terminated ?: false
   ) {
-    serverState = decryptedGroup(revision, title, avatar, description, accessControl, members, pendingMembers, requestingMembers, inviteLinkPassword, disappearingMessageTimer)
+    serverState = decryptedGroup(revision, title, avatar, description, accessControl, members, pendingMembers, requestingMembers, inviteLinkPassword, disappearingMessageTimer, terminated = terminated)
   }
 
   fun changeSet(init: ChangeSet.() -> Unit) {
@@ -191,23 +199,24 @@ fun groupRecord(
 ): Optional<GroupRecord> {
   return Optional.of(
     GroupRecord(
-      id,
-      recipientId,
-      decryptedGroup.title,
-      members,
-      unmigratedV1Members,
-      avatarId,
-      avatarKey,
-      avatarContentType,
-      active,
-      avatarDigest,
-      mms,
-      masterKey.serialize(),
-      decryptedGroup.revision,
-      decryptedGroup.encode(),
-      distributionId,
-      System.currentTimeMillis(),
-      0
+      id = id,
+      recipientId = recipientId,
+      title = decryptedGroup.title,
+      serializedMembers = members,
+      serializedUnmigratedV1Members = unmigratedV1Members,
+      avatarId = avatarId,
+      avatarKey = avatarKey,
+      avatarContentType = avatarContentType,
+      isMember = active,
+      terminatedBy = if (decryptedGroup.terminated) -1L else 0L,
+      avatarDigest = avatarDigest,
+      isMms = mms,
+      groupMasterKeyBytes = masterKey.serialize(),
+      groupRevision = decryptedGroup.revision,
+      decryptedGroupBytes = decryptedGroup.encode(),
+      distributionId = distributionId,
+      lastForceUpdateTimestamp = System.currentTimeMillis(),
+      groupSendEndorsementExpiration = 0
     )
   )
 }
@@ -223,7 +232,10 @@ fun decryptedGroup(
   requestingMembers: List<DecryptedRequestingMember> = emptyList(),
   inviteLinkPassword: ByteArray = ByteArray(0),
   disappearingMessageTimer: DecryptedTimer = DecryptedTimer(),
-  isPlaceholderGroup: Boolean = false
+  isPlaceholderGroup: Boolean = false,
+  terminated: Boolean = false,
+  needsServerSnapshot: Boolean = false,
+  isDeletedDataTombstone: Boolean = false
 ): DecryptedGroup {
   return DecryptedGroup(
     accessControl = accessControl,
@@ -237,6 +249,9 @@ fun decryptedGroup(
     members = members,
     pendingMembers = pendingMembers,
     requestingMembers = requestingMembers,
-    isPlaceholderGroup = isPlaceholderGroup
+    isPlaceholderGroup = isPlaceholderGroup,
+    terminated = terminated,
+    needsServerSnapshot = needsServerSnapshot,
+    isDeletedDataTombstone = isDeletedDataTombstone
   )
 }

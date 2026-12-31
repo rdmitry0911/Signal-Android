@@ -5,12 +5,15 @@
 
 package org.signal.registration.sample.debug
 
+import org.signal.libsignal.net.BadRequestError
+import org.signal.libsignal.net.RequestResult
+import org.signal.network.api.RegistrationApiV2.ChargeFailure
+import org.signal.network.api.RegistrationApiV2.ChargeFailureResponse
+import org.signal.network.api.RegistrationApiV2.RegistrationLockResponse
+import org.signal.network.api.RegistrationApiV2.SessionMetadata
+import org.signal.network.api.RegistrationApiV2.SvrCredentials
+import org.signal.network.api.RegistrationApiV2.ThirdPartyServiceErrorResponse
 import org.signal.registration.NetworkController
-import org.signal.registration.NetworkController.RegistrationLockResponse
-import org.signal.registration.NetworkController.RegistrationNetworkResult
-import org.signal.registration.NetworkController.SessionMetadata
-import org.signal.registration.NetworkController.SvrCredentials
-import org.signal.registration.NetworkController.ThirdPartyServiceErrorResponse
 import java.io.IOException
 import kotlin.reflect.KClass
 import kotlin.reflect.KParameter
@@ -53,6 +56,17 @@ object DebugNetworkMockData {
     svr2Credentials = mockSvrCredentials
   )
 
+  private val mockChargeFailureResponse = ChargeFailureResponse(
+    processor = "STRIPE",
+    chargeFailure = ChargeFailure(
+      code = "card_declined",
+      message = "Mock charge failure",
+      outcomeNetworkStatus = "declined_by_network",
+      outcomeReason = "generic_decline",
+      outcomeType = "issuer_declined"
+    )
+  )
+
   // ============================================
   // Data Classes
   // ============================================
@@ -79,7 +93,7 @@ object DebugNetworkMockData {
 
   private fun discoverMethods(): List<MethodOverrideInfo> {
     return NetworkController::class.memberFunctions
-      .filter { it.returnType.isRegistrationNetworkResult() }
+      .filter { it.returnType.isRequestResult() }
       .map { function ->
         val methodName = function.name
         val (_, errorType) = extractResultTypes(function.returnType)
@@ -89,8 +103,8 @@ object DebugNetworkMockData {
       .sortedBy { it.methodName }
   }
 
-  private fun KType.isRegistrationNetworkResult(): Boolean {
-    return this.jvmErasure == RegistrationNetworkResult::class
+  private fun KType.isRequestResult(): Boolean {
+    return this.jvmErasure == RequestResult::class
   }
 
   private fun extractResultTypes(returnType: KType): Pair<KClass<*>?, KClass<*>?> {
@@ -118,12 +132,12 @@ object DebugNetworkMockData {
     // Always add NetworkError and ApplicationError
     options.add(
       ResultOption("network_error", "NetworkError") {
-        RegistrationNetworkResult.NetworkError(IOException("Mock network error"))
+        RequestResult.RetryableNetworkError(IOException("Mock network error"))
       }
     )
     options.add(
       ResultOption("application_error", "ApplicationError") {
-        RegistrationNetworkResult.ApplicationError(RuntimeException("Mock application error"))
+        RequestResult.ApplicationError(RuntimeException("Mock application error"))
       }
     )
 
@@ -137,7 +151,7 @@ object DebugNetworkMockData {
         val name = subclass.simpleName?.toSnakeCase() ?: return@mapNotNull null
         val displayName = subclass.simpleName ?: return@mapNotNull null
         ResultOption(name, displayName) {
-          RegistrationNetworkResult.Failure(instance)
+          RequestResult.NonSuccess(instance as BadRequestError)
         }
       } else {
         null
@@ -178,6 +192,7 @@ object DebugNetworkMockData {
       type == SessionMetadata::class -> mockSessionMetadata
       type == SvrCredentials::class -> mockSvrCredentials
       type == RegistrationLockResponse::class -> mockRegistrationLockResponse
+      type == ChargeFailureResponse::class -> mockChargeFailureResponse
       type == ThirdPartyServiceErrorResponse::class -> ThirdPartyServiceErrorResponse(
         reason = "Mock third party error",
         permanentFailure = false

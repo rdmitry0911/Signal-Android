@@ -9,19 +9,21 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.WorkerThread;
 import androidx.fragment.app.FragmentActivity;
+import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LiveData;
 import androidx.lifecycle.MutableLiveData;
-import androidx.lifecycle.Transformations;
 import androidx.lifecycle.ViewModel;
 import androidx.lifecycle.ViewModelProvider;
 
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
+import org.signal.core.models.recipients.RecipientId;
 import org.signal.core.util.ThreadUtil;
 import org.signal.core.util.concurrent.SignalExecutors;
-import org.thoughtcrime.securesms.BlockUnblockDialog;
+import org.signal.storageservice.storage.protos.groups.AccessControl;
+import org.signal.storageservice.storage.protos.groups.local.DecryptedGroup;
 import org.thoughtcrime.securesms.R;
-import org.thoughtcrime.securesms.components.settings.conversation.ConversationSettingsActivity;
+import org.thoughtcrime.securesms.components.settings.conversation.ConversationSettingsNavigator;
 import org.thoughtcrime.securesms.conversation.colors.ColorizerV2;
 import org.thoughtcrime.securesms.database.GroupTable;
 import org.thoughtcrime.securesms.database.SignalDatabase;
@@ -35,28 +37,26 @@ import org.thoughtcrime.securesms.groups.memberlabel.MemberLabelRepository;
 import org.thoughtcrime.securesms.groups.memberlabel.StyledMemberLabel;
 import org.thoughtcrime.securesms.groups.ui.GroupChangeFailureReason;
 import org.thoughtcrime.securesms.groups.ui.GroupErrors;
+import org.thoughtcrime.securesms.groups.ui.RemoveFromGroupDialog;
 import org.thoughtcrime.securesms.groups.ui.addtogroup.AddToGroupsActivity;
 import org.thoughtcrime.securesms.jobs.AvatarGroupsV2DownloadJob;
 import org.thoughtcrime.securesms.jobs.RetrieveProfileAvatarJob;
 import org.thoughtcrime.securesms.keyvalue.SignalStore;
 import org.thoughtcrime.securesms.recipients.LiveRecipient;
 import org.thoughtcrime.securesms.recipients.Recipient;
-import org.thoughtcrime.securesms.recipients.RecipientId;
 import org.thoughtcrime.securesms.recipients.RecipientUtil;
 import org.thoughtcrime.securesms.stories.StoryViewerArgs;
 import org.thoughtcrime.securesms.stories.viewer.StoryViewerActivity;
 import org.thoughtcrime.securesms.util.CommunicationActions;
-import org.thoughtcrime.securesms.util.TextSecurePreferences;
 import org.thoughtcrime.securesms.util.livedata.LiveDataUtil;
 import org.thoughtcrime.securesms.verify.VerifyIdentityActivity;
 
 import java.util.Objects;
 import java.util.Optional;
 
-import kotlin.Pair;
-
 import io.reactivex.rxjava3.disposables.CompositeDisposable;
 import io.reactivex.rxjava3.disposables.Disposable;
+import kotlin.Unit;
 
 final class RecipientDialogViewModel extends ViewModel {
 
@@ -82,7 +82,7 @@ final class RecipientDialogViewModel extends ViewModel {
     this.storyViewState             = new MutableLiveData<>();
     this.recipientDetailsState      = new MutableLiveData<>();
     this.disposables                = new CompositeDisposable();
-    this.isDeprecatedOrUnregistered = SignalStore.misc().isClientDeprecated() || TextSecurePreferences.isUnauthorizedReceived(context);
+    this.isDeprecatedOrUnregistered = SignalStore.misc().isClientDeprecated() || SignalStore.account().isUnauthorizedReceived();
 
     boolean recipientIsSelf = recipientDialogRepository.getRecipientId().equals(Recipient.self().getId());
 
@@ -92,22 +92,25 @@ final class RecipientDialogViewModel extends ViewModel {
     if (recipientDialogRepository.getGroupId() != null && recipientDialogRepository.getGroupId().isV2() && !recipientIsSelf) {
       LiveGroup source = new LiveGroup(recipientDialogRepository.getGroupId());
 
-      LiveData<Pair<Boolean, Boolean>> localStatus          = LiveDataUtil.combineLatest(source.isSelfAdmin(), Transformations.map(source.getGroupLink(), s -> s == null || s.isEnabled()), Pair::new);
-      LiveData<GroupTable.MemberLevel> recipientMemberLevel = Transformations.switchMap(recipient, source::getMemberLevel);
+      adminActionStatus = LiveDataUtil.combineLatest(source.getGroupRecord(), recipient, (group, r) -> {
+        boolean                      active         = group.isActive();
+        boolean                      localAdmin     = group.isAdmin(Recipient.self());
+        GroupTable.MemberLevel       memberLevel    = group.memberLevel(r);
+        boolean                      inGroup        = memberLevel.isInGroup();
+        boolean                      recipientAdmin = memberLevel == GroupTable.MemberLevel.ADMINISTRATOR;
+        DecryptedGroup               decryptedGroup = group.getHasV2GroupProperties() ? group.requireV2GroupProperties().getDecryptedGroup() : null;
+        AccessControl.AccessRequired linkAccess     = decryptedGroup != null && decryptedGroup.accessControl != null ? decryptedGroup.accessControl.addFromInviteLink
+                                                                                                                     : AccessControl.AccessRequired.UNKNOWN;
+        boolean                      isLinkActive   = linkAccess == AccessControl.AccessRequired.ANY || linkAccess == AccessControl.AccessRequired.ADMINISTRATOR;
 
-      adminActionStatus = LiveDataUtil.combineLatest(localStatus, recipientMemberLevel, (statuses, memberLevel) -> {
-        boolean localAdmin     = statuses.getFirst();
-        boolean isLinkActive   = statuses.getSecond();
-        boolean inGroup        = memberLevel.isInGroup();
-        boolean recipientAdmin = memberLevel == GroupTable.MemberLevel.ADMINISTRATOR;
-
-        return new AdminActionStatus(inGroup && localAdmin,
-                                     inGroup && localAdmin && !recipientAdmin,
-                                     inGroup && localAdmin && recipientAdmin,
-                                     isLinkActive);
+        return new AdminActionStatus(active && inGroup && localAdmin,
+                                     active && inGroup && localAdmin && !recipientAdmin,
+                                     active && inGroup && localAdmin && recipientAdmin,
+                                     isLinkActive,
+                                     group.getTitle() != null ? group.getTitle() : "");
       });
     } else {
-      adminActionStatus = new MutableLiveData<>(new AdminActionStatus(false, false, false, false));
+      adminActionStatus = new MutableLiveData<>(new AdminActionStatus(false, false, false, false, ""));
     }
 
     boolean isSelf = recipientDialogRepository.getRecipientId().equals(Recipient.self().getId());
@@ -133,7 +136,7 @@ final class RecipientDialogViewModel extends ViewModel {
 
   private void updateRecipientDetailsState(@NonNull Recipient recipient) {
     GroupId groupId   = recipientDialogRepository.getGroupId();
-    String  aboutText = recipient.isReleaseNotes() ? context.getString(R.string.ReleaseNotes__signal_release_notes_and_news) : recipient.getCombinedAboutAndEmoji();
+    String  aboutText = recipient.isReleaseNotes() ? null : recipient.getCombinedAboutAndEmoji();
 
     if (groupId != null && groupId.isV2() && recipient.isIndividual() && !recipient.isSelf()) {
       SignalExecutors.BOUNDED.execute(() -> {
@@ -144,7 +147,7 @@ final class RecipientDialogViewModel extends ViewModel {
         if (label != null) {
           ColorizerV2           colorizer   = new ColorizerV2();
           Optional<GroupRecord> groupRecord = SignalDatabase.groups().getGroup(v2GroupId);
-          if (groupRecord.isPresent()) {
+          if (groupRecord.isPresent() && groupRecord.get().getHasV2GroupProperties()) {
             colorizer.onGroupMembershipChanged(groupRecord.get().requireV2GroupProperties().getMemberServiceIds());
           }
           styledLabel = new StyledMemberLabel(label, colorizer.getIncomingGroupSenderColor(context, recipient));
@@ -222,21 +225,21 @@ final class RecipientDialogViewModel extends ViewModel {
     recipientDialogRepository.getRecipient(recipient -> CommunicationActions.startVideoCall(activity, recipient, onUserAlreadyInAnotherCall));
   }
 
-  void onBlockClicked(@NonNull FragmentActivity activity) {
-    recipientDialogRepository.getRecipient(recipient -> BlockUnblockDialog.showBlockFor(activity, activity.getLifecycle(), recipient, () -> RecipientUtil.blockNonGroup(context, recipient)));
+  void onBlockClicked(@NonNull Recipient recipient) {
+    RecipientUtil.blockNonGroup(context, recipient);
   }
 
-  void onUnblockClicked(@NonNull FragmentActivity activity) {
-    recipientDialogRepository.getRecipient(recipient -> BlockUnblockDialog.showUnblockFor(activity, activity.getLifecycle(), recipient, () -> RecipientUtil.unblock(recipient)));
+  void onUnblockClicked(@NonNull Recipient recipient) {
+    RecipientUtil.unblock(recipient);
   }
 
   void onViewSafetyNumberClicked(@NonNull Activity activity, @NonNull IdentityRecord identityRecord) {
     VerifyIdentityActivity.startOrShowExchangeMessagesDialog(activity, identityRecord);
   }
 
-  void onAvatarClicked(@NonNull Activity activity) {
+  void onAvatarClicked(@NonNull FragmentActivity activity) {
     if (storyViewState.getValue() == null || storyViewState.getValue() == StoryViewState.NONE) {
-      activity.startActivity(ConversationSettingsActivity.forRecipient(activity, recipientDialogRepository.getRecipientId()));
+      recipientDialogRepository.getRecipient(recipient -> ConversationSettingsNavigator.navigate(activity, recipient));
     } else {
       activity.startActivity(StoryViewerActivity.createIntent(
           activity,
@@ -255,7 +258,7 @@ final class RecipientDialogViewModel extends ViewModel {
                              recipientDialogRepository.setMemberAdmin(true, result -> {
                                                                         adminActionBusy.setValue(false);
                                                                         if (!result) {
-                                                                          Toast.makeText(activity, R.string.ManageGroupActivity_failed_to_update_the_group, Toast.LENGTH_SHORT).show();
+                                                                          Toast.makeText(activity, R.string.GroupErrors__failed_to_update_the_group, Toast.LENGTH_SHORT).show();
                                                                         }
                                                                       },
                                                                       this::showErrorToast);
@@ -280,7 +283,7 @@ final class RecipientDialogViewModel extends ViewModel {
                                recipientDialogRepository.setMemberAdmin(false, result -> {
                                                                           adminActionBusy.setValue(false);
                                                                           if (!result) {
-                                                                            Toast.makeText(activity, R.string.ManageGroupActivity_failed_to_update_the_group, Toast.LENGTH_SHORT).show();
+                                                                            Toast.makeText(activity, R.string.GroupErrors__failed_to_update_the_group, Toast.LENGTH_SHORT).show();
                                                                           }
                                                                         },
                                                                         this::showErrorToast);
@@ -290,24 +293,26 @@ final class RecipientDialogViewModel extends ViewModel {
     });
   }
 
-  void onRemoveFromGroupClicked(@NonNull Activity activity, boolean isLinkActive, @NonNull Runnable onSuccess) {
-    new MaterialAlertDialogBuilder(activity)
-        .setMessage(context.getString(isLinkActive ? R.string.RecipientBottomSheet_remove_s_from_the_group_they_will_not_be_able_to_rejoin
-                                                   : R.string.RecipientBottomSheet_remove_s_from_the_group,
-                                      Objects.requireNonNull(recipient.getValue()).getDisplayName(context)))
-        .setPositiveButton(R.string.RecipientBottomSheet_remove,
-                           (dialog, which) -> {
-                             adminActionBusy.setValue(true);
-                             recipientDialogRepository.removeMember(result -> {
-                                                                      adminActionBusy.setValue(false);
-                                                                      if (result) {
-                                                                        onSuccess.run();
-                                                                      }
-                                                                    },
-                                                                    this::showErrorToast);
-                           })
-        .setNegativeButton(android.R.string.cancel, (dialog, which) -> {})
-        .show();
+  void onRemoveFromGroupClicked(@NonNull Activity activity, @NonNull Lifecycle lifecycle, @NonNull AdminActionStatus adminStatus, @NonNull Runnable onSuccess) {
+    Recipient member = Objects.requireNonNull(recipient.getValue());
+
+    RemoveFromGroupDialog.show(activity,
+                               lifecycle,
+                               member.getDisplayName(context),
+                               adminStatus.getGroupTitle(),
+                               adminStatus.isLinkActive(),
+                               member.getAdminRemoveAndDeleteCapability().isSupported(),
+                               deleteData -> {
+                                 adminActionBusy.setValue(true);
+                                 recipientDialogRepository.removeMember(deleteData, result -> {
+                                                                          adminActionBusy.setValue(false);
+                                                                          if (result) {
+                                                                            onSuccess.run();
+                                                                          }
+                                                                        },
+                                                                        this::showErrorToast);
+                                 return Unit.INSTANCE;
+                               });
   }
 
   void refreshRecipient() {
@@ -350,12 +355,14 @@ final class RecipientDialogViewModel extends ViewModel {
     private final boolean canMakeAdmin;
     private final boolean canMakeNonAdmin;
     private final boolean isLinkActive;
+    private final String  groupTitle;
 
-    AdminActionStatus(boolean canRemove, boolean canMakeAdmin, boolean canMakeNonAdmin, boolean isLinkActive) {
+    AdminActionStatus(boolean canRemove, boolean canMakeAdmin, boolean canMakeNonAdmin, boolean isLinkActive, @NonNull String groupTitle) {
       this.canRemove       = canRemove;
       this.canMakeAdmin    = canMakeAdmin;
       this.canMakeNonAdmin = canMakeNonAdmin;
       this.isLinkActive    = isLinkActive;
+      this.groupTitle      = groupTitle;
     }
 
     boolean isCanRemove() {
@@ -372,6 +379,10 @@ final class RecipientDialogViewModel extends ViewModel {
 
     boolean isLinkActive() {
       return isLinkActive;
+    }
+
+    @NonNull String getGroupTitle() {
+      return groupTitle;
     }
   }
 

@@ -23,15 +23,15 @@ import org.signal.libsignal.protocol.state.KyberPreKeyRecord
 import org.signal.libsignal.protocol.state.PreKeyRecord
 import org.signal.libsignal.protocol.state.SessionRecord
 import org.signal.libsignal.protocol.state.SignedPreKeyRecord
-import org.thoughtcrime.securesms.crypto.DatabaseSecretProvider
+import org.signal.storage.database.DatabaseSecretProvider
+import org.signal.storage.database.SqlCipherDatabaseHook
+import org.signal.storage.keyvalue.KeyValueDatabase
 import org.thoughtcrime.securesms.crypto.SealedSenderAccessUtil
-import org.thoughtcrime.securesms.database.KeyValueDatabase
 import org.thoughtcrime.securesms.database.KyberPreKeyTable
 import org.thoughtcrime.securesms.database.OneTimePreKeyTable
 import org.thoughtcrime.securesms.database.SessionTable
 import org.thoughtcrime.securesms.database.SignalDatabase
 import org.thoughtcrime.securesms.database.SignedPreKeyTable
-import org.thoughtcrime.securesms.database.SqlCipherDatabaseHook
 import org.thoughtcrime.securesms.keyvalue.AccountValues
 import org.whispersystems.signalservice.api.SignalServiceAccountDataStore
 import org.whispersystems.signalservice.api.SignalSessionLock
@@ -88,7 +88,7 @@ internal class EnvelopePreview(private val context: Context) : Closeable {
     check(database.exists())
     val credentials = AccountContextManager.getCredentials(context, profileId)!!
     val aci = ACI.parseOrThrow(credentials.aci)
-    val secret = DatabaseSecretProvider.getOrCreateDatabaseSecret(context).asString()
+    val secret = DatabaseSecretProvider.getOrCreateDatabaseSecret(context).asHex()
 
     val keys = openReadOnly(File(directory, KeyValueDatabase.DATABASE_NAME), secret).use { keyValues ->
       IdentityKeyPair(
@@ -149,8 +149,7 @@ internal class EnvelopePreview(private val context: Context) : Closeable {
       return SQLiteDatabase.openDatabase("${Uri.fromFile(file)}?$parameter", secret, null, SQLiteDatabase.OPEN_READONLY, { _, e -> throw e }, SqlCipherDatabaseHook())
     }
 
-    private fun SQLiteDatabase.blob(query: String, vararg args: Any): ByteArray? =
-      rawQuery(query, *args).use { if (it.moveToFirst()) it.getBlob(0) else null }
+    private fun SQLiteDatabase.blob(query: String, vararg args: Any): ByteArray? = rawQuery(query, *args).use { if (it.moveToFirst()) it.getBlob(0) else null }
 
     fun kindOf(sender: ServiceId, content: Content, deviceId: Int): EnvelopeKind {
       val call = content.callMessage
@@ -176,8 +175,7 @@ internal class EnvelopePreview(private val context: Context) : Closeable {
       }
     }
 
-    private fun callId(sender: ServiceId, id: Long): String =
-      MessageDigest.getInstance("SHA-256").digest("$sender:$id".toByteArray()).take(16).joinToString("") { "%02x".format(it) }
+    private fun callId(sender: ServiceId, id: Long): String = MessageDigest.getInstance("SHA-256").digest("$sender:$id".toByteArray()).take(16).joinToString("") { "%02x".format(it) }
   }
 
   /**
@@ -214,34 +212,31 @@ internal class EnvelopePreview(private val context: Context) : Closeable {
       sessions[address] = record
     }
 
-    override fun loadPreKey(id: Int): PreKeyRecord =
-      database.rawQuery(
-        "SELECT ${OneTimePreKeyTable.PUBLIC_KEY}, ${OneTimePreKeyTable.PRIVATE_KEY} FROM ${OneTimePreKeyTable.TABLE_NAME} WHERE ${OneTimePreKeyTable.ACCOUNT_ID} = ? AND ${OneTimePreKeyTable.KEY_ID} = ?",
-        aci.toString(),
-        id
-      ).use {
-        if (!it.moveToFirst()) throw InvalidKeyIdException("no such key")
-        PreKeyRecord(id, ECKeyPair(ECPublicKey(Base64.decode(it.getString(0))), ECPrivateKey(Base64.decode(it.getString(1)))))
-      }
+    override fun loadPreKey(id: Int): PreKeyRecord = database.rawQuery(
+      "SELECT ${OneTimePreKeyTable.PUBLIC_KEY}, ${OneTimePreKeyTable.PRIVATE_KEY} FROM ${OneTimePreKeyTable.TABLE_NAME} WHERE ${OneTimePreKeyTable.ACCOUNT_ID} = ? AND ${OneTimePreKeyTable.KEY_ID} = ?",
+      aci.toString(),
+      id
+    ).use {
+      if (!it.moveToFirst()) throw InvalidKeyIdException("no such key")
+      PreKeyRecord(id, ECKeyPair(ECPublicKey(Base64.decode(it.getString(0))), ECPrivateKey(Base64.decode(it.getString(1)))))
+    }
 
     override fun removePreKey(id: Int) = Unit
 
-    override fun loadSignedPreKey(id: Int): SignedPreKeyRecord =
-      database.rawQuery(
-        "SELECT ${SignedPreKeyTable.PUBLIC_KEY}, ${SignedPreKeyTable.PRIVATE_KEY}, ${SignedPreKeyTable.SIGNATURE}, ${SignedPreKeyTable.TIMESTAMP} FROM ${SignedPreKeyTable.TABLE_NAME} WHERE ${SignedPreKeyTable.ACCOUNT_ID} = ? AND ${SignedPreKeyTable.KEY_ID} = ?",
-        aci.toString(),
-        id
-      ).use {
-        if (!it.moveToFirst()) throw InvalidKeyIdException("no such key")
-        SignedPreKeyRecord(id, it.getLong(3), ECKeyPair(ECPublicKey(Base64.decode(it.getString(0))), ECPrivateKey(Base64.decode(it.getString(1)))), Base64.decode(it.getString(2)))
-      }
+    override fun loadSignedPreKey(id: Int): SignedPreKeyRecord = database.rawQuery(
+      "SELECT ${SignedPreKeyTable.PUBLIC_KEY}, ${SignedPreKeyTable.PRIVATE_KEY}, ${SignedPreKeyTable.SIGNATURE}, ${SignedPreKeyTable.TIMESTAMP} FROM ${SignedPreKeyTable.TABLE_NAME} WHERE ${SignedPreKeyTable.ACCOUNT_ID} = ? AND ${SignedPreKeyTable.KEY_ID} = ?",
+      aci.toString(),
+      id
+    ).use {
+      if (!it.moveToFirst()) throw InvalidKeyIdException("no such key")
+      SignedPreKeyRecord(id, it.getLong(3), ECKeyPair(ECPublicKey(Base64.decode(it.getString(0))), ECPrivateKey(Base64.decode(it.getString(1)))), Base64.decode(it.getString(2)))
+    }
 
-    override fun loadKyberPreKey(id: Int): KyberPreKeyRecord =
-      database.blob(
-        "SELECT ${KyberPreKeyTable.SERIALIZED} FROM ${KyberPreKeyTable.TABLE_NAME} WHERE ${KyberPreKeyTable.ACCOUNT_ID} = ? AND ${KyberPreKeyTable.KEY_ID} = ?",
-        aci.toString(),
-        id
-      )?.let { KyberPreKeyRecord(it) } ?: throw InvalidKeyIdException("no such key")
+    override fun loadKyberPreKey(id: Int): KyberPreKeyRecord = database.blob(
+      "SELECT ${KyberPreKeyTable.SERIALIZED} FROM ${KyberPreKeyTable.TABLE_NAME} WHERE ${KyberPreKeyTable.ACCOUNT_ID} = ? AND ${KyberPreKeyTable.KEY_ID} = ?",
+      aci.toString(),
+      id
+    )?.let { KyberPreKeyRecord(it) } ?: throw InvalidKeyIdException("no such key")
 
     override fun markKyberPreKeyUsed(id: Int, signedPreKeyId: Int, baseKey: ECPublicKey) = Unit
     override fun clearSenderKeySharedWith(addresses: Collection<SignalProtocolAddress>) = Unit

@@ -50,7 +50,6 @@ data class OutgoingMessage(
   val isUrgent: Boolean = true,
   val networkFailures: Set<NetworkFailure> = emptySet(),
   val identityKeyMismatches: Set<IdentityKeyMismatch> = emptySet(),
-  val isEndSession: Boolean = false,
   val isIdentityVerified: Boolean = false,
   val isIdentityDefault: Boolean = false,
   val scheduledDate: Long = -1,
@@ -242,17 +241,11 @@ data class OutgoingMessage(
      */
     @JvmStatic
     fun groupUpdateMessage(threadRecipient: Recipient, update: GV2UpdateDescription, sentTimeMillis: Long, isSelfGroupAdd: Boolean): OutgoingMessage {
-      val messageExtras = MessageExtras(gv2UpdateDescription = update)
-      val groupContext = MessageGroupContext(update.gv2ChangeDescription!!)
-
-      return OutgoingMessage(
+      return groupUpdateMessage(
         threadRecipient = threadRecipient,
+        groupContext = MessageGroupContext(update.gv2ChangeDescription!!),
         sentTimeMillis = sentTimeMillis,
-        messageGroupContext = groupContext,
-        isGroup = true,
-        isGroupUpdate = true,
-        isSecure = true,
-        messageExtras = messageExtras,
+        messageExtras = MessageExtras(gv2UpdateDescription = update),
         isSelfGroupAdd = isSelfGroupAdd
       )
     }
@@ -264,29 +257,24 @@ data class OutgoingMessage(
     fun groupUpdateMessage(
       threadRecipient: Recipient,
       groupContext: MessageGroupContext,
-      avatar: List<Attachment> = emptyList(),
       sentTimeMillis: Long,
-      expiresIn: Long = 0L,
-      viewOnce: Boolean = false,
-      quote: QuoteModel? = null,
-      contacts: List<Contact> = emptyList(),
-      previews: List<LinkPreview> = emptyList(),
-      mentions: List<Mention> = emptyList()
+      messageExtras: MessageExtras? = null,
+      isSelfGroupAdd: Boolean = false,
+      networkFailures: Set<NetworkFailure> = emptySet(),
+      mismatches: Set<IdentityKeyMismatch> = emptySet()
     ): OutgoingMessage {
       return OutgoingMessage(
         threadRecipient = threadRecipient,
+        sentTimeMillis = sentTimeMillis,
+        messageGroupContext = groupContext,
         isGroup = true,
         isGroupUpdate = true,
-        messageGroupContext = groupContext,
-        attachments = avatar,
-        sentTimeMillis = sentTimeMillis,
-        expiresIn = expiresIn,
-        isViewOnce = viewOnce,
-        outgoingQuote = quote,
-        sharedContacts = contacts,
-        linkPreviews = previews,
-        mentions = mentions,
-        isSecure = true
+        isSecure = true,
+        messageExtras = messageExtras,
+        isSelfGroupAdd = isSelfGroupAdd,
+        networkFailures = networkFailures,
+        identityKeyMismatches = mismatches,
+        isUrgent = !GroupV2UpdateMessageUtil.isJustATimerChange(groupContext)
       )
     }
 
@@ -323,7 +311,6 @@ data class OutgoingMessage(
         sentTimeMillis = sentTimeMillis,
         expiresIn = expiresIn,
         isRequestToActivatePayments = true,
-        isUrgent = false,
         isSecure = true
       )
     }
@@ -339,7 +326,6 @@ data class OutgoingMessage(
         sentTimeMillis = sentTimeMillis,
         expiresIn = expiresIn,
         isPaymentsActivated = true,
-        isUrgent = false,
         isSecure = true
       )
     }
@@ -398,21 +384,6 @@ data class OutgoingMessage(
         threadRecipient = threadRecipient,
         sentTimeMillis = sentTimeMillis,
         isIdentityDefault = true,
-        isUrgent = false,
-        isSecure = true
-      )
-    }
-
-    /**
-     * A legacy message that represented that the user manually reset the session. We don't send these anymore, and could probably get rid of them,
-     * but it doesn't hurt to support receiving them in sync messages.
-     */
-    @JvmStatic
-    fun endSessionMessage(threadRecipient: Recipient, sentTimeMillis: Long): OutgoingMessage {
-      return OutgoingMessage(
-        threadRecipient = threadRecipient,
-        sentTimeMillis = sentTimeMillis,
-        isEndSession = true,
         isUrgent = false,
         isSecure = true
       )

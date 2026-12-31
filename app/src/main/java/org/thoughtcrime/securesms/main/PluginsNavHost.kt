@@ -1,30 +1,78 @@
 package org.thoughtcrime.securesms.main
 
-import androidx.navigation.NavGraphBuilder
-import androidx.navigation.compose.composable
-import androidx.navigation.toRoute
+import androidx.activity.compose.LocalActivity
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Modifier
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation3.runtime.EntryProviderScope
+import androidx.navigation3.runtime.NavKey
+import org.signal.core.ui.compose.split.detailEntry
+import org.signal.core.ui.navigation.TransitionSpecs
+import org.signal.spp.ui.PluginDetailScreen
+import org.signal.spp.ui.PluginTabScreen
+import org.thoughtcrime.securesms.MainNavigator
 import org.thoughtcrime.securesms.spp.PluginSystem
 
-fun NavGraphBuilder.pluginsNavGraphBuilder() {
-  composable<MainNavigationDetailLocation.Empty> {
-    EmptyDetailScreen()
-  }
+/**
+ * The plugins tab's list pane: the plugins found on this device, and what each of them is allowed to do.
+ */
+@Composable
+fun PluginsListPane(modifier: Modifier = Modifier) {
+  val activity = LocalActivity.current as FragmentActivity
+  val mainNavigationViewModel: MainNavigationViewModel = viewModel(viewModelStoreOwner = activity) { error("Should already be created.") }
 
-  // ANDROID_UI_E2E_001 substrate slice A4a-bis — host-rendered
-  // plugin UI destination. When the user taps a tile in the
-  // Plugins tab, the PluginsNavHostController routes to this
-  // composable, which fetches the plugin's navigation.tab
-  // descriptor via PluginConnectionManager.sendToPlugin and
-  // renders it through the generic PluginUiRenderer. Donor
-  // substrate only — plugin policy stays in the plugin.
-  composable<MainNavigationDetailLocation.Plugins.PluginUi> { backStackEntry ->
-    val args = backStackEntry.toRoute<MainNavigationDetailLocation.Plugins.PluginUi>()
-    org.signal.spp.ui.PluginDetailScreen(
-      pluginId = args.pluginId,
-      pluginName = args.pluginName,
+  InformNavigatorWeAreReady()
+
+  PluginTabScreen(
+    approvals = PluginSystem.approvals,
+    onAllow = { plugin, switchedOff -> PluginSystem.allow(activity.applicationContext, plugin, switchedOff) },
+    onRefuse = { plugin -> PluginSystem.refuse(plugin) },
+    modifier = modifier,
+    onPluginClick = { pluginId, slot ->
+      val pluginName = PluginSystem
+        .discoveredPlugins
+        .firstOrNull { it.manifest.plugin.id == pluginId }
+        ?.manifest?.plugin?.name
+        ?: pluginId
+
+      mainNavigationViewModel.onEvent(
+        MainNavigationEvents.GoToDetail(
+          MainDetailRoute.Plugins.PluginUi(
+            pluginId = pluginId,
+            pluginName = pluginName,
+            slot = slot
+          )
+        )
+      )
+    }
+  )
+}
+
+/**
+ * The screen of one plugin. The plugin only describes it; the host draws it and sends the actions back.
+ */
+fun EntryProviderScope<NavKey>.registerPluginsTabDetailRoutes() {
+  detailEntry<MainDetailRoute.Plugins.PluginUi>(
+    metadata = TransitionSpecs.None.metadata
+  ) { route ->
+    InformNavigatorWeAreReady()
+
+    PluginDetailScreen(
+      pluginId = route.pluginId,
+      pluginName = route.pluginName,
       connectionManager = PluginSystem.connectionManager,
       registry = PluginSystem.registry,
-      slot = args.slot
+      slot = route.slot
     )
+  }
+}
+
+@Composable
+private fun InformNavigatorWeAreReady() {
+  val activity = LocalActivity.current
+  LaunchedEffect(Unit) {
+    (activity as? MainNavigator.NavigatorProvider)?.onFirstRender()
   }
 }

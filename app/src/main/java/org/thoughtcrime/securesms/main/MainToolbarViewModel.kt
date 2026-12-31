@@ -35,7 +35,7 @@ class MainToolbarViewModel : ViewModel() {
   fun refresh() {
     if (SignalStore.account.isRegistered) {
       viewModelScope.launch {
-        val self = withContext(SignalDispatchers.IO) {
+        val self = withContext(SignalDispatchers.Default) {
           Recipient.self().resolve()
         }
 
@@ -57,6 +57,23 @@ class MainToolbarViewModel : ViewModel() {
   fun emitEvent(event: Event) {
     viewModelScope.launch {
       internalEvents.emit(event)
+    }
+  }
+
+  /**
+   * Has the toolbar take its colour straight from [tint], so that it changes in the same frame as everything else
+   * reading it.
+   */
+  fun setScrollTint(tint: ScrollTint) {
+    internalStateFlow.update { it.copy(scrollTint = tint) }
+  }
+
+  /**
+   * Stops following [tint], unless another pane has shared its own since. The toolbar keeps the colour it had.
+   */
+  fun clearScrollTint(tint: ScrollTint) {
+    internalStateFlow.update {
+      if (it.scrollTint === tint) it.copy(scrollTint = null, toolbarColor = tint.barColor) else it
     }
   }
 
@@ -85,23 +102,23 @@ class MainToolbarViewModel : ViewModel() {
   fun isInActionMode(): Boolean = state.value.mode == MainToolbarMode.ACTION_MODE
 
   fun presentToolbarForConversationListFragment() {
-    setToolbarMode(MainToolbarMode.FULL, destination = MainNavigationListLocation.CHATS, overwriteExtraMode = false)
+    setToolbarMode(MainToolbarMode.FULL, destination = MainListRoute.Chats, overwriteExtraMode = false)
   }
 
   fun presentToolbarForConversationListArchiveFragment() {
-    setToolbarMode(MainToolbarMode.BASIC, destination = MainNavigationListLocation.CHATS)
+    setToolbarMode(MainToolbarMode.BASIC, destination = MainListRoute.Chats)
   }
 
-  fun presentToolbarForStoriesLandingFragment() {
-    setToolbarMode(MainToolbarMode.FULL, destination = MainNavigationListLocation.STORIES)
+  fun presentToolbarForStoriesLanding() {
+    setToolbarMode(MainToolbarMode.FULL, destination = MainListRoute.Stories)
   }
 
   fun presentToolbarForCallLogFragment() {
-    setToolbarMode(MainToolbarMode.FULL, destination = MainNavigationListLocation.CALLS)
+    setToolbarMode(MainToolbarMode.FULL, destination = MainListRoute.Calls)
   }
 
   fun presentToolbarForPlugins() {
-    setToolbarMode(MainToolbarMode.FULL, destination = MainNavigationListLocation.PLUGINS)
+    setToolbarMode(MainToolbarMode.FULL, destination = MainListRoute.Plugins)
   }
 
   fun presentToolbarForMultiselect() {
@@ -110,7 +127,7 @@ class MainToolbarViewModel : ViewModel() {
 
   fun presentToolbarForCurrentDestination() {
     when (state.value.destination) {
-      MainNavigationListLocation.ARCHIVE -> setToolbarMode(MainToolbarMode.BASIC)
+      MainListRoute.Archive -> setToolbarMode(MainToolbarMode.BASIC)
       else -> setToolbarMode(MainToolbarMode.FULL)
     }
   }
@@ -118,7 +135,7 @@ class MainToolbarViewModel : ViewModel() {
   @JvmOverloads
   fun setToolbarMode(
     mode: MainToolbarMode,
-    destination: MainNavigationListLocation? = null,
+    destination: MainListRoute? = null,
     overwriteExtraMode: Boolean = true
   ) {
     val previousMode = internalStateFlow.value.mode
@@ -219,6 +236,12 @@ class MainToolbarViewModel : ViewModel() {
     }
   }
 
+  fun setHasActiveSearchFilter(hasActiveSearchFilter: Boolean) {
+    internalStateFlow.update {
+      it.copy(hasActiveSearchFilter = hasActiveSearchFilter)
+    }
+  }
+
   private fun emitPossibleSearchStateChangeEvent(previousMode: MainToolbarMode, mode: MainToolbarMode) {
     if (previousMode == MainToolbarMode.SEARCH && mode != MainToolbarMode.SEARCH) {
       emitEvent(Event.Search.Close)
@@ -238,6 +261,8 @@ class MainToolbarViewModel : ViewModel() {
       data object ApplyFilter : Chats
       data object ClearFilter : Chats
       data object CloseArchive : Chats
+      data object CloseActionMode : Chats
+      data object ShowSearchFilter : Chats
     }
 
     sealed interface CallLog : Event {

@@ -3,25 +3,24 @@
 import com.android.build.api.dsl.ManagedVirtualDevice
 import org.gradle.api.JavaVersion
 import org.gradle.kotlin.dsl.extra
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 val benchmarkLibs = the<org.gradle.accessors.dm.LibrariesForBenchmarkLibs>()
 
 plugins {
     id("com.android.test")
-    id("org.jetbrains.kotlin.android")
 }
 
 android {
     namespace = "org.signal.benchmark"
-    compileSdkVersion = libs.versions.compileSdk.get()
+
+    compileSdk {
+      version = release(libs.versions.compileSdk.get().toInt())
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.toVersion(libs.versions.javaVersion.get())
         targetCompatibility = JavaVersion.toVersion(libs.versions.javaVersion.get())
-    }
-
-    kotlinOptions {
-        jvmTarget = libs.versions.kotlinJvmTarget.get()
     }
 
     defaultConfig {
@@ -63,11 +62,19 @@ android {
 
 }
 
+kotlin {
+    compilerOptions {
+        jvmTarget = JvmTarget.fromTarget(libs.versions.kotlinJvmTarget.get())
+    }
+}
+
 dependencies {
     implementation(benchmarkLibs.androidx.test.ext.junit)
     implementation(benchmarkLibs.espresso.core)
     implementation(benchmarkLibs.uiautomator)
     implementation(benchmarkLibs.androidx.benchmark.macro)
+    implementation(benchmarkLibs.androidx.tracing.perfetto)
+    implementation(benchmarkLibs.androidx.tracing.perfetto.binary)
 }
 
 androidComponents {

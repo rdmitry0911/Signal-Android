@@ -4,15 +4,24 @@ import androidx.annotation.WorkerThread
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import org.signal.core.models.recipients.RecipientId
 import org.signal.core.util.Base64.decode
+import org.signal.core.util.ExpiringProfileCredentialUtil
 import org.signal.core.util.Stopwatch
 import org.signal.core.util.Util
 import org.signal.core.util.concurrent.SignalExecutors
+import org.signal.core.util.crypto.InvalidCiphertextException
 import org.signal.core.util.logging.Log
 import org.signal.libsignal.protocol.IdentityKey
 import org.signal.libsignal.protocol.InvalidKeyException
 import org.signal.libsignal.zkgroup.profiles.ExpiringProfileKeyCredential
 import org.signal.libsignal.zkgroup.profiles.ProfileKey
+import org.signal.network.api.ProfileRepository
+import org.signal.network.api.ProfileRepository.IdProfilePair
+import org.signal.network.api.ProfileRepository.ProfileFetchRequest
+import org.signal.network.api.ProfileRepository.ProfileFetchResult
+import org.signal.network.api.ProfileRepository.SignalServiceProfileWithCredential
+import org.signal.remoteconfig.RemoteConfig
 import org.thoughtcrime.securesms.badges.Badges
 import org.thoughtcrime.securesms.crypto.ProfileKeyUtil
 import org.thoughtcrime.securesms.crypto.SealedSenderAccessUtil
@@ -22,58 +31,59 @@ import org.thoughtcrime.securesms.database.RecipientTable.Companion.maskCapabili
 import org.thoughtcrime.securesms.database.RecipientTable.PhoneNumberSharingState
 import org.thoughtcrime.securesms.database.RecipientTable.SealedSenderAccessMode
 import org.thoughtcrime.securesms.database.SignalDatabase
+import org.thoughtcrime.securesms.database.model.IdentityRecord
 import org.thoughtcrime.securesms.database.model.RecipientRecord
 import org.thoughtcrime.securesms.dependencies.AppDependencies
 import org.thoughtcrime.securesms.jobmanager.Job
 import org.thoughtcrime.securesms.jobmanager.JsonJobData
+import org.thoughtcrime.securesms.jobmanager.impl.DataRestoreConstraint
 import org.thoughtcrime.securesms.jobmanager.impl.NetworkConstraint
 import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.net.SignalNetwork
 import org.thoughtcrime.securesms.notifications.v2.ConversationId.Companion.forConversation
+import org.thoughtcrime.securesms.profiles.ProfileAvatarUrl
 import org.thoughtcrime.securesms.profiles.ProfileName
 import org.thoughtcrime.securesms.recipients.Recipient
-import org.thoughtcrime.securesms.recipients.RecipientId
+import org.thoughtcrime.securesms.recipients.RecipientCreator
 import org.thoughtcrime.securesms.recipients.RecipientUtil
 import org.thoughtcrime.securesms.storage.StorageSyncHelper
 import org.thoughtcrime.securesms.transport.RetryLaterException
 import org.thoughtcrime.securesms.util.IdentityUtil
 import org.thoughtcrime.securesms.util.ProfileUtil
-import org.whispersystems.signalservice.api.crypto.InvalidCiphertextException
 import org.whispersystems.signalservice.api.crypto.ProfileCipher
-import org.whispersystems.signalservice.api.profiles.ProfileRepository
-import org.whispersystems.signalservice.api.profiles.ProfileRepository.IdProfilePair
-import org.whispersystems.signalservice.api.profiles.ProfileRepository.ProfileFetchRequest
-import org.whispersystems.signalservice.api.profiles.ProfileRepository.ProfileFetchResult
-import org.whispersystems.signalservice.api.profiles.ProfileRepository.SignalServiceProfileWithCredential
 import org.whispersystems.signalservice.api.profiles.SignalServiceProfile
-import org.whispersystems.signalservice.api.util.ExpiringProfileCredentialUtil
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 
 /**
  * Retrieves a users profile and sets the appropriate local fields.
  */
-class RetrieveProfileJob private constructor(parameters: Parameters, private val recipientIds: MutableSet<RecipientId>, private val skipDebounce: Boolean) : BaseJob(parameters) {
-  private constructor(recipientIds: Set<RecipientId>, skipDebounce: Boolean) : this(
+class RetrieveProfileJob private constructor(parameters: Parameters, private val recipientIds: MutableSet<RecipientId>, private val skipDebounce: Boolean, private val syncConfirmedIdentityKey: Boolean) : BaseJob(parameters) {
+  private constructor(recipientIds: Set<RecipientId>, skipDebounce: Boolean, syncConfirmedIdentityKey: Boolean = false) : this(
     parameters = Parameters.Builder()
       .addConstraint(NetworkConstraint.KEY)
+      .addConstraint(DataRestoreConstraint.KEY)
       .apply {
         if (recipientIds.size < 5) {
-          setQueue(recipientIds.map { it.toLong() }.sorted().joinToString(separator = "_", prefix = QUEUE_PREFIX))
+          setQueue(buildQueueName(recipientIds))
           setMaxInstancesForQueue(2)
         }
       }
       .setMaxAttempts(3)
       .build(),
     recipientIds = recipientIds.toMutableSet(),
-    skipDebounce = skipDebounce
+    skipDebounce = skipDebounce,
+    syncConfirmedIdentityKey = syncConfirmedIdentityKey
   )
 
   override fun serialize(): ByteArray? {
     return JsonJobData.Builder()
       .putStringListAsArray(KEY_RECIPIENTS, recipientIds.map { it.serialize() })
       .putBoolean(KEY_SKIP_DEBOUNCE, skipDebounce)
+      .putBoolean(KEY_SYNC_CONFIRMED_IDENTITY_KEY, syncConfirmedIdentityKey)
       .serialize()
   }
 
@@ -90,32 +100,27 @@ class RetrieveProfileJob private constructor(parameters: Parameters, private val
 
     val stopwatch = Stopwatch("RetrieveProfile")
 
-    val recipients = recipientIds.map { Recipient.live(it).refresh().resolve() }
+    val now = System.currentTimeMillis().milliseconds
+    val debounceThreshold = if (skipDebounce) null else now - PROFILE_FETCH_DEBOUNCE_TIME
+    val unregisteredDebounceThreshold = if (skipDebounce) null else now - UNREGISTERED_PROFILE_FETCH_DEBOUNCE_TIME
+    val recipientsToFetch = SignalDatabase
+      .recipients
+      .getRecordsForProfileFetch(recipientIds, debounceThreshold, unregisteredDebounceThreshold)
+      .map { RecipientCreator.forRecord(it) }
 
-    RecipientUtil.ensureUuidsAreAvailable(
-      context,
-      recipients.filter { it.registered != RecipientTable.RegisteredState.NOT_REGISTERED }
-    )
-
-    stopwatch.split("resolve-ensure")
-
-    val currentTime = System.currentTimeMillis()
-    val debounceThreshold = currentTime - PROFILE_FETCH_DEBOUNCE_TIME_MS
-    val recipientsToFetch = recipients.filter { recipient ->
-      recipient.hasServiceId && (skipDebounce || recipient.lastProfileFetchTime < debounceThreshold)
-    }
+    stopwatch.split("resolve")
 
     if (recipientsToFetch.isEmpty()) {
-      Log.i(TAG, "All ${recipients.size} recipients have been fetched recently (within ${PROFILE_FETCH_DEBOUNCE_TIME_MS}ms). Skipping network requests.")
+      Log.i(TAG, "All ${recipientIds.size} recipients have been fetched recently (within $PROFILE_FETCH_DEBOUNCE_TIME) or are not eligible. Skipping network requests.")
       return
     }
 
-    if (recipientsToFetch.size < recipients.size) {
-      Log.i(TAG, "Debouncing: Fetching ${recipientsToFetch.size} of ${recipients.size} recipients (${recipients.size - recipientsToFetch.size} were fetched recently)")
+    if (recipientsToFetch.size < recipientIds.size) {
+      Log.i(TAG, "Fetching ${recipientsToFetch.size} of ${recipientIds.size} recipients (${recipientIds.size - recipientsToFetch.size} were ineligible or fetched recently)")
     }
 
     val fetchingRecipientIds = recipientsToFetch.map { it.id }.toSet()
-    val recipientsById: Map<RecipientId, Recipient> = recipients.associateBy { it.id }
+    val recipientsById: Map<RecipientId, Recipient> = recipientsToFetch.associateBy { it.id }
 
     val requests: List<ProfileFetchRequest<RecipientId>> = recipientsToFetch
       .map { recipient ->
@@ -123,7 +128,7 @@ class RetrieveProfileJob private constructor(parameters: Parameters, private val
           id = recipient.id,
           serviceId = recipient.requireServiceId(),
           profileKey = recipient.profileKey?.let { ProfileKey(it) },
-          sealedSenderAccess = SealedSenderAccessUtil.getSealedSenderAccessFor(recipient),
+          sealedSenderAccess = SealedSenderAccessUtil.getSealedSenderAccessForProfileFetch(recipient, true),
           fetchExpiringCredential = !ExpiringProfileCredentialUtil.isValid(recipient.expiringProfileKeyCredential)
         )
       }
@@ -132,7 +137,7 @@ class RetrieveProfileJob private constructor(parameters: Parameters, private val
 
     val response: ProfileFetchResult<RecipientId> = runBlocking {
       withContext(Dispatchers.IO) {
-        ProfileRepository(SignalNetwork.profile).fetchProfiles(requests)
+        ProfileRepository(SignalNetwork.profileApi).fetchProfiles(requests)
       }
     }
     stopwatch.split("responses")
@@ -176,15 +181,9 @@ class RetrieveProfileJob private constructor(parameters: Parameters, private val
         }
       }
     }
-    if (updatedProfiles.isNotEmpty()) {
-      StorageSyncHelper.scheduleSyncForDataChange()
-    }
-    if (avatarJobs.isNotEmpty()) {
-      AppDependencies.jobManager.addAll(avatarJobs)
-    }
     stopwatch.split("process")
 
-    SignalDatabase.recipients.markProfilesFetched(successIds, System.currentTimeMillis())
+    SignalDatabase.recipients.markProfilesFetched(successIds + response.unregistered, System.currentTimeMillis())
     stopwatch.split("mark-fetched")
 
     if (newlyRegisteredIds.isNotEmpty()) {
@@ -193,9 +192,7 @@ class RetrieveProfileJob private constructor(parameters: Parameters, private val
     }
     if (response.unregistered.isNotEmpty()) {
       Log.i(TAG, "Marking ${response.unregistered.size} users as unregistered.")
-      for (recipientId in response.unregistered) {
-        SignalDatabase.recipients.markUnregistered(recipientId)
-      }
+      SignalDatabase.recipients.markUnregistered(response.unregistered)
     }
     stopwatch.split("registered-update")
 
@@ -214,8 +211,16 @@ class RetrieveProfileJob private constructor(parameters: Parameters, private val
 
     val keyCount = response.successes.mapNotNull { recipientsById[it.id] }.mapNotNull { it.profileKey }.count()
 
-    Log.d(TAG, "Started with ${recipients.size} recipient(s). Of those, ${recipientsToFetch.size} were outside the cache period. Found ${response.successes.size} profile(s), and had keys for $keyCount of them. Will retry ${response.retryableFailures.size}.")
+    Log.d(TAG, "Started with ${recipientIds.size} recipient(s). Of those, ${recipientsToFetch.size} were outside the cache period. Found ${response.successes.size} profile(s), and had keys for $keyCount of them. Will retry ${response.retryableFailures.size}.")
     stopwatch.stop(TAG)
+
+    if (avatarJobs.isNotEmpty()) {
+      AppDependencies.jobManager.addAll(avatarJobs)
+    }
+
+    if (updatedProfiles.isNotEmpty()) {
+      StorageSyncHelper.scheduleSyncForDataChange()
+    }
 
     recipientIds.clear()
     recipientIds.addAll(response.retryableFailures)
@@ -241,15 +246,16 @@ class RetrieveProfileJob private constructor(parameters: Parameters, private val
 
   @Throws(InvalidCiphertextException::class, IOException::class)
   private fun isUpdated(localRecipientRecord: RecipientRecord, remoteProfile: SignalServiceProfile, remoteExpiringProfileKeyCredential: ExpiringProfileKeyCredential?): Boolean {
-    if (localRecipientRecord.signalProfileAvatar != remoteProfile.avatar) {
+    if (localRecipientRecord.signalProfileAvatar != ProfileAvatarUrl.fromPath(remoteProfile.avatar)) {
       return true
     }
 
-    if (localRecipientRecord.badges != remoteProfile.badges.map { Badges.fromServiceBadge(it) }) {
+    if (localRecipientRecord.badges != remoteProfile.badges.orEmpty().map { Badges.fromServiceBadge(it) }) {
       return true
     }
 
-    if (localRecipientRecord.capabilities.rawBits != maskCapabilitiesToLong(remoteProfile.capabilities)) {
+    val remoteCapabilities = remoteProfile.capabilities
+    if (remoteCapabilities != null && localRecipientRecord.capabilities.rawBits != maskCapabilitiesToLong(remoteCapabilities)) {
       return true
     }
 
@@ -257,7 +263,7 @@ class RetrieveProfileJob private constructor(parameters: Parameters, private val
     val accessMode = deriveUnidentifiedAccessMode(
       profileKey = profileKey,
       unidentifiedAccessVerifier = remoteProfile.unidentifiedAccess,
-      unrestrictedUnidentifiedAccess = remoteProfile.isUnrestrictedUnidentifiedAccess
+      unrestrictedUnidentifiedAccess = remoteProfile.unrestrictedUnidentifiedAccess
     )
 
     if (localRecipientRecord.sealedSenderAccessMode != accessMode) {
@@ -297,7 +303,7 @@ class RetrieveProfileJob private constructor(parameters: Parameters, private val
     val recipientProfileKey = ProfileKeyUtil.profileKeyOrNull(recipient.profileKey)
 
     val badges = profile.badges?.map { Badges.fromServiceBadge(it) }
-    val accessMode = deriveUnidentifiedAccessMode(recipientProfileKey, profile.unidentifiedAccess, profile.isUnrestrictedUnidentifiedAccess)
+    val accessMode = deriveUnidentifiedAccessMode(recipientProfileKey, profile.unidentifiedAccess, profile.unrestrictedUnidentifiedAccess)
 
     if (badges != null && badges.size != recipient.badges.size) {
       Log.i(TAG, "Likely change in badges for ${recipient.id}. Going from ${recipient.badges.size} badge(s) to ${badges.size}.")
@@ -315,7 +321,8 @@ class RetrieveProfileJob private constructor(parameters: Parameters, private val
       val profileNameResult = resolveProfileName(recipient, recipientProfileKey, profile.name)
       val aboutResult = resolveProfileAbout(recipientProfileKey, profile.about, profile.aboutEmoji)
       val phoneNumberSharing = resolvePhoneNumberSharing(recipient, recipientProfileKey, profile.phoneNumberSharing)
-      val clearUsername = recipient.hasNonUsernameDisplayName(context) || profileNameResult?.changed == true
+      val clearUsername = (recipient.username.isPresent && recipient.hasPersistentDisplayName(context)) || profileNameResult?.changed == true
+      val clearSharedName = (!recipient.sharedName.isEmpty && recipient.hasDisplayNameOutrankingSharedName()) || profileNameResult?.changed == true
 
       val update = RecipientTable.ProfileUpdate(
         profileName = if (profileNameResult?.changed == true) profileNameResult.remoteProfileName else null,
@@ -325,7 +332,8 @@ class RetrieveProfileJob private constructor(parameters: Parameters, private val
         sealedSenderAccessMode = if (accessMode != recipient.sealedSenderAccessMode) accessMode else null,
         phoneNumberSharing = phoneNumberSharing,
         expiringProfileKeyCredential = expiringCredential?.let { Pair(recipientProfileKey, it) },
-        clearUsername = clearUsername
+        clearUsername = clearUsername,
+        clearSharedName = clearSharedName
       )
 
       SignalDatabase.recipients.applyProfileUpdate(recipient.id, update)
@@ -340,8 +348,9 @@ class RetrieveProfileJob private constructor(parameters: Parameters, private val
       SignalDatabase.recipients.applyProfileUpdate(recipient.id, update)
     }
 
-    if (recipient.profileKey != null && profile.avatar != recipient.profileAvatar) {
-      avatarJobs += RetrieveProfileAvatarJob(recipient, profile.avatar)
+    val avatarUrl = ProfileAvatarUrl.fromPath(profile.avatar)
+    if (recipient.profileKey != null && avatarUrl != recipient.profileAvatar) {
+      avatarJobs += RetrieveProfileAvatarJob(recipient, avatarUrl)
     }
   }
 
@@ -353,8 +362,21 @@ class RetrieveProfileJob private constructor(parameters: Parameters, private val
       }
 
       val identityKey = IdentityKey(decode(identityKeyValue), 0)
-      if (!AppDependencies.protocolStore.aci().identities().getIdentityRecord(recipient.id).isPresent) {
+      val existingIdentityKey = AppDependencies.protocolStore.aci().identities().getIdentityRecord(recipient)
+        .map { (_, identityKey): IdentityRecord -> identityKey }
+        .orElse(null)
+
+      if (existingIdentityKey == null) {
         Log.w(TAG, "Still first use for ${recipient.id}")
+        return
+      }
+
+      if (existingIdentityKey == identityKey) {
+        if (syncConfirmedIdentityKey) {
+          Log.i(TAG, "Server confirmed our identity key for ${recipient.id}. Syncing it so the conflicting peer record is replaced.")
+          SignalDatabase.recipients.markNeedsSync(recipient.id)
+          StorageSyncHelper.scheduleSyncForDataChange()
+        }
         return
       }
 
@@ -407,17 +429,18 @@ class RetrieveProfileJob private constructor(parameters: Parameters, private val
         !recipient.isGroup &&
         !recipient.isSelf
 
-      var username: String? = null
-      var e164: String? = null
-      if (learnedFirstTime) {
-        username = SignalDatabase.recipients.getUsername(recipient.id)
-        e164 = if (username == null) SignalDatabase.recipients.getE164sForIds(listOf(recipient.id)).firstOrNull() else null
+      val previousName: PreviousName? = if (learnedFirstTime) {
+        recipient.sharedName.takeUnless { it.isEmpty }?.let { PreviousName.SharedName(it.toString()) }
+          ?: SignalDatabase.recipients.getUsername(recipient.id)?.let { PreviousName.Username(it) }
+          ?: SignalDatabase.recipients.getE164sForIds(listOf(recipient.id)).firstOrNull()?.let { PreviousName.E164(it) }
+      } else {
+        null
       }
 
       return if (changed) {
-        ProfileNameResult(remoteProfileName, localProfileName, changed = true, learnedFirstTime, username, e164)
+        ProfileNameResult(remoteProfileName, localProfileName, changed = true, learnedFirstTime, previousName)
       } else if (learnedFirstTime) {
-        ProfileNameResult(remoteProfileName, localProfileName, changed = false, learnedFirstTime, username, e164)
+        ProfileNameResult(remoteProfileName, localProfileName, changed = false, learnedFirstTime, previousName)
       } else {
         null
       }
@@ -464,11 +487,16 @@ class RetrieveProfileJob private constructor(parameters: Parameters, private val
 
   private fun handleProfileNameSideEffects(recipient: Recipient, result: ProfileNameResult) {
     if (result.learnedFirstTime) {
-      if (result.username != null || result.e164 != null) {
-        Log.i(TAG, "Learned profile name for first time, inserting event")
-        SignalDatabase.messages.insertLearnedProfileNameChangeMessage(recipient, result.e164, result.username)
+      val previous = result.previousName
+      if (previous == null) {
+        Log.w(TAG, "Learned profile name for first time, but have no previous name for ${recipient.id}")
       } else {
-        Log.w(TAG, "Learned profile name for first time, but do not have username or e164 for ${recipient.id}")
+        Log.i(TAG, "Learned profile name for first time, inserting event")
+        when (previous) {
+          is PreviousName.SharedName -> SignalDatabase.messages.insertLearnedProfileNameChangeMessage(recipient, sharedName = previous.sharedName)
+          is PreviousName.Username -> SignalDatabase.messages.insertLearnedProfileNameChangeMessage(recipient, username = previous.username)
+          is PreviousName.E164 -> SignalDatabase.messages.insertLearnedProfileNameChangeMessage(recipient, e164 = previous.e164)
+        }
       }
     }
 
@@ -490,7 +518,9 @@ class RetrieveProfileJob private constructor(parameters: Parameters, private val
         Log.i(TAG, "Name changed, but wasn't relevant to write an event. blocked: ${recipient.isBlocked}, group: ${recipient.isGroup}, self: ${recipient.isSelf}, firstSet: ${localDisplayName.isEmpty()}, displayChange: ${remoteDisplayName != localDisplayName}")
       }
 
-      if (recipient.isIndividual &&
+      val individualCollisionsEnabled = false
+      if (individualCollisionsEnabled &&
+        recipient.isIndividual &&
         !recipient.isSystemContact &&
         recipient.nickname.isEmpty &&
         !recipient.isProfileSharing &&
@@ -521,17 +551,24 @@ class RetrieveProfileJob private constructor(parameters: Parameters, private val
     val localProfileName: ProfileName,
     val changed: Boolean,
     val learnedFirstTime: Boolean,
-    val username: String?,
-    val e164: String?
+    val previousName: PreviousName?
   )
+
+  /** The name a chat displayed before we learned a profile name. */
+  private sealed interface PreviousName {
+    data class SharedName(val sharedName: String) : PreviousName
+    data class Username(val username: String) : PreviousName
+    data class E164(val e164: String) : PreviousName
+  }
 
   class Factory : Job.Factory<RetrieveProfileJob?> {
     override fun create(parameters: Parameters, serializedData: ByteArray?): RetrieveProfileJob {
       val data = JsonJobData.deserialize(serializedData)
       val recipientIds: MutableSet<RecipientId> = data.getStringArray(KEY_RECIPIENTS).map { RecipientId.from(it) }.toMutableSet()
       val skipDebounce: Boolean = data.getBooleanOrDefault(KEY_SKIP_DEBOUNCE, false)
+      val syncConfirmedIdentityKey: Boolean = data.getBooleanOrDefault(KEY_SYNC_CONFIRMED_IDENTITY_KEY, false)
 
-      return RetrieveProfileJob(parameters, recipientIds, skipDebounce)
+      return RetrieveProfileJob(parameters, recipientIds, skipDebounce, syncConfirmedIdentityKey)
     }
   }
 
@@ -540,9 +577,27 @@ class RetrieveProfileJob private constructor(parameters: Parameters, private val
     private val TAG = Log.tag(RetrieveProfileJob::class.java)
     private const val KEY_RECIPIENTS = "recipients"
     private const val KEY_SKIP_DEBOUNCE = "skip_debounce"
+    private const val KEY_SYNC_CONFIRMED_IDENTITY_KEY = "sync_confirmed_identity_key"
     private const val QUEUE_PREFIX = "RetrieveProfileJob_"
 
-    private val PROFILE_FETCH_DEBOUNCE_TIME_MS = 5.minutes.inWholeMilliseconds
+    internal val PROFILE_FETCH_DEBOUNCE_TIME = 5.minutes
+    internal val UNREGISTERED_PROFILE_FETCH_DEBOUNCE_TIME = 6.hours
+
+    internal fun buildQueueName(recipientIds: Set<RecipientId>): String {
+      return recipientIds.map { it.toLong() }.sorted().joinToString(separator = "_", prefix = QUEUE_PREFIX)
+    }
+
+    private fun create(recipientIds: Set<RecipientId>, mode: RetrieveProfileJobV2.Mode): Job {
+      return if (RemoteConfig.profilesV2) {
+        RetrieveProfileJobV2(recipientIds, mode)
+      } else {
+        RetrieveProfileJob(
+          recipientIds = recipientIds,
+          skipDebounce = mode != RetrieveProfileJobV2.Mode.DEBOUNCED,
+          syncConfirmedIdentityKey = mode == RetrieveProfileJobV2.Mode.FORCE_FULL_REFRESH
+        )
+      }
+    }
 
     /**
      * Submits the necessary job to refresh the profile of the requested recipient. Works for any
@@ -597,9 +652,18 @@ class RetrieveProfileJob private constructor(parameters: Parameters, private val
           add(RefreshOwnProfileJob())
         }
         if (combined.isNotEmpty()) {
-          add(RetrieveProfileJob(combined, skipDebounce))
+          add(create(combined, if (skipDebounce) RetrieveProfileJobV2.Mode.SKIP_DEBOUNCE else RetrieveProfileJobV2.Mode.DEBOUNCED))
         }
       }
+    }
+
+    /**
+     * Only to be used when confirming an identity key change indicated by storage service. The recipient must be an individual and is used as-is. If
+     * the identity key matches we will write to storage service.
+     */
+    @WorkerThread
+    fun enqueueToResolveIdentityKeyConflict(recipientId: RecipientId) {
+      AppDependencies.jobManager.add(create(setOf(recipientId), RetrieveProfileJobV2.Mode.FORCE_FULL_REFRESH))
     }
 
     /**

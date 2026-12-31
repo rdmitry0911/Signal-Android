@@ -6,6 +6,10 @@
 
 package org.whispersystems.signalservice.api.crypto;
 
+import org.signal.core.models.ServiceId;
+import org.signal.core.models.ServiceId.ACI;
+import org.signal.core.util.UuidUtil;
+import org.signal.core.util.logging.Log;
 import org.signal.libsignal.metadata.InvalidMetadataMessageException;
 import org.signal.libsignal.metadata.InvalidMetadataVersionException;
 import org.signal.libsignal.metadata.ProtocolDuplicateMessageException;
@@ -27,7 +31,6 @@ import org.signal.libsignal.protocol.InvalidKeyException;
 import org.signal.libsignal.protocol.InvalidKeyIdException;
 import org.signal.libsignal.protocol.InvalidMessageException;
 import org.signal.libsignal.protocol.InvalidRegistrationIdException;
-import org.signal.libsignal.protocol.InvalidSessionException;
 import org.signal.libsignal.protocol.InvalidVersionException;
 import org.signal.libsignal.protocol.LegacyMessageException;
 import org.signal.libsignal.protocol.NoSessionException;
@@ -35,27 +38,23 @@ import org.signal.libsignal.protocol.SessionCipher;
 import org.signal.libsignal.protocol.SignalProtocolAddress;
 import org.signal.libsignal.protocol.UntrustedIdentityException;
 import org.signal.libsignal.protocol.groups.GroupCipher;
-import org.signal.libsignal.protocol.logging.Log;
 import org.signal.libsignal.protocol.message.CiphertextMessage;
 import org.signal.libsignal.protocol.message.PlaintextContent;
 import org.signal.libsignal.protocol.message.PreKeySignalMessage;
 import org.signal.libsignal.protocol.message.SignalMessage;
 import org.signal.libsignal.protocol.state.SessionRecord;
+import org.signal.network.crypto.SealedSenderAccess;
 import org.whispersystems.signalservice.api.InvalidMessageStructureException;
 import org.whispersystems.signalservice.api.SignalServiceAccountDataStore;
 import org.whispersystems.signalservice.api.SignalSessionLock;
 import org.whispersystems.signalservice.api.messages.SignalServiceMetadata;
 import org.whispersystems.signalservice.api.push.DistributionId;
-import org.signal.core.models.ServiceId;
-import org.signal.core.models.ServiceId.ACI;
 import org.whispersystems.signalservice.api.push.SignalServiceAddress;
-import org.signal.core.util.UuidUtil;
 import org.whispersystems.signalservice.internal.push.Content;
 import org.whispersystems.signalservice.internal.push.Envelope;
 import org.whispersystems.signalservice.internal.push.OutgoingPushMessage;
 import org.whispersystems.signalservice.internal.push.PushTransportDetails;
 
-import java.io.IOException;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -115,20 +114,17 @@ public class SignalServiceCipher {
   public OutgoingPushMessage encrypt(SignalProtocolAddress destination,
                                      @Nullable SealedSenderAccess sealedSenderAccess,
                                      EnvelopeContent content)
-      throws UntrustedIdentityException, InvalidKeyException
+      throws UntrustedIdentityException, InvalidKeyException, NoSessionException
   {
-    try {
-      SignalSessionCipher sessionCipher = new SignalSessionCipher(sessionLock, new SessionCipher(signalProtocolStore, destination));
-      if (sealedSenderAccess != null) {
-        SignalSealedSessionCipher sealedSessionCipher = new SignalSealedSessionCipher(sessionLock, new SealedSessionCipher(signalProtocolStore, localAddress.getServiceId().getRawUuid(), localAddress.getNumber()
-                                                                                                                                                                                                      .orElse(null), localDeviceId));
+    SignalProtocolAddress localProtocolAddress = new SignalProtocolAddress(localAddress.getIdentifier(), localDeviceId);
+    SignalSessionCipher   sessionCipher        = new SignalSessionCipher(sessionLock, new SessionCipher(signalProtocolStore, localProtocolAddress, destination));
+    if (sealedSenderAccess != null) {
+      SignalSealedSessionCipher sealedSessionCipher = new SignalSealedSessionCipher(sessionLock, new SealedSessionCipher(signalProtocolStore, localAddress.getServiceId().getRawUuid(), localAddress.getNumber()
+                                                                                                                                                                                                    .orElse(null), localDeviceId));
 
-        return content.processSealedSender(sessionCipher, sealedSessionCipher, destination, sealedSenderAccess.getSenderCertificate());
-      } else {
-        return content.processUnsealedSender(sessionCipher, destination);
-      }
-    } catch (NoSessionException e) {
-      throw new InvalidSessionException("Session not found: " + destination);
+      return content.processSealedSender(sessionCipher, sealedSessionCipher, destination, sealedSenderAccess.getSenderCertificate());
+    } else {
+      return content.processUnsealedSender(sessionCipher, destination);
     }
   }
 
@@ -143,7 +139,7 @@ public class SignalServiceCipher {
     try {
       if (envelope.content != null) {
         Plaintext plaintext = decryptInternal(envelope, serverDeliveredTimestamp);
-        Content   content   = Content.ADAPTER.decode(plaintext.getData());
+        Content   content   = decodeContent(plaintext.getData());
 
         return new SignalServiceCipherResult(
             content,
@@ -160,7 +156,15 @@ public class SignalServiceCipher {
       } else {
         return null;
       }
-    } catch (IOException | IllegalArgumentException e) {
+    } catch (IllegalArgumentException e) {
+      throw new InvalidMetadataMessageException(e);
+    }
+  }
+
+  private static Content decodeContent(byte[] data) throws InvalidMetadataMessageException {
+    try {
+      return Content.ADAPTER.decode(data);
+    } catch (Exception e) {
       throw new InvalidMetadataMessageException(e);
     }
   }
@@ -187,25 +191,27 @@ public class SignalServiceCipher {
         throw new InvalidMessageStructureException("Non-UD envelope is missing a UUID!");
       }
 
-      if (envelope.type == Envelope.Type.PREKEY_BUNDLE) {
-        SignalProtocolAddress sourceAddress = new SignalProtocolAddress(sourceServiceId.toString(), envelope.sourceDevice);
-        SignalSessionCipher   sessionCipher = new SignalSessionCipher(sessionLock, new SessionCipher(signalProtocolStore, sourceAddress));
+      SignalProtocolAddress localProtocolAddress = new SignalProtocolAddress(localAddress.getIdentifier(), localDeviceId);
+
+      if (envelope.type == Envelope.Type.PREKEY_MESSAGE) {
+        SignalProtocolAddress sourceAddress = new SignalProtocolAddress(sourceServiceId.toString(), envelope.sourceDeviceId);
+        SignalSessionCipher   sessionCipher = new SignalSessionCipher(sessionLock, new SessionCipher(signalProtocolStore, localProtocolAddress, sourceAddress));
 
         paddedMessage         = sessionCipher.decrypt(new PreKeySignalMessage(envelope.content.toByteArray()));
-        metadata              = new SignalServiceMetadata(getSourceAddress(envelope), envelope.sourceDevice, envelope.timestamp, envelope.serverTimestamp, serverDeliveredTimestamp, false, serverGuid, Optional.empty(), destinationStr);
+        metadata              = new SignalServiceMetadata(getSourceAddress(envelope), envelope.sourceDeviceId, envelope.clientTimestamp, envelope.serverTimestamp, serverDeliveredTimestamp, false, serverGuid, Optional.empty(), destinationStr);
         ciphertextMessageType = CiphertextMessage.PREKEY_TYPE;
 
         signalProtocolStore.clearSenderKeySharedWith(Collections.singleton(sourceAddress));
-      } else if (envelope.type == Envelope.Type.CIPHERTEXT) {
-        SignalProtocolAddress sourceAddress = new SignalProtocolAddress(sourceServiceId.toString(), envelope.sourceDevice);
-        SignalSessionCipher   sessionCipher = new SignalSessionCipher(sessionLock, new SessionCipher(signalProtocolStore, sourceAddress));
+      } else if (envelope.type == Envelope.Type.DOUBLE_RATCHET) {
+        SignalProtocolAddress sourceAddress = new SignalProtocolAddress(sourceServiceId.toString(), envelope.sourceDeviceId);
+        SignalSessionCipher   sessionCipher = new SignalSessionCipher(sessionLock, new SessionCipher(signalProtocolStore, localProtocolAddress,  sourceAddress));
 
         paddedMessage         = sessionCipher.decrypt(new SignalMessage(envelope.content.toByteArray()));
-        metadata              = new SignalServiceMetadata(getSourceAddress(envelope), envelope.sourceDevice, envelope.timestamp, envelope.serverTimestamp, serverDeliveredTimestamp, false, serverGuid, Optional.empty(), destinationStr);
+        metadata              = new SignalServiceMetadata(getSourceAddress(envelope), envelope.sourceDeviceId, envelope.clientTimestamp, envelope.serverTimestamp, serverDeliveredTimestamp, false, serverGuid, Optional.empty(), destinationStr);
         ciphertextMessageType = CiphertextMessage.WHISPER_TYPE;
       } else if (envelope.type == Envelope.Type.PLAINTEXT_CONTENT) {
         paddedMessage         = new PlaintextContent(envelope.content.toByteArray()).getBody();
-        metadata              = new SignalServiceMetadata(getSourceAddress(envelope), envelope.sourceDevice, envelope.timestamp, envelope.serverTimestamp, serverDeliveredTimestamp, false, serverGuid, Optional.empty(), destinationStr);
+        metadata              = new SignalServiceMetadata(getSourceAddress(envelope), envelope.sourceDeviceId, envelope.clientTimestamp, envelope.serverTimestamp, serverDeliveredTimestamp, false, serverGuid, Optional.empty(), destinationStr);
         ciphertextMessageType = CiphertextMessage.PLAINTEXT_CONTENT_TYPE;
       } else if (envelope.type == Envelope.Type.UNIDENTIFIED_SENDER) {
         SignalSealedSessionCipher sealedSessionCipher = new SignalSealedSessionCipher(sessionLock, new SealedSessionCipher(signalProtocolStore, localAddress.getServiceId().getRawUuid(), localAddress.getNumber().orElse(null), localDeviceId));
@@ -214,19 +220,23 @@ public class SignalServiceCipher {
         Optional<byte[]>          groupId             = result.getGroupId();
         boolean                   needsReceipt        = true;
 
+        if (resultAddress.getServiceId().equals(localAddress.getServiceId()) && result.getDeviceId() == localDeviceId) {
+          throw new SelfSendException();
+        }
+
         if (sourceServiceId != null) {
-          Log.w(TAG, "[" + envelope.timestamp + "] Received a UD-encrypted message sent over an identified channel. Marking as needsReceipt=false");
+          Log.w(TAG, "[" + envelope.clientTimestamp + "] Received a UD-encrypted message sent over an identified channel. Marking as needsReceipt=false");
           needsReceipt = false;
         }
 
         ciphertextMessageType = result.getCiphertextMessageType();
 
         if (ciphertextMessageType == CiphertextMessage.PREKEY_TYPE) {
-          signalProtocolStore.clearSenderKeySharedWith(Collections.singleton(new SignalProtocolAddress(result.getSenderUuid(), result.getDeviceId())));
+          signalProtocolStore.clearSenderKeySharedWith(Collections.singleton(resultAddress.getServiceId().toProtocolAddress(result.getDeviceId())));
         }
 
         paddedMessage = result.getPaddedMessage();
-        metadata      = new SignalServiceMetadata(resultAddress, result.getDeviceId(), envelope.timestamp, envelope.serverTimestamp, serverDeliveredTimestamp, needsReceipt, serverGuid, groupId, destinationStr);
+        metadata      = new SignalServiceMetadata(resultAddress, result.getDeviceId(), envelope.clientTimestamp, envelope.serverTimestamp, serverDeliveredTimestamp, needsReceipt, serverGuid, groupId, destinationStr);
       } else {
         throw new InvalidMetadataMessageException("Unknown type: " + envelope.type);
       }
@@ -236,21 +246,21 @@ public class SignalServiceCipher {
 
       return new Plaintext(metadata, data, ciphertextMessageType);
     } catch (DuplicateMessageException e) {
-      throw new ProtocolDuplicateMessageException(e, sourceServiceId.toString(), envelope.sourceDevice);
+      throw new ProtocolDuplicateMessageException(e, sourceServiceId.toString(), envelope.sourceDeviceId);
     } catch (LegacyMessageException e) {
-      throw new ProtocolLegacyMessageException(e, sourceServiceId.toString(), envelope.sourceDevice);
+      throw new ProtocolLegacyMessageException(e, sourceServiceId.toString(), envelope.sourceDeviceId);
     } catch (InvalidMessageException e) {
-      throw new ProtocolInvalidMessageException(e, sourceServiceId.toString(), envelope.sourceDevice);
+      throw new ProtocolInvalidMessageException(e, sourceServiceId.toString(), envelope.sourceDeviceId);
     } catch (InvalidKeyIdException e) {
-      throw new ProtocolInvalidKeyIdException(e, sourceServiceId.toString(), envelope.sourceDevice);
+      throw new ProtocolInvalidKeyIdException(e, sourceServiceId.toString(), envelope.sourceDeviceId);
     } catch (InvalidKeyException e) {
-      throw new ProtocolInvalidKeyException(e, sourceServiceId.toString(), envelope.sourceDevice);
+      throw new ProtocolInvalidKeyException(e, sourceServiceId.toString(), envelope.sourceDeviceId);
     } catch (UntrustedIdentityException e) {
-      throw new ProtocolUntrustedIdentityException(e, sourceServiceId.toString(), envelope.sourceDevice);
+      throw new ProtocolUntrustedIdentityException(e, sourceServiceId.toString(), envelope.sourceDeviceId);
     } catch (InvalidVersionException e) {
-      throw new ProtocolInvalidVersionException(e, sourceServiceId.toString(), envelope.sourceDevice);
+      throw new ProtocolInvalidVersionException(e, sourceServiceId.toString(), envelope.sourceDeviceId);
     } catch (NoSessionException e) {
-      throw new ProtocolNoSessionException(e, sourceServiceId.toString(), envelope.sourceDevice);
+      throw new ProtocolNoSessionException(e, sourceServiceId.toString(), envelope.sourceDeviceId);
     }
   }
 

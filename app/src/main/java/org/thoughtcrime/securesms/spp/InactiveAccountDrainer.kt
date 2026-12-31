@@ -7,17 +7,15 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
 import org.json.JSONObject
 import org.signal.core.util.logging.Log
-import org.whispersystems.signalservice.internal.websocket.WebSocketMessage
-import org.whispersystems.signalservice.internal.websocket.WebSocketRequestMessage
-import org.whispersystems.signalservice.internal.websocket.WebSocketResponseMessage
+import org.signal.network.websocket.WebSocketMessage
+import org.signal.network.websocket.WebSocketRequestMessage
+import org.signal.network.websocket.WebSocketResponseMessage
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.LinkedBlockingQueue
@@ -63,6 +61,7 @@ object InactiveAccountDrainer {
   private val TAG = Log.tag(InactiveAccountDrainer::class)
   private const val DRAIN_TIMEOUT_MS = 10_000L
   private const val READ_TIMEOUT_MS = 3_000L
+
   // MP-007 production-call-push-metadata-threading — TTL for in-flight FCM
   // call-push provisionals. Matches plan §1.4.1 / contract v4 §4.
   private const val PROVISIONAL_TTL_MS = 5L * 60L * 1000L
@@ -143,33 +142,36 @@ object InactiveAccountDrainer {
     try {
       val connected = java.util.concurrent.CountDownLatch(1)
 
-      ws = server.client.newWebSocket(request, object : WebSocketListener() {
-        override fun onOpen(webSocket: WebSocket, response: Response) {
-          Log.i(TAG, "Connected to drain $aciHash")
-          connected.countDown()
-        }
+      ws = server.client.newWebSocket(
+        request,
+        object : WebSocketListener() {
+          override fun onOpen(webSocket: WebSocket, response: Response) {
+            Log.i(TAG, "Connected to drain $aciHash")
+            connected.countDown()
+          }
 
-        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-          try {
-            val message = WebSocketMessage.ADAPTER.decode(bytes.toByteArray())
-            if (message.type == WebSocketMessage.Type.REQUEST && message.request != null) {
-              incomingQueue.offer(message.request!!)
+          override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            try {
+              val message = WebSocketMessage.ADAPTER.decode(bytes.toByteArray())
+              if (message.type == WebSocketMessage.Type.REQUEST && message.request != null) {
+                incomingQueue.offer(message.request!!)
+              }
+            } catch (e: Exception) {
+              Log.w(TAG, "Failed to parse WebSocket message", e)
             }
-          } catch (e: Exception) {
-            Log.w(TAG, "Failed to parse WebSocket message", e)
+          }
+
+          override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            Log.w(TAG, "WebSocket failure for $aciHash", t)
+            connected.countDown()
+            incomingQueue.offer(POISON_PILL)
+          }
+
+          override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            incomingQueue.offer(POISON_PILL)
           }
         }
-
-        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-          Log.w(TAG, "WebSocket failure for $aciHash", t)
-          connected.countDown()
-          incomingQueue.offer(POISON_PILL)
-        }
-
-        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-          incomingQueue.offer(POISON_PILL)
-        }
-      })
+      )
 
       // Wait for connection
       if (!connected.await(10, TimeUnit.SECONDS)) {
@@ -190,10 +192,11 @@ object InactiveAccountDrainer {
         // Store BEFORE ACK (crash safety)
         val serverTimestamp = System.currentTimeMillis()
         val stored = synchronized(AccountContextManager.lock) {
-          AccountContextManager.getCredentials(context, aciHash) != null && run {
-            PendingEnvelopeStore.store(context, aciHash, body, serverTimestamp)
-            true
-          }
+          AccountContextManager.getCredentials(context, aciHash) != null &&
+            run {
+              PendingEnvelopeStore.store(context, aciHash, body, serverTimestamp)
+              true
+            }
         }
         if (!stored) {
           Log.i(TAG, "Stopped the drain of $aciHash: it was deleted")
@@ -207,8 +210,12 @@ object InactiveAccountDrainer {
         envelopesCorrelatedThisDrain = synchronized(AccountContextManager.lock) {
           if (AccountContextManager.getCredentials(context, aciHash) == null) return@synchronized envelopesCorrelatedThisDrain
           processEnvelopeAdditive(
-            context, aciHash, body, serverTimestamp,
-            sessionSnapshot, envelopesCorrelatedThisDrain
+            context,
+            aciHash,
+            body,
+            serverTimestamp,
+            sessionSnapshot,
+            envelopesCorrelatedThisDrain
           )
         }
 
@@ -271,7 +278,7 @@ object InactiveAccountDrainer {
     val queueDir = File(accountDir, "inbound_transport_queue").apply { mkdirs() }
     val seq = System.currentTimeMillis()
     try {
-      File(queueDir, "${seq}_${eventId}.bin").writeBytes(body)
+      File(queueDir, "${seq}_$eventId.bin").writeBytes(body)
     } catch (e: Exception) {
       Log.w(TAG, "drainAccount: inbound_transport_queue write failed aciHash=$aciHash eventId=$eventId", e)
     }
@@ -330,7 +337,7 @@ object InactiveAccountDrainer {
     val sourceUuid = header?.sourceServiceId ?: ""
 
     val metadataDir = File(accountDir, "pending_metadata").apply { mkdirs() }
-    val metadataFile = File(metadataDir, "${eventId}.json")
+    val metadataFile = File(metadataDir, "$eventId.json")
     val metadataJson = JSONObject().apply {
       put("event_id", eventId)
       put("priority", priority)
@@ -374,7 +381,12 @@ object InactiveAccountDrainer {
     Log.i(TAG, "processEnvelopeForTest: snapshot_size=${sessionSnapshot.accountsSnapshot.size} callPushCorrelationEligible=${sessionSnapshot.callPushCorrelationEligible} aciHash=$aciHash envelopesCorrelatedThisDrain=$envelopesCorrelatedThisDrain")
     PendingEnvelopeStore.store(context, aciHash, body, serverTimestamp)
     return processEnvelopeAdditive(
-      context, aciHash, body, serverTimestamp, sessionSnapshot, envelopesCorrelatedThisDrain
+      context,
+      aciHash,
+      body,
+      serverTimestamp,
+      sessionSnapshot,
+      envelopesCorrelatedThisDrain
     )
   }
 

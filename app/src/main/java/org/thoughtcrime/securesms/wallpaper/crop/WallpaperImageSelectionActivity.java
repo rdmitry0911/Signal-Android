@@ -3,31 +3,22 @@ package org.thoughtcrime.securesms.wallpaper.crop;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
-import android.view.WindowManager;
 
+import androidx.activity.EdgeToEdge;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.app.AppCompatDelegate;
 
+import org.signal.core.models.recipients.RecipientId;
 import org.thoughtcrime.securesms.R;
 import org.signal.core.models.media.Media;
 import org.thoughtcrime.securesms.mediasend.v2.gallery.MediaGalleryFragment;
-import org.thoughtcrime.securesms.recipients.RecipientId;
 
 public final class WallpaperImageSelectionActivity extends AppCompatActivity
         implements MediaGalleryFragment.Callbacks
 {
-  private static final String EXTRA_RECIPIENT_ID = "RECIPIENT_ID";
-  private static final int    CROP               = 901;
-
-  public static Intent getIntent(@NonNull Context context,
-                                 @Nullable RecipientId recipientId)
-  {
-    Intent intent = new Intent(context, WallpaperImageSelectionActivity.class);
-    intent.putExtra(EXTRA_RECIPIENT_ID, recipientId);
-    return intent;
-  }
+  private static final int CROP = 901;
 
   @Override
   protected void attachBaseContext(@NonNull Context newBase) {
@@ -37,11 +28,8 @@ public final class WallpaperImageSelectionActivity extends AppCompatActivity
 
   @Override
   protected void onCreate(@Nullable Bundle savedInstanceState) {
+    EdgeToEdge.enable(this);
     super.onCreate(savedInstanceState);
-
-    getWindow().addFlags(
-        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-    );
 
     setContentView(R.layout.wallpaper_image_selection_activity);
 
@@ -56,7 +44,7 @@ public final class WallpaperImageSelectionActivity extends AppCompatActivity
   }
 
   private RecipientId getRecipientId() {
-    return getIntent().getParcelableExtra(EXTRA_RECIPIENT_ID);
+    return WallpaperImageSelectionContract.parseRecipientId(getIntent());
   }
 
   @Override protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {

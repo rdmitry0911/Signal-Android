@@ -39,6 +39,10 @@ object ExportSkips {
     return log(sentTimestamp, "Failed to parse GiftBadge.")
   }
 
+  fun invalidGiftBadgeReceiptCredentialPresentation(sentTimestamp: Long): String {
+    return log(sentTimestamp, "GiftBadge had an invalid receipt credential presentation.")
+  }
+
   fun failedToParseGroupUpdate(sentTimestamp: Long): String {
     return log(sentTimestamp, "Failed to parse GroupUpdate.")
   }
@@ -73,6 +77,14 @@ object ExportSkips {
 
   fun invalidStickerPackKey(): String {
     return log(0, "Sticker pack  had an invalid packKey.")
+  }
+
+  fun invalidFavoriteStickerPackId(): String {
+    return log(0, "Favorite sticker had an invalid packId.")
+  }
+
+  fun invalidFavoriteStickerPackKey(): String {
+    return log(0, "Favorite sticker had an invalid packKey.")
   }
 
   fun identityUpdateForSelf(sentTimestamp: Long): String {
@@ -175,6 +187,10 @@ object ExportSkips {
     return log(sentTimestamp, "Invalid e164 in sessions switchover event. Exporting an empty event.")
   }
 
+  fun donationRequestNotInReleaseNotesChat(sentTimestamp: Long): String {
+    return log(sentTimestamp, "Donation request not in Release Notes chat.")
+  }
+
   private fun log(sentTimestamp: Long, message: String): String {
     return "[SKIP][$sentTimestamp] $message"
   }
@@ -192,6 +208,10 @@ object ExportOddities {
 
   fun mismatchedRevisionHistory(sentTimestamp: Long): String {
     return log(sentTimestamp, "Revisions for this message contained items of a different type than the parent item. Ignoring mismatched revisions.")
+  }
+
+  fun mismatchedRevisionAuthor(sentTimestamp: Long): String {
+    return log(sentTimestamp, "Revisions for this message contained items with a different author than the parent item. Ignoring mismatched revisions.")
   }
 
   fun outgoingMessageWasSentButTimerNotStarted(sentTimestamp: Long): String {
@@ -218,6 +238,10 @@ object ExportOddities {
     return log(0, "Distribution list had self as a member. Removing it.")
   }
 
+  fun myStoryMarkedDeleted(): String {
+    return log(0, "My Story was marked as deleted. Exporting it as a live list with default settings.")
+  }
+
   fun quoteAuthorNotFound(sentTimestamp: Long): String {
     return log(sentTimestamp, "Quote author was not found in the exported recipients. Removing the quote.")
   }
@@ -228,6 +252,18 @@ object ExportOddities {
 
   fun emptyQuote(sentTimestamp: Long): String {
     return log(sentTimestamp, "Quote had no text or attachments. Removing it.")
+  }
+
+  fun privateReplyNotInContactChat(sentTimestamp: Long): String {
+    return log(sentTimestamp, "Private reply quote isn't in a 1:1 chat. Removing the quote.")
+  }
+
+  fun privateReplyQuoteAuthorMismatch(sentTimestamp: Long): String {
+    return log(sentTimestamp, "Private reply quote isn't of the other person in the chat. Removing the quote.")
+  }
+
+  fun privateReplyGroupNotExported(sentTimestamp: Long): String {
+    return log(sentTimestamp, "Private reply quote named a group that isn't in the backup. Exporting it as an unknown private reply.")
   }
 
   fun undownloadedLongTextAttachment(sentTimestamp: Long): String {
@@ -250,6 +286,14 @@ object ExportOddities {
     return log(0, "No release channel recipient was found.")
   }
 
+  fun adminDeleteInNonGroupChat(sentTimestamp: Long): String {
+    return log(sentTimestamp, "Message was deleted by someone other than the author, but it isn't in a group chat. Exporting it as a normal remote delete.")
+  }
+
+  fun adminDeleteByUnexportedRecipient(sentTimestamp: Long): String {
+    return log(sentTimestamp, "Message was deleted by an admin who isn't in the backup, such as a deleted contact. Exporting it as a normal remote delete.")
+  }
+
   private fun log(sentTimestamp: Long, message: String): String {
     return "[ODDITY][$sentTimestamp] $message"
   }
@@ -261,6 +305,10 @@ object ExportOddities {
 object ImportSkips {
   fun recipientWithoutId(): String {
     return log(0, " No aci, pni, or e164 available for recipient")
+  }
+
+  fun contactMatchesSelf(): String {
+    return log(0, "Contact frame matches the self recipient. Skipping so we don't overwrite our own data.")
   }
 
   fun fromRecipientNotFound(sentTimestamp: Long): String {
@@ -295,8 +343,16 @@ object ImportSkips {
     return log(0, "Missing recipient for chat $chatId")
   }
 
+  fun messageExpired(sentTimestamp: Long): String {
+    return log(sentTimestamp, "Message has already expired.")
+  }
+
   fun missingAdminDeleteRecipient(sentTimestamp: Long, chatId: Long): String {
     return log(sentTimestamp, "Missing admin delete recipient for chat $chatId")
+  }
+
+  fun invalidFavoriteSticker(): String {
+    return log(0, "Favorite sticker was missing or had an invalid packId, packKey, or favoritedAtTimestamp.")
   }
 
   private fun log(sentTimestamp: Long, message: String): String {

@@ -10,6 +10,7 @@ import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
+import android.media.AudioRecordingConfiguration;
 import android.media.SoundPool;
 import android.os.Build;
 import android.os.Handler;
@@ -19,7 +20,7 @@ import androidx.annotation.RequiresApi;
 
 import org.jetbrains.annotations.Nullable;
 import org.signal.core.util.logging.Log;
-import org.thoughtcrime.securesms.util.ServiceUtil;
+import org.signal.core.util.ServiceUtil;
 
 import java.util.List;
 
@@ -198,6 +199,11 @@ public abstract class AudioManagerCompat {
     audioManager.unregisterAudioRecordingCallback(callback);
   }
 
+  @RequiresApi(24)
+  public @NonNull List<AudioRecordingConfiguration> getActiveRecordingConfigurations() {
+    return audioManager.getActiveRecordingConfigurations();
+  }
+
   @SuppressLint("WrongConstant")
   public boolean isWiredHeadsetOn() {
     AudioDeviceInfo[] devices = audioManager.getDevices(AudioManager.GET_DEVICES_ALL);
@@ -206,6 +212,22 @@ public abstract class AudioManagerCompat {
       if (type == AudioDeviceInfo.TYPE_WIRED_HEADSET) {
         return true;
       } else if (type == AudioDeviceInfo.TYPE_USB_DEVICE) {
+        return true;
+      }
+    }
+    return false;
+  }
+  
+  public boolean isHeadsetConnected() {
+    AudioDeviceInfo[] devices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
+    for (AudioDeviceInfo device : devices) {
+      final int type = device.getType();
+      if (type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+          type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+          type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+          type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+          type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+        Log.i(TAG, "Headset connected: " + type);
         return true;
       }
     }
@@ -307,7 +329,7 @@ public abstract class AudioManagerCompat {
             .setOnAudioFocusChangeListener(onAudioFocusChangeListener)
             .build();
       } else {
-        Log.w(TAG, "Trying again to request audio focus");
+        Log.w(TAG, "Trying to request audio focus");
       }
 
       try {

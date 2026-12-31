@@ -29,7 +29,7 @@ import java.util.concurrent.TimeoutException;
 
 public final class UriChatWallpaper implements ChatWallpaper, Parcelable {
 
-  private static final LruCache<Uri, Bitmap> CACHE = new LruCache<Uri, Bitmap>((int) Runtime.getRuntime().maxMemory() / 8) {
+  private static final LruCache<Uri, Bitmap> CACHE = new LruCache<Uri, Bitmap>((int) (Runtime.getRuntime().maxMemory() / 8)) {
     @Override
     protected int sizeOf(Uri key, Bitmap value) {
       return value.getByteCount();
@@ -116,6 +116,12 @@ public final class UriChatWallpaper implements ChatWallpaper, Parcelable {
     }
 
     return false;
+  }
+
+  @Override
+  public boolean isPrefetched() {
+    Bitmap cached = CACHE.get(uri);
+    return cached != null && !cached.isRecycled();
   }
 
   public @NonNull Uri getUri() {

@@ -5,7 +5,7 @@
 
 package org.thoughtcrime.securesms.backup.v2.ui.status
 
-import androidx.compose.foundation.border
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -31,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -69,7 +70,10 @@ fun ArchiveRestoreStatusBanner(
     verticalAlignment = Alignment.CenterVertically,
     modifier = Modifier
       .padding(contentPadding)
-      .border(1.dp, color = MaterialTheme.colorScheme.outline.copy(alpha = 0.38f), shape = RoundedCornerShape(12.dp))
+      .background(
+        color = colorResource(CoreUiR.color.signal_colorSurface2),
+        shape = RoundedCornerShape(24.dp)
+      )
       .fillMaxWidth()
       .defaultMinSize(minHeight = 48.dp)
       .clickable(onClick = onBannerClick)
@@ -119,6 +123,7 @@ fun ArchiveRestoreStatusBanner(
       CircularProgressIndicator(
         progress = { data.progress!! },
         strokeWidth = 3.dp,
+        color = MaterialTheme.colorScheme.onSurface,
         strokeCap = StrokeCap.Round,
         modifier = Modifier
           .size(24.dp, 24.dp)
@@ -139,7 +144,7 @@ fun ArchiveRestoreStatusBanner(
 
       Icon(
         painter = SignalIcons.X.painter,
-        contentDescription = stringResource(R.string.Material3SearchToolbar__close),
+        contentDescription = stringResource(CoreUiR.string.CloseButton__content_description),
         tint = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier
           .size(24.dp)
@@ -164,10 +169,10 @@ private fun ArchiveRestoreProgressState.iconResource(): Int {
         RestoreStatus.WAITING_FOR_INTERNET,
         RestoreStatus.WAITING_FOR_WIFI,
         RestoreStatus.LOW_BATTERY -> R.drawable.symbol_backup_light
-
         RestoreStatus.NOT_ENOUGH_DISK_SPACE -> R.drawable.symbol_backup_error_24
         RestoreStatus.FINISHED -> CoreUiR.drawable.symbol_check_circle_24
-        RestoreStatus.NONE -> throw IllegalStateException()
+        RestoreStatus.NONE,
+        RestoreStatus.LOCAL_RESTORE_DIRECTORY_UNAVAILABLE -> throw IllegalStateException()
       }
     }
 
@@ -199,7 +204,8 @@ private fun ArchiveRestoreProgressState.iconColor(): Color {
         RestoreStatus.NOT_ENOUGH_DISK_SPACE -> BackupsIconColors.Warning.foreground
 
         RestoreStatus.FINISHED -> BackupsIconColors.Success.foreground
-        RestoreStatus.NONE -> throw IllegalStateException()
+        RestoreStatus.NONE,
+        RestoreStatus.LOCAL_RESTORE_DIRECTORY_UNAVAILABLE -> throw IllegalStateException()
       }
     }
 
@@ -233,7 +239,8 @@ private fun ArchiveRestoreProgressState.title(): String {
         }
 
         RestoreStatus.FINISHED -> stringResource(R.string.BackupStatus__restore_complete)
-        RestoreStatus.NONE -> throw IllegalStateException()
+        RestoreStatus.NONE,
+        RestoreStatus.LOCAL_RESTORE_DIRECTORY_UNAVAILABLE -> throw IllegalStateException()
       }
     }
 
@@ -277,7 +284,8 @@ private fun ArchiveRestoreProgressState.status(): String? {
         RestoreStatus.LOW_BATTERY -> stringResource(R.string.BackupStatus__status_device_has_low_battery)
         RestoreStatus.NOT_ENOUGH_DISK_SPACE -> null
         RestoreStatus.FINISHED -> this.totalToRestoreThisRun.toUnitString()
-        RestoreStatus.NONE -> throw IllegalStateException()
+        RestoreStatus.NONE,
+        RestoreStatus.LOCAL_RESTORE_DIRECTORY_UNAVAILABLE -> throw IllegalStateException()
       }
     }
 

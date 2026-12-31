@@ -10,8 +10,8 @@ import android.content.Intent
 import android.net.Uri
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
+import org.signal.core.util.AppForegroundObserver
 import org.thoughtcrime.securesms.service.KeyCachingService
-import org.thoughtcrime.securesms.util.AppForegroundObserver
 import java.util.concurrent.atomic.AtomicReference
 
 /** Something that the user has to decide before the host does what a plugin asks for. */

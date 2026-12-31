@@ -20,11 +20,6 @@ message ProvisioningAddress {
   optional string address = 1;
 }
 
-message ProvisionEnvelope {
-  optional bytes publicKey = 1;
-  optional bytes body = 2; // Encrypted ProvisionMessage
-}
-
 message ProvisionMessage {
   optional bytes aciIdentityKeyPublic = 1;
   optional bytes aciIdentityKeyPrivate = 2;
@@ -38,13 +33,14 @@ message ProvisionMessage {
   optional bytes profileKey = 6;
   optional bool readReceipts = 7;
   optional uint32 provisioningVersion = 9;
-  optional bytes masterKey = 13; // Deprecated, but required by linked devices
+  reserved /*masterKey*/ 13; // Deprecated in favor of accountEntropyPool
   optional bytes ephemeralBackupKey = 14; // 32 bytes
   optional string accountEntropyPool = 15;
   optional bytes mediaRootBackupKey = 16; // 32-bytes
   optional bytes aciBinary = 17; // 16-byte UUID
   optional bytes pniBinary = 18; // 16-byte UUID
-  // NEXT ID: 19
+  optional bytes authCredentialSalt = 19; // 16-bytes
+  // NEXT ID: 20
 }
 
 enum ProvisioningVersion {

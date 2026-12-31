@@ -33,7 +33,7 @@ public class SignalSessionCipher {
     }
   }
 
-  public byte[] decrypt(PreKeySignalMessage ciphertext) throws DuplicateMessageException, LegacyMessageException, InvalidMessageException, InvalidKeyIdException, InvalidKeyException, org.signal.libsignal.protocol.UntrustedIdentityException {
+  public byte[] decrypt(PreKeySignalMessage ciphertext) throws DuplicateMessageException, LegacyMessageException, InvalidMessageException, InvalidKeyIdException, InvalidKeyException, InvalidVersionException, org.signal.libsignal.protocol.UntrustedIdentityException {
     try (SignalSessionLock.Lock unused = lock.acquire()) {
       return cipher.decrypt(ciphertext);
     }
@@ -45,13 +45,17 @@ public class SignalSessionCipher {
     }
   }
 
-  public int getRemoteRegistrationId() {
+  public int getRemoteRegistrationId() throws NoSessionException {
     try (SignalSessionLock.Lock unused = lock.acquire()) {
-      return cipher.getRemoteRegistrationId();
+      try {
+        return cipher.getRemoteRegistrationId();
+      } catch (IllegalStateException e) {
+        throw new NoSessionException(e.getMessage());
+      }
     }
   }
 
-  public int getSessionVersion() {
+  public int getSessionVersion() throws NoSessionException {
     try (SignalSessionLock.Lock unused = lock.acquire()) {
       return cipher.getSessionVersion();
     }

@@ -3,10 +3,10 @@ package org.thoughtcrime.securesms.webrtc.audio
 import android.net.Uri
 import android.os.Parcel
 import android.os.Parcelable
+import org.signal.core.models.recipients.RecipientId
+import org.signal.core.util.ParcelUtil
 import org.signal.core.util.readParcelableCompat
 import org.signal.core.util.readSerializableCompat
-import org.thoughtcrime.securesms.recipients.RecipientId
-import org.thoughtcrime.securesms.util.ParcelUtil
 
 /**
  * Commands that can be issued to [SignalAudioManager] to perform various tasks.
@@ -20,10 +20,14 @@ sealed class AudioManagerCommand : Parcelable {
   override fun writeToParcel(parcel: Parcel, flags: Int) = Unit
   override fun describeContents(): Int = 0
 
-  class Initialize : AudioManagerCommand() {
+  class Initialize(val usesTelecom: Boolean = false) : AudioManagerCommand() {
+    override fun writeToParcel(parcel: Parcel, flags: Int) {
+      ParcelUtil.writeBoolean(parcel, usesTelecom)
+    }
+
     companion object {
       @JvmField
-      val CREATOR: Parcelable.Creator<Initialize> = ParcelCheat { Initialize() }
+      val CREATOR: Parcelable.Creator<Initialize> = ParcelCheat { Initialize(ParcelUtil.readBoolean(it)) }
     }
   }
 
@@ -55,6 +59,17 @@ sealed class AudioManagerCommand : Parcelable {
     companion object {
       @JvmField
       val CREATOR: Parcelable.Creator<SilenceIncomingRinger> = ParcelCheat { SilenceIncomingRinger() }
+    }
+  }
+
+  class PrepareForAccept(val waitForBluetooth: Boolean = false) : AudioManagerCommand() {
+    override fun writeToParcel(parcel: Parcel, flags: Int) {
+      ParcelUtil.writeBoolean(parcel, waitForBluetooth)
+    }
+
+    companion object {
+      @JvmField
+      val CREATOR: Parcelable.Creator<PrepareForAccept> = ParcelCheat { PrepareForAccept(ParcelUtil.readBoolean(it)) }
     }
   }
 
@@ -111,6 +126,17 @@ sealed class AudioManagerCommand : Parcelable {
           clearUserEarpieceSelection = ParcelUtil.readBoolean(parcel)
         )
       }
+    }
+  }
+
+  class SetMicrophoneMute(val muted: Boolean) : AudioManagerCommand() {
+    override fun writeToParcel(parcel: Parcel, flags: Int) {
+      ParcelUtil.writeBoolean(parcel, muted)
+    }
+
+    companion object {
+      @JvmField
+      val CREATOR: Parcelable.Creator<SetMicrophoneMute> = ParcelCheat { SetMicrophoneMute(ParcelUtil.readBoolean(it)) }
     }
   }
 

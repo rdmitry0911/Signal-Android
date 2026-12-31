@@ -70,10 +70,10 @@ public final class GroupsV2Operations_decrypt_change_Test {
 
   @Test
   public void ensure_GroupV2Operations_decryptChange_knows_about_all_fields_of_DecryptedGroupChange() {
-    int maxFieldFound = getMaxDeclaredFieldNumber(DecryptedGroupChange.class);
+    int maxFieldFound = getMaxDeclaredFieldNumber(DecryptedGroupChange.class, ProtobufTestUtils.IGNORED_DECRYPTED_GROUP_CHANGE_TAGS);
 
     assertEquals("GroupV2Operations#decryptChange and its tests need updating to account for new fields on " + DecryptedGroupChange.class.getName(),
-                 27,
+                 28,
                  maxFieldFound);
   }
 
@@ -540,6 +540,16 @@ public final class GroupsV2Operations_decrypt_change_Test {
 
     DecryptedGroupChange.Builder expectedDecryptedChange = new DecryptedGroupChange.Builder()
         .newMemberLabelAccess(AccessControl.AccessRequired.ADMINISTRATOR);
+
+    assertDecryption(encryptedChange, expectedDecryptedChange);
+  }
+
+  @Test
+  public void can_pass_through_terminate_group_field_28() {
+    GroupChange.Actions.Builder encryptedChange = groupOperations.createTerminateGroup(false);
+
+    DecryptedGroupChange.Builder expectedDecryptedChange = new DecryptedGroupChange.Builder()
+        .terminateGroup(true);
 
     assertDecryption(encryptedChange, expectedDecryptedChange);
   }

@@ -1,43 +1,25 @@
 package org.thoughtcrime.securesms.storage
 
-import io.mockk.every
-import io.mockk.mockkObject
-import io.mockk.unmockkObject
 import okio.ByteString
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Test
 import org.signal.core.models.ServiceId.ACI
 import org.signal.core.models.ServiceId.ACI.Companion.parseOrThrow
 import org.thoughtcrime.securesms.storage.StorageSyncHelper.findIdDifference
+import org.thoughtcrime.securesms.storage.StorageSyncHelper.profileFieldsChanged
 import org.thoughtcrime.securesms.storage.StorageSyncHelper.profileKeyChanged
 import org.thoughtcrime.securesms.testutil.TestHelpers
-import org.thoughtcrime.securesms.util.RemoteConfig
 import org.whispersystems.signalservice.api.storage.SignalContactRecord
 import org.whispersystems.signalservice.api.storage.SignalRecord
 import org.whispersystems.signalservice.api.storage.StorageId
 import org.whispersystems.signalservice.internal.storage.protos.ContactRecord
-import kotlin.time.Duration.Companion.days
 
 class StorageSyncHelperTest {
-  @Before
-  fun setup() {
-    mockkObject(RemoteConfig)
-  }
-
-  @After
-  fun tearDown() {
-    unmockkObject(RemoteConfig)
-  }
-
   @Test
   fun findIdDifference_allOverlap() {
-    every { RemoteConfig.messageQueueTime } returns 45.days.inWholeMilliseconds
-
     val result = findIdDifference(keyListOf(1, 2, 3), keyListOf(1, 2, 3))
     assertTrue(result.localOnlyIds.isEmpty())
     assertTrue(result.remoteOnlyIds.isEmpty())
@@ -46,8 +28,6 @@ class StorageSyncHelperTest {
 
   @Test
   fun findIdDifference_noOverlap() {
-    every { RemoteConfig.messageQueueTime } returns 45.days.inWholeMilliseconds
-
     val result = findIdDifference(keyListOf(1, 2, 3), keyListOf(4, 5, 6))
     TestHelpers.assertContentsEqual(keyListOf(1, 2, 3), result.remoteOnlyIds)
     TestHelpers.assertContentsEqual(keyListOf(4, 5, 6), result.localOnlyIds)
@@ -56,8 +36,6 @@ class StorageSyncHelperTest {
 
   @Test
   fun findIdDifference_someOverlap() {
-    every { RemoteConfig.messageQueueTime } returns 45.days.inWholeMilliseconds
-
     val result = findIdDifference(keyListOf(1, 2, 3), keyListOf(2, 3, 4))
     TestHelpers.assertContentsEqual(keyListOf(1), result.remoteOnlyIds)
     TestHelpers.assertContentsEqual(keyListOf(4), result.localOnlyIds)
@@ -66,8 +44,6 @@ class StorageSyncHelperTest {
 
   @Test
   fun findIdDifference_typeMismatch_allOverlap() {
-    every { RemoteConfig.messageQueueTime } returns 45.days.inWholeMilliseconds
-
     val result = findIdDifference(
       keyListOf(
         mapOf(
@@ -90,8 +66,6 @@ class StorageSyncHelperTest {
 
   @Test
   fun findIdDifference_typeMismatch_someOverlap() {
-    every { RemoteConfig.messageQueueTime } returns 45.days.inWholeMilliseconds
-
     val result = findIdDifference(
       keyListOf(
         mapOf(
@@ -116,8 +90,6 @@ class StorageSyncHelperTest {
 
   @Test
   fun test_ContactUpdate_equals_sameProfileKeys() {
-    every { RemoteConfig.messageQueueTime } returns 45.days.inWholeMilliseconds
-
     val profileKey = ByteArray(32)
     val profileKeyCopy = profileKey.clone()
 
@@ -135,8 +107,6 @@ class StorageSyncHelperTest {
 
   @Test
   fun test_ContactUpdate_equals_differentProfileKeys() {
-    every { RemoteConfig.messageQueueTime } returns 45.days.inWholeMilliseconds
-
     val profileKey = ByteArray(32)
     val profileKeyCopy = profileKey.clone()
     profileKeyCopy[0] = 1
@@ -153,6 +123,38 @@ class StorageSyncHelperTest {
     assertTrue(profileKeyChanged(update(signalContactA, signalContactB)))
   }
 
+  @Test
+  fun `profile fields are unchanged when only unrelated fields differ`() {
+    val old = contactRecord(contactBuilder(ACI_A, E164_A, "a").familyName("b"))
+    val new = contactRecord(contactBuilder(ACI_A, E164_A, "a").familyName("b").blocked(true).systemGivenName("c"))
+
+    assertFalse(profileFieldsChanged(update(old, new)))
+  }
+
+  @Test
+  fun `profile fields are changed when the given name differs`() {
+    val old = contactRecord(contactBuilder(ACI_A, E164_A, "a"))
+    val new = contactRecord(contactBuilder(ACI_A, E164_A, "b"))
+
+    assertTrue(profileFieldsChanged(update(old, new)))
+  }
+
+  @Test
+  fun `profile fields are changed when the family name differs`() {
+    val old = contactRecord(contactBuilder(ACI_A, E164_A, "a").familyName("b"))
+    val new = contactRecord(contactBuilder(ACI_A, E164_A, "a").familyName("c"))
+
+    assertTrue(profileFieldsChanged(update(old, new)))
+  }
+
+  @Test
+  fun `profile fields are changed when the profile key differs`() {
+    val old = contactRecord(contactBuilder(ACI_A, E164_A, "a").profileKey(ByteString.of(*ByteArray(32))))
+    val new = contactRecord(contactBuilder(ACI_A, E164_A, "a").profileKey(ByteString.of(*ByteArray(32) { 1 })))
+
+    assertTrue(profileFieldsChanged(update(old, new)))
+  }
+
   companion object {
     private val ACI_A = parseOrThrow("ebef429e-695e-4f51-bcc4-526a60ac68c7")
 
@@ -165,6 +167,10 @@ class StorageSyncHelperTest {
         .aciBinary(aci.toByteString())
         .e164(e164)
         .givenName(profileName)
+    }
+
+    private fun contactRecord(builder: ContactRecord.Builder): SignalContactRecord {
+      return SignalContactRecord(StorageId.forContact(TestHelpers.byteArray(1)), builder.build())
     }
 
     private fun <E : SignalRecord<*>> update(oldRecord: E, newRecord: E): StorageRecordUpdate<E> {

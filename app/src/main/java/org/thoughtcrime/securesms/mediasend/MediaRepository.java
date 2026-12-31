@@ -9,29 +9,25 @@ import android.provider.MediaStore;
 import android.provider.MediaStore.Images;
 import android.provider.MediaStore.Video;
 import android.provider.OpenableColumns;
-import kotlin.Pair;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 
-import com.annimon.stream.Stream;
-
-import org.signal.core.util.concurrent.SignalExecutors;
-import org.signal.core.util.logging.Log;
-import org.thoughtcrime.securesms.R;
+import org.signal.core.database.SqlUtil;
 import org.signal.core.models.media.Media;
 import org.signal.core.models.media.MediaFolder;
 import org.signal.core.models.media.TransformProperties;
+import org.signal.core.ui.util.StorageUtil;
+import org.signal.core.util.Stopwatch;
+import org.signal.core.util.concurrent.SignalExecutors;
+import org.signal.core.util.logging.Log;
+import org.thoughtcrime.securesms.R;
 import org.thoughtcrime.securesms.dependencies.AppDependencies;
 import org.thoughtcrime.securesms.keyvalue.SignalStore;
 import org.thoughtcrime.securesms.mms.PartAuthority;
 import org.thoughtcrime.securesms.util.MediaUtil;
-import org.signal.core.util.SqlUtil;
-import org.signal.core.util.Stopwatch;
-import org.signal.core.ui.util.StorageUtil;
-import org.signal.core.util.Util;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -46,7 +42,7 @@ import java.util.stream.Collectors;
 
 import io.reactivex.rxjava3.core.Single;
 import io.reactivex.rxjava3.schedulers.Schedulers;
-import kotlin.collections.MapsKt;
+import kotlin.Pair;
 
 /**
  * Handles the retrieval of media present on the user's device.
@@ -62,13 +58,17 @@ public class MediaRepository {
    * Retrieves a list of folders that contain media.
    */
   public void getFolders(@NonNull Context context, @NonNull Callback<List<MediaFolder>> callback) {
+    SignalExecutors.BOUNDED.execute(() -> callback.onComplete(getFoldersSync(context)));
+  }
+
+  @WorkerThread
+  public @NonNull List<MediaFolder> getFoldersSync(@NonNull Context context) {
     if (!StorageUtil.canReadAnyFromMediaStore()) {
       Log.w(TAG, "No storage permissions!", new Throwable());
-      callback.onComplete(Collections.emptyList());
-      return;
+      return Collections.emptyList();
     }
 
-    SignalExecutors.BOUNDED.execute(() -> callback.onComplete(getFolders(context)));
+    return getFolders(context);
   }
 
   /**
@@ -94,13 +94,17 @@ public class MediaRepository {
    * Retrieves a list of media items (images and videos) that are present int he specified bucket.
    */
   public void getMediaInBucket(@NonNull Context context, @NonNull String bucketId, @NonNull Callback<List<Media>> callback) {
+    SignalExecutors.BOUNDED.execute(() -> callback.onComplete(getMediaInBucketSync(context, bucketId)));
+  }
+
+  @WorkerThread
+  private @NonNull List<Media> getMediaInBucketSync(@NonNull Context context, @NonNull String bucketId) {
     if (!StorageUtil.canReadAnyFromMediaStore()) {
       Log.w(TAG, "No storage permissions!", new Throwable());
-      callback.onComplete(Collections.emptyList());
-      return;
+      return Collections.emptyList();
     }
 
-    SignalExecutors.BOUNDED.execute(() -> callback.onComplete(getMediaInBucket(context, bucketId)));
+    return getMediaInBucket(context, bucketId);
   }
 
   /**
@@ -108,7 +112,7 @@ public class MediaRepository {
    * much data as we have, like width/height.
    */
   public void getPopulatedMedia(@NonNull Context context, @NonNull List<Media> media, @NonNull Callback<List<Media>> callback) {
-    if (Stream.of(media).allMatch(this::isPopulated)) {
+    if (media.stream().allMatch(this::isPopulated)) {
       callback.onComplete(media);
       return;
     }
@@ -141,8 +145,9 @@ public class MediaRepository {
     SignalExecutors.BOUNDED.execute(() -> callback.onComplete(transformMediaSync(context, currentMedia, modelsToTransform)));
   }
 
+  @VisibleForTesting
   @WorkerThread
-  private @NonNull List<MediaFolder> getFolders(@NonNull Context context) {
+  @NonNull List<MediaFolder> getFolders(@NonNull Context context) {
     FolderResult imageFolders       = getFolders(context, Images.Media.EXTERNAL_CONTENT_URI);
     FolderResult videoFolders       = getFolders(context, Video.Media.EXTERNAL_CONTENT_URI);
     Map<String, FolderData> folders = new HashMap<>(imageFolders.getFolderData());
@@ -157,20 +162,19 @@ public class MediaRepository {
 
     String            cameraBucketId = imageFolders.getCameraBucketId() != null ? imageFolders.getCameraBucketId() : videoFolders.getCameraBucketId();
     FolderData        cameraFolder   = cameraBucketId != null ? folders.remove(cameraBucketId) : null;
-    List<MediaFolder> mediaFolders   = Stream.of(folders.values())
-                                             .filter(folder -> folder.getTitle() != null)
-                                             .map(folder -> new MediaFolder(folder.getThumbnail(),
+    List<MediaFolder> mediaFolders   = folders.values().stream()
+                                              .filter(folder -> folder.getTitle() != null)
+                                              .map(folder -> new MediaFolder(folder.getThumbnail(),
                                                                             folder.getTitle(),
                                                                             folder.getCount(),
                                                                             folder.getBucketId(),
                                                                             MediaFolder.FolderType.NORMAL))
-                                             .sorted((o1, o2) -> o1.getTitle().toLowerCase().compareTo(o2.getTitle().toLowerCase()))
-                                             .toList();
+                                              .sorted((o1, o2) -> o1.getTitle().toLowerCase().compareTo(o2.getTitle().toLowerCase())).collect(Collectors.toList());
 
     Uri allMediaThumbnail = imageFolders.getThumbnailTimestamp() > videoFolders.getThumbnailTimestamp() ? imageFolders.getThumbnail() : videoFolders.getThumbnail();
 
     if (allMediaThumbnail != null) {
-      int allMediaCount = Stream.of(mediaFolders).reduce(0, (count, folder) -> count + folder.getItemCount());
+      int allMediaCount = mediaFolders.stream().reduce(0, (count, folder) -> count + folder.getItemCount(), Integer::sum);
 
       if (cameraFolder != null) {
         allMediaCount += cameraFolder.getCount();
@@ -188,38 +192,53 @@ public class MediaRepository {
 
   @WorkerThread
   private @NonNull FolderResult getFolders(@NonNull Context context, @NonNull Uri contentUri) {
-    String                  cameraBucketId     = null;
-    Uri                     globalThumbnail    = null;
+    long                    globalThumbnailId  = -1;
     long                    thumbnailTimestamp = 0;
     Map<String, FolderData> folders            = new HashMap<>();
 
     String[] projection = new String[] { Images.Media._ID, Images.Media.BUCKET_ID, Images.Media.BUCKET_DISPLAY_NAME, Images.Media.DATE_MODIFIED };
     String   selection  = isNotPending() + " AND " + Images.Media.MIME_TYPE + " NOT LIKE ?";
     String[] args       = SqlUtil.buildArgs("%image/svg%");
-    String   sortBy     = Images.Media.BUCKET_DISPLAY_NAME + " COLLATE NOCASE ASC, " + Images.Media.DATE_MODIFIED + " DESC";
 
-    try (Cursor cursor = context.getContentResolver().query(contentUri, projection, selection, args, sortBy)) {
-      while (cursor != null && cursor.moveToNext()) {
-        long       rowId     = cursor.getLong(cursor.getColumnIndexOrThrow(projection[0]));
-        Uri        thumbnail = ContentUris.withAppendedId(contentUri, rowId);
-        String     bucketId  = cursor.getString(cursor.getColumnIndexOrThrow(projection[1]));
-        String     title     = cursor.getString(cursor.getColumnIndexOrThrow(projection[2]));
-        long       timestamp = cursor.getLong(cursor.getColumnIndexOrThrow(projection[3]));
-        FolderData folder    = Util.getOrDefault(folders, bucketId, new FolderData(thumbnail, localizeTitle(context, title), bucketId));
+    try (Cursor cursor = context.getContentResolver().query(contentUri, projection, selection, args, null)) {
+      if (cursor != null) {
+        int idColumn        = cursor.getColumnIndexOrThrow(projection[0]);
+        int bucketIdColumn  = cursor.getColumnIndexOrThrow(projection[1]);
+        int titleColumn     = cursor.getColumnIndexOrThrow(projection[2]);
+        int timestampColumn = cursor.getColumnIndexOrThrow(projection[3]);
 
-        folder.incrementCount();
-        folders.put(bucketId, folder);
+        while (cursor.moveToNext()) {
+          long       rowId     = cursor.getLong(idColumn);
+          String     bucketId  = cursor.getString(bucketIdColumn);
+          long       timestamp = cursor.getLong(timestampColumn);
+          FolderData folder    = folders.get(bucketId);
 
-        if (cameraBucketId == null && CAMERA.equals(title)) {
-          cameraBucketId = bucketId;
-        }
+          if (folder == null) {
+            String title = cursor.getString(titleColumn);
+            folder = new FolderData(contentUri, localizeTitle(context, title), bucketId, CAMERA.equals(title));
+            folders.put(bucketId, folder);
+          }
 
-        if (timestamp > thumbnailTimestamp) {
-          globalThumbnail    = thumbnail;
-          thumbnailTimestamp = timestamp;
+          folder.incrementCount();
+          folder.replaceThumbnailIfNewest(rowId, timestamp);
+
+          if (timestamp > thumbnailTimestamp) {
+            globalThumbnailId  = rowId;
+            thumbnailTimestamp = timestamp;
+          }
         }
       }
     }
+
+    FolderData cameraFolder = null;
+    for (FolderData folder : folders.values()) {
+      if (folder.isCamera() && (cameraFolder == null || folder.getThumbnailTimestamp() > cameraFolder.getThumbnailTimestamp())) {
+        cameraFolder = folder;
+      }
+    }
+
+    String cameraBucketId  = cameraFolder != null ? cameraFolder.getBucketId() : null;
+    Uri    globalThumbnail = globalThumbnailId != -1 ? ContentUris.withAppendedId(contentUri, globalThumbnailId) : null;
 
     return new FolderResult(cameraBucketId, globalThumbnail, thumbnailTimestamp, folders);
   }
@@ -382,7 +401,7 @@ public class MediaRepository {
       height = dimens.getSecond();
     }
 
-    return new Media(media.getUri(), media.getContentType(), media.getDate(), width, height, size, 0, media.isBorderless(), media.isVideoGif(), media.getBucketId(), media.getCaption(), null, null);
+    return new Media(media.getUri(), media.getContentType(), media.getDate(), width, height, size, media.getDuration(), media.isBorderless(), media.isVideoGif(), media.getBucketId(), media.getCaption(), null, null);
   }
 
   private Media getContentResolverPopulatedMedia(@NonNull Context context, @NonNull Media media) throws IOException {
@@ -409,7 +428,7 @@ public class MediaRepository {
       height = dimens.getSecond();
     }
 
-    return new Media(media.getUri(), media.getContentType(), media.getDate(), width, height, size, 0, media.isBorderless(), media.isVideoGif(), media.getBucketId(), media.getCaption(), null, null);
+    return new Media(media.getUri(), media.getContentType(), media.getDate(), width, height, size, media.getDuration(), media.isBorderless(), media.isVideoGif(), media.getBucketId(), media.getCaption(), null, null);
   }
 
   @VisibleForTesting
@@ -466,20 +485,32 @@ public class MediaRepository {
   }
 
   private static class FolderData {
-    private final Uri    thumbnail;
-    private final String title;
-    private final String bucketId;
+    private final Uri     contentUri;
+    private final String  title;
+    private final String  bucketId;
+    private final boolean isCamera;
 
-    private int count;
+    private int  count;
+    private long thumbnailId        = -1;
+    private long thumbnailTimestamp = Long.MIN_VALUE;
 
-    private FolderData(Uri thumbnail, String title, String bucketId) {
-      this.thumbnail = thumbnail;
-      this.title     = title;
-      this.bucketId  = bucketId;
+    private FolderData(Uri contentUri, String title, String bucketId, boolean isCamera) {
+      this.contentUri = contentUri;
+      this.title      = title;
+      this.bucketId   = bucketId;
+      this.isCamera   = isCamera;
     }
 
     Uri getThumbnail() {
-      return thumbnail;
+      return ContentUris.withAppendedId(contentUri, thumbnailId);
+    }
+
+    long getThumbnailTimestamp() {
+      return thumbnailTimestamp;
+    }
+
+    boolean isCamera() {
+      return isCamera;
     }
 
     String getTitle() {
@@ -492,6 +523,13 @@ public class MediaRepository {
 
     int getCount() {
       return count;
+    }
+
+    void replaceThumbnailIfNewest(long rowId, long timestamp) {
+      if (thumbnailId == -1 || timestamp > thumbnailTimestamp) {
+        thumbnailId        = rowId;
+        thumbnailTimestamp = timestamp;
+      }
     }
 
     void incrementCount() {

@@ -80,18 +80,6 @@ class V2ConversationItemMediaViewHolder<Model : MappingModel<Model>>(
     }
 
     binding.quoteStub.visibility = View.VISIBLE
-    quoteView.setQuote(
-      conversationContext.requestManager,
-      quote.id,
-      Recipient.live(quote.author).get(),
-      quote.displayText,
-      quote.isOriginalMissing,
-      quote.attachment,
-      if (conversationMessage.messageRecord.isStoryReaction()) conversationMessage.messageRecord.body else null,
-      quote.quoteType,
-      false,
-      conversationMessage.quoteMemberLabel
-    )
 
     quoteView.setMessageType(
       when {
@@ -100,6 +88,20 @@ class V2ConversationItemMediaViewHolder<Model : MappingModel<Model>>(
         binding.textBridge.isIncoming -> QuoteView.MessageType.INCOMING
         else -> QuoteView.MessageType.OUTGOING
       }
+    )
+
+    quoteView.setQuote(
+      conversationContext.requestManager,
+      quote.id,
+      Recipient.live(quote.author).get(),
+      quote.displayText,
+      quote.missingState,
+      quote.attachment,
+      if (conversationMessage.messageRecord.isStoryReaction()) conversationMessage.messageRecord.body else null,
+      quote.quoteType,
+      false,
+      conversationMessage.quoteMemberLabel,
+      quote.groupRecipientId?.let { Recipient.live(it).get() }
     )
 
     quoteView.setWallpaperEnabled(conversationContext.hasWallpaper())

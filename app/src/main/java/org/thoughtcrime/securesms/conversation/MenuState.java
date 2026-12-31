@@ -2,13 +2,16 @@ package org.thoughtcrime.securesms.conversation;
 
 import androidx.annotation.NonNull;
 
+import org.signal.remoteconfig.RemoteConfig;
+
+import org.thoughtcrime.securesms.conversation.mutiselect.MultiselectCollection;
 import org.thoughtcrime.securesms.conversation.mutiselect.MultiselectPart;
 import org.thoughtcrime.securesms.database.model.MmsMessageRecord;
 import org.thoughtcrime.securesms.database.model.MessageRecord;
 import org.thoughtcrime.securesms.recipients.Recipient;
+import org.thoughtcrime.securesms.keyvalue.SignalStore;
 import org.thoughtcrime.securesms.util.MessageRecordUtil;
 import org.thoughtcrime.securesms.util.MessageConstraintsUtil;
-import org.thoughtcrime.securesms.util.RemoteConfig;
 
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -19,6 +22,7 @@ public final class MenuState {
 
   private final boolean forward;
   private final boolean reply;
+  private final boolean replyPrivately;
   private final boolean details;
   private final boolean saveAttachment;
   private final boolean resend;
@@ -30,21 +34,28 @@ public final class MenuState {
   private final boolean pollTerminate;
   private final boolean pinMessage;
   private final boolean unpinMessage;
+  private final boolean starMessage;
+  private final boolean unstarMessage;
+  private final boolean viewStickerPack;
 
   private MenuState(@NonNull Builder builder) {
-    forward        = builder.forward;
-    reply          = builder.reply;
-    details        = builder.details;
-    saveAttachment = builder.saveAttachment;
-    resend         = builder.resend;
-    copy           = builder.copy;
-    delete         = builder.delete;
-    reactions      = builder.reactions;
-    paymentDetails = builder.paymentDetails;
-    edit           = builder.edit;
-    pollTerminate  = builder.pollTerminate;
-    pinMessage     = builder.pinMessage;
-    unpinMessage   = builder.unpinMessage;
+    forward         = builder.forward;
+    reply           = builder.reply;
+    replyPrivately  = builder.replyPrivately;
+    details         = builder.details;
+    saveAttachment  = builder.saveAttachment;
+    resend          = builder.resend;
+    copy            = builder.copy;
+    delete          = builder.delete;
+    reactions       = builder.reactions;
+    paymentDetails  = builder.paymentDetails;
+    edit            = builder.edit;
+    pollTerminate   = builder.pollTerminate;
+    pinMessage      = builder.pinMessage;
+    unpinMessage    = builder.unpinMessage;
+    starMessage     = builder.starMessage;
+    unstarMessage   = builder.unstarMessage;
+    viewStickerPack = builder.viewStickerPack;
   }
 
   public boolean shouldShowForwardAction() {
@@ -53,6 +64,10 @@ public final class MenuState {
 
   public boolean shouldShowReplyAction() {
     return reply;
+  }
+
+  public boolean shouldShowReplyPrivatelyAction() {
+    return replyPrivately;
   }
 
   public boolean shouldShowDetailsAction() {
@@ -99,6 +114,18 @@ public final class MenuState {
     return unpinMessage;
   }
 
+  public boolean shouldShowStarMessage() {
+    return starMessage;
+  }
+
+  public boolean shouldShowUnstarMessage() {
+    return unstarMessage;
+  }
+
+  public boolean shouldShowViewStickerPackAction() {
+    return viewStickerPack;
+  }
+
   public static MenuState getMenuState(@NonNull Recipient conversationRecipient,
                                        @NonNull Set<MultiselectPart> selectedParts,
                                        boolean shouldShowMessageRequest,
@@ -121,6 +148,8 @@ public final class MenuState {
     boolean hasPollTerminate = false;
     boolean canPinMessage    = false;
     boolean canUnpinMessage  = false;
+    boolean canStarMessage   = false;
+    boolean canUnstarMessage = false;
 
     for (MultiselectPart part : selectedParts) {
       MessageRecord messageRecord = part.getMessageRecord();
@@ -171,12 +200,20 @@ public final class MenuState {
         hasPollTerminate = true;
       }
 
-      if (RemoteConfig.sendPinnedMessages() && !messageRecord.isPending() && messageRecord.getPinnedUntil() == 0 && !conversationRecipient.isReleaseNotes() && canEditGroupInfo && !hasGift) {
+      if (!messageRecord.isPending() && messageRecord.getPinnedUntil() == 0 && !conversationRecipient.isReleaseNotes() && canEditGroupInfo && !hasGift && !conversationRecipient.isInactiveGroup()) {
         canPinMessage = true;
       }
 
-      if (RemoteConfig.sendPinnedMessages() && messageRecord.getPinnedUntil() != 0 && !conversationRecipient.isReleaseNotes() && canEditGroupInfo && !hasGift) {
+      if (messageRecord.getPinnedUntil() != 0 && !conversationRecipient.isReleaseNotes() && canEditGroupInfo && !hasGift && !conversationRecipient.isInactiveGroup()) {
         canUnpinMessage = true;
+      }
+
+      if (SignalStore.labs().getStarredMessages() && !messageRecord.isUpdate() && !messageRecord.isRemoteDelete() && !messageRecord.isStarred()) {
+        canStarMessage = true;
+      }
+
+      if (SignalStore.labs().getStarredMessages() && messageRecord.isStarred()) {
+        canUnstarMessage = true;
       }
     }
 
@@ -198,13 +235,17 @@ public final class MenuState {
     if (uniqueRecords > 1) {
       builder.shouldShowForwardAction(shouldShowForwardAction)
              .shouldShowReplyAction(false)
+             .shouldShowReplyPrivatelyAction(false)
              .shouldShowDetailsAction(false)
              .shouldShowSaveAttachmentAction(false)
              .shouldShowResendAction(false)
              .shouldShowEdit(false)
              .shouldShowPollTerminate(false)
              .shouldShowPinMessage(false)
-             .shouldShowUnpinMessage(false);
+             .shouldShowUnpinMessage(false)
+             .shouldShowStarMessage(false)
+             .shouldShowUnstarMessage(false)
+             .shouldShowViewStickerPack(false);
     } else {
       MultiselectPart multiSelectRecord = selectedParts.iterator().next();
 
@@ -222,30 +263,36 @@ public final class MenuState {
                                              ((MmsMessageRecord)messageRecord).getSlideDeck().getStickerSlide() == null)
              .shouldShowForwardAction(shouldShowForwardAction)
              .shouldShowDetailsAction(!actionMessage && !conversationRecipient.isReleaseNotes())
-             .shouldShowReplyAction(canReplyToMessage(conversationRecipient, actionMessage, messageRecord, shouldShowMessageRequest, isNonAdminInAnnouncementGroup));
+             .shouldShowReplyAction(canReplyToMessage(conversationRecipient, actionMessage, messageRecord, shouldShowMessageRequest, isNonAdminInAnnouncementGroup))
+             .shouldShowReplyPrivatelyAction(canReplyPrivately(conversationRecipient, actionMessage, messageRecord, shouldShowMessageRequest))
+             .shouldShowViewStickerPack(!remoteDelete && MessageRecordUtil.hasSticker(messageRecord));
 
       builder.shouldShowEdit(!actionMessage &&
                              hasText &&
                              !multiSelectRecord.getConversationMessage().getOriginalMessage().isFailed() &&
                              !hasPoll &&
+                             !MessageRecordUtil.hasUndownloadedTextSlide(multiSelectRecord.getConversationMessage().getOriginalMessage()) &&
                              MessageConstraintsUtil.isValidEditMessageSend(multiSelectRecord.getConversationMessage().getOriginalMessage(), System.currentTimeMillis()));
     }
 
     return builder.shouldShowCopyAction(!actionMessage && !remoteDelete && hasText && !hasGift && !hasPayment && !hasPoll)
                   .shouldShowDeleteAction(!hasInMemory && onlyContainsCompleteMessages(selectedParts))
-                  .shouldShowReactions(!conversationRecipient.isReleaseNotes())
-                  .shouldShowPaymentDetails(hasPayment)
+                  .shouldShowReactions(!conversationRecipient.isReleaseNotes() && !conversationRecipient.isInactiveGroup())
+                  .shouldShowPaymentDetails(hasPayment && SignalStore.account().isPrimaryDevice())
                   .shouldShowPollTerminate(hasPollTerminate)
                   .shouldShowPinMessage(canPinMessage)
                   .shouldShowUnpinMessage(canUnpinMessage)
+                  .shouldShowStarMessage(canStarMessage)
+                  .shouldShowUnstarMessage(canUnstarMessage)
                   .build();
   }
 
   private static boolean onlyContainsCompleteMessages(@NonNull Set<MultiselectPart> multiselectParts) {
     return multiselectParts.stream()
-                           .map(MultiselectPart::getConversationMessage)
-                           .map(ConversationMessage::getMultiselectCollection)
-                           .allMatch(collection -> multiselectParts.containsAll(collection.toSet()));
+                           .allMatch(part -> {
+                             MultiselectCollection collection = part.getConversationMessage().getMultiselectCollection();
+                             return part instanceof MultiselectPart.Update || multiselectParts.containsAll(collection.toSet());
+                           });
   }
 
   public static boolean canReplyToMessage(@NonNull Recipient conversationRecipient,
@@ -266,6 +313,26 @@ public final class MenuState {
            !conversationRecipient.isReleaseNotes();
   }
 
+  public static boolean canReplyPrivately(@NonNull Recipient conversationRecipient,
+                                          boolean actionMessage,
+                                          @NonNull MessageRecord messageRecord,
+                                          boolean isDisplayingMessageRequest)
+  {
+    Recipient author = messageRecord.getFromRecipient();
+
+    return RemoteConfig.replyPrivately() &&
+           conversationRecipient.isPushGroup() &&
+           !actionMessage &&
+           !messageRecord.isOutgoing() &&
+           !messageRecord.isRemoteDelete() &&
+           !messageRecord.isPending() &&
+           !messageRecord.isFailed() &&
+           !isDisplayingMessageRequest &&
+           messageRecord.isSecure() &&
+           !author.isSelf() &&
+           !author.isBlocked();
+  }
+
   public static boolean isActionMessage(@NonNull MessageRecord messageRecord) {
     return messageRecord.isInMemoryMessageRecord() || messageRecord.isUpdate();
   }
@@ -274,6 +341,7 @@ public final class MenuState {
 
     private boolean forward;
     private boolean reply;
+    private boolean replyPrivately;
     private boolean details;
     private boolean saveAttachment;
     private boolean resend;
@@ -285,6 +353,9 @@ public final class MenuState {
     private boolean pollTerminate;
     private boolean pinMessage;
     private boolean unpinMessage;
+    private boolean starMessage;
+    private boolean unstarMessage;
+    private boolean viewStickerPack;
 
     @NonNull Builder shouldShowForwardAction(boolean forward) {
       this.forward = forward;
@@ -293,6 +364,11 @@ public final class MenuState {
 
     @NonNull Builder shouldShowReplyAction(boolean reply) {
       this.reply = reply;
+      return this;
+    }
+
+    @NonNull Builder shouldShowReplyPrivatelyAction(boolean replyPrivately) {
+      this.replyPrivately = replyPrivately;
       return this;
     }
 
@@ -348,6 +424,21 @@ public final class MenuState {
 
     @NonNull Builder shouldShowUnpinMessage(boolean unpinMessage) {
       this.unpinMessage = unpinMessage;
+      return this;
+    }
+
+    @NonNull Builder shouldShowStarMessage(boolean starMessage) {
+      this.starMessage = starMessage;
+      return this;
+    }
+
+    @NonNull Builder shouldShowUnstarMessage(boolean unstarMessage) {
+      this.unstarMessage = unstarMessage;
+      return this;
+    }
+
+    @NonNull Builder shouldShowViewStickerPack(boolean viewStickerPack) {
+      this.viewStickerPack = viewStickerPack;
       return this;
     }
 

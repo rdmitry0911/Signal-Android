@@ -11,17 +11,19 @@ import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.TransactionTooLargeException
+import androidx.annotation.WorkerThread
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import org.signal.core.util.PendingIntentFlags
+import org.signal.core.util.ServiceUtil
 import org.signal.core.util.concurrent.SignalExecutors
 import org.signal.core.util.logging.Log
+import org.signal.emoji.EmojiStrings
 import org.thoughtcrime.securesms.MainActivity
 import org.thoughtcrime.securesms.R
 import org.thoughtcrime.securesms.avatar.fallback.FallbackAvatar
 import org.thoughtcrime.securesms.avatar.fallback.FallbackAvatarDrawable
-import org.thoughtcrime.securesms.components.emoji.EmojiStrings
 import org.thoughtcrime.securesms.conversation.ConversationIntents
 import org.thoughtcrime.securesms.conversation.colors.AvatarColor
 import org.thoughtcrime.securesms.database.SignalDatabase
@@ -34,8 +36,6 @@ import org.thoughtcrime.securesms.recipients.Recipient
 import org.thoughtcrime.securesms.stories.my.MyStoriesActivity
 import org.thoughtcrime.securesms.util.BubbleUtil
 import org.thoughtcrime.securesms.util.ConversationUtil
-import org.thoughtcrime.securesms.util.ServiceUtil
-import org.thoughtcrime.securesms.util.TextSecurePreferences
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import org.signal.core.ui.R as CoreUiR
@@ -47,9 +47,11 @@ object NotificationFactory {
 
   val TAG: String = Log.tag(NotificationFactory::class.java)
 
-  private val STILL_DECRYPTING_INDIVIDUAL_THROTTLE: Duration = 5.seconds
+  private val INDIVIDUAL_THROTTLE: Duration = 5.seconds
   private val GROUP_THROTTLE: Duration = 20.seconds
+  private val STILL_DECRYPTING_THROTTLE: Duration = 30.seconds
 
+  @WorkerThread
   fun notify(
     context: Context,
     state: NotificationState,
@@ -97,6 +99,7 @@ object NotificationFactory {
     }
   }
 
+  @WorkerThread
   private fun notify19(
     context: Context,
     state: NotificationState,
@@ -144,6 +147,7 @@ object NotificationFactory {
     return threadsThatNewlyAlerted
   }
 
+  @WorkerThread
   @TargetApi(24)
   private fun notify24(
     context: Context,
@@ -204,15 +208,17 @@ object NotificationFactory {
 
   private fun shouldAlert(conversation: NotificationConversation, lastNotificationTimestamp: Long, alertOverride: Boolean): Boolean {
     val throttle: Duration = when {
-      conversation.recipient.isGroup && (conversation.mostRecentNotification as? MessageNotification)?.hasSelfMention == false -> GROUP_THROTTLE
-      AppDependencies.incomingMessageObserver.decryptionDrained -> STILL_DECRYPTING_INDIVIDUAL_THROTTLE
-      else -> 0.seconds
+      !AppDependencies.incomingMessageObserver.decryptionDrained -> STILL_DECRYPTING_THROTTLE
+      conversation.recipient.isGroup && (conversation.mostRecentNotification as? MessageNotification)?.hasSelfMention != true && (conversation.mostRecentNotification as? MessageNotification)?.isReplyToSelf != true -> GROUP_THROTTLE
+      else -> INDIVIDUAL_THROTTLE
     }
     val canAlertBasedOnTime: Boolean = lastNotificationTimestamp < System.currentTimeMillis() - throttle.inWholeMilliseconds || lastNotificationTimestamp > System.currentTimeMillis()
+    val isUnreadNoteToSelf: Boolean = conversation.recipient.isSelf && (conversation.mostRecentNotification as? MessageNotification)?.isUnread == true
 
-    return ((conversation.hasNewNotifications() && canAlertBasedOnTime) || alertOverride) && !conversation.mostRecentNotification.authorRecipient.isSelf
+    return ((conversation.hasNewNotifications() && canAlertBasedOnTime) || alertOverride) && (!conversation.mostRecentNotification.authorRecipient.isSelf || isUnreadNoteToSelf)
   }
 
+  @WorkerThread
   private fun notifyForConversation(
     context: Context,
     conversation: NotificationConversation,
@@ -251,8 +257,9 @@ object NotificationFactory {
       setWhen(conversation)
       addReplyActions(conversation)
       setOnlyAlertOnce(!shouldAlert)
+      setSilent(!shouldAlert)
       addMessages(conversation)
-      setPriority(TextSecurePreferences.getNotificationPriority(context))
+      setPriority(SignalStore.settings.messageNotificationPriority)
       setLights()
       setAlarms(conversation.recipient)
       setTicker(conversation.mostRecentNotification.getStyledPrimaryText(context, true))
@@ -273,6 +280,7 @@ object NotificationFactory {
       return
     }
 
+    val hasNewNotifications: Boolean = state.notificationItems.any { it.isNewNotification }
     val builder: NotificationBuilder = NotificationBuilder.create(context)
 
     builder.apply {
@@ -293,8 +301,9 @@ object NotificationFactory {
       setWhen(state.mostRecentNotification)
       addMarkAsReadAction(state)
       addMessages(state)
-      setOnlyAlertOnce(!state.notificationItems.any { it.isNewNotification })
-      setPriority(TextSecurePreferences.getNotificationPriority(context))
+      setOnlyAlertOnce(!hasNewNotifications)
+      setSilent(!hasNewNotifications)
+      setPriority(SignalStore.settings.messageNotificationPriority)
       setLights()
       setAlarms(state.mostRecentSender)
       setTicker(state.mostRecentNotification?.getStyledPrimaryText(context, true))
@@ -446,6 +455,7 @@ object NotificationFactory {
     NotificationManagerCompat.from(context).safelyNotify(recipient, NotificationIds.getNotificationIdForMessageDeliveryFailed(thread), builder.build())
   }
 
+  @WorkerThread
   @JvmStatic
   fun notifyToBubbleConversation(context: Context, recipient: Recipient, threadId: Long) {
     val builder: NotificationBuilder = NotificationBuilder.create(context)

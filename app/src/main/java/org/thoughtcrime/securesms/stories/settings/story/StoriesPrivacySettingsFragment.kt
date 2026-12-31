@@ -5,6 +5,8 @@ import androidx.fragment.app.viewModels
 import androidx.navigation.fragment.findNavController
 import androidx.recyclerview.widget.ConcatAdapter
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import org.signal.appsettings.routes.AppSettingsRoute
+import org.signal.appsettings.routes.navigateTo
 import org.signal.core.ui.BottomSheetUtil
 import org.signal.core.util.concurrent.LifecycleDisposable
 import org.signal.core.util.dp
@@ -15,10 +17,13 @@ import org.thoughtcrime.securesms.components.settings.DSLConfiguration
 import org.thoughtcrime.securesms.components.settings.DSLSettingsAdapter
 import org.thoughtcrime.securesms.components.settings.DSLSettingsFragment
 import org.thoughtcrime.securesms.components.settings.DSLSettingsText
+import org.thoughtcrime.securesms.components.settings.app.appSettingsRouter
 import org.thoughtcrime.securesms.components.settings.configure
-import org.thoughtcrime.securesms.contacts.paged.ContactSearchAdapter
 import org.thoughtcrime.securesms.contacts.paged.ContactSearchKey
+import org.thoughtcrime.securesms.contacts.paged.ContactSearchModels
 import org.thoughtcrime.securesms.contacts.paged.ContactSearchPagedDataSourceRepository
+import org.thoughtcrime.securesms.database.model.DistributionListId
+import org.thoughtcrime.securesms.groups.GroupId
 import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.mediasend.v2.stories.ChooseGroupStoryBottomSheet
 import org.thoughtcrime.securesms.mediasend.v2.stories.ChooseStoryTypeBottomSheet
@@ -27,7 +32,6 @@ import org.thoughtcrime.securesms.stories.archive.StoryArchiveDuration
 import org.thoughtcrime.securesms.stories.dialogs.StoryDialogs
 import org.thoughtcrime.securesms.stories.settings.create.CreateStoryFlowDialogFragment
 import org.thoughtcrime.securesms.stories.settings.create.CreateStoryWithViewersFragment
-import org.thoughtcrime.securesms.util.RemoteConfig
 import org.thoughtcrime.securesms.util.adapter.mapping.MappingAdapter
 import org.thoughtcrime.securesms.util.adapter.mapping.PagingMappingAdapter
 import org.thoughtcrime.securesms.util.navigation.safeNavigate
@@ -48,7 +52,17 @@ class StoriesPrivacySettingsFragment :
   })
 
   private val lifecycleDisposable = LifecycleDisposable()
+  private val appSettingsRouter by appSettingsRouter(onNavigateToScreen = ::navigateToScreen)
   private val progressDisplayManager = DialogFragmentDisplayManager { ProgressCardDialogFragment.create() }
+
+  private fun navigateToScreen(route: AppSettingsRoute) {
+    when (route) {
+      AppSettingsRoute.StoriesRoute.MyStory -> findNavController().safeNavigate(StoriesPrivacySettingsFragmentDirections.actionStoryPrivacySettingsToMyStorySettings())
+      is AppSettingsRoute.StoriesRoute.GroupStory -> findNavController().safeNavigate(StoriesPrivacySettingsFragmentDirections.actionStoryPrivacySettingsToGroupStorySettings(GroupId.parseOrThrow(route.groupId)))
+      is AppSettingsRoute.StoriesRoute.PrivateStory -> findNavController().safeNavigate(StoriesPrivacySettingsFragmentDirections.actionStoryPrivacySettingsToPrivateStorySettings(DistributionListId.from(route.distributionListId)))
+      else -> error("Unexpected route: ${route.javaClass.name}")
+    }
+  }
 
   override fun createAdapters(): Array<MappingAdapter> {
     return arrayOf(DSLSettingsAdapter(), PagingMappingAdapter<ContactSearchKey>(), DSLSettingsAdapter())
@@ -62,20 +76,14 @@ class StoriesPrivacySettingsFragment :
 
     val (top, middle, bottom) = adapter.adapters
 
-    findNavController().addOnDestinationChangedListener { _, destination, _ ->
-      if (destination.id == R.id.storiesPrivacySettingsFragment) {
-        viewModel.pagingController.onDataInvalidated()
-      }
-    }
-
     @Suppress("UNCHECKED_CAST")
-    ContactSearchAdapter.registerStoryItems(
+    ContactSearchModels.registerStoryItems(
       mappingAdapter = middle as PagingMappingAdapter<ContactSearchKey>,
       storyListener = { _, story, _ ->
         when {
-          story.recipient.isMyStory -> findNavController().safeNavigate(StoriesPrivacySettingsFragmentDirections.actionStoryPrivacySettingsToMyStorySettings())
-          story.recipient.isGroup -> findNavController().safeNavigate(StoriesPrivacySettingsFragmentDirections.actionStoryPrivacySettingsToGroupStorySettings(story.recipient.requireGroupId()))
-          else -> findNavController().safeNavigate(StoriesPrivacySettingsFragmentDirections.actionStoryPrivacySettingsToPrivateStorySettings(story.recipient.requireDistributionListId()))
+          story.recipient.isMyStory -> (appSettingsRouter::onEvent).navigateTo(AppSettingsRoute.StoriesRoute.MyStory)
+          story.recipient.isGroup -> (appSettingsRouter::onEvent).navigateTo(AppSettingsRoute.StoriesRoute.GroupStory(story.recipient.requireGroupId().serialize()))
+          else -> (appSettingsRouter::onEvent).navigateTo(AppSettingsRoute.StoriesRoute.PrivateStory(story.recipient.requireDistributionListId().toLong()))
         }
       }
     )
@@ -104,6 +112,11 @@ class StoriesPrivacySettingsFragment :
       middle.submitList(getMiddleConfiguration(state).toMappingModelList())
       (bottom as MappingAdapter).submitList(getBottomConfiguration(state).toMappingModelList())
     }
+  }
+
+  override fun onResume() {
+    super.onResume()
+    viewModel.pagingController.onDataInvalidated()
   }
 
   private fun getTopConfiguration(state: StoriesPrivacySettingsState): DSLConfiguration {
@@ -143,7 +156,7 @@ class StoriesPrivacySettingsFragment :
   private fun getMiddleConfiguration(state: StoriesPrivacySettingsState): DSLConfiguration {
     return if (state.areStoriesEnabled) {
       configure {
-        ContactSearchAdapter.toMappingModelList(
+        ContactSearchModels.toMappingModelList(
           state.storyContactItems,
           emptySet(),
           null
@@ -170,7 +183,7 @@ class StoriesPrivacySettingsFragment :
           }
         )
 
-        if (RemoteConfig.internalUser) {
+        if (SignalStore.labs.storyArchive) {
           dividerPref()
 
           sectionHeaderPref(R.string.StoryArchive__archive)

@@ -5,8 +5,8 @@
 
 package org.signal.registration.screens.countrycode
 
-sealed interface CountryCodePickerScreenEvents {
-  data class Search(val query: String) : CountryCodePickerScreenEvents
-  data class CountrySelected(val country: Country) : CountryCodePickerScreenEvents
-  data object Dismissed : CountryCodePickerScreenEvents
+sealed class CountryCodePickerScreenEvents {
+  data class Search(val query: String) : CountryCodePickerScreenEvents()
+  data class CountrySelected(val country: Country) : CountryCodePickerScreenEvents()
+  data object Dismissed : CountryCodePickerScreenEvents()
 }

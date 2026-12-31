@@ -7,29 +7,32 @@ package org.thoughtcrime.securesms.spp
 
 import android.content.Context
 import androidx.annotation.VisibleForTesting
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
-import org.greenrobot.eventbus.EventBus
-import org.greenrobot.eventbus.Subscribe
 import org.signal.core.util.Stopwatch
+import org.signal.core.util.UnableToStartException
 import org.signal.core.util.logging.Log
 import org.signal.spp.protocol.SignalMethods
 import org.thoughtcrime.securesms.R
+import org.thoughtcrime.securesms.backup.LocalExportProgress
 import org.thoughtcrime.securesms.backup.v2.BackupRepository
-import org.thoughtcrime.securesms.backup.v2.HistoryMerge
-import org.thoughtcrime.securesms.backup.v2.LocalBackupV2Event
 import org.thoughtcrime.securesms.backup.v2.local.ArchiveFileSystem
 import org.thoughtcrime.securesms.backup.v2.local.LocalArchiver
 import org.thoughtcrime.securesms.database.SignalDatabase
-import org.thoughtcrime.securesms.jobs.UnableToStartException
 import org.thoughtcrime.securesms.keyvalue.SignalStore
+import org.thoughtcrime.securesms.keyvalue.protos.LocalBackupCreationProgress
 import org.thoughtcrime.securesms.notifications.NotificationChannels
 import org.thoughtcrime.securesms.service.GenericForegroundService
 import java.io.File
@@ -206,27 +209,24 @@ internal class PluginBackups(
     val archive = ArchiveFileSystem.fromFile(context, dir)
     val snapshot = archive.createSnapshot() ?: throw IllegalStateException("the backup could not be created")
     SignalDatabase.attachmentMetadata.insertNewKeysForExistingAttachments()
-    val events = ExportEvents { done, total -> progress.report((media * (done.toDouble() / total)).toLong(), 2 * media) }
-    EventBus.getDefault().register(events)
+    // The media is most of an export.
+    val watcher = CoroutineScope(Dispatchers.Default).launch {
+      LocalExportProgress.encryptedProgress.mapNotNull { it.transferring }.filter { it.mediaPhase && it.total > 0 }.collect {
+        progress.report((media * (it.completed.toDouble() / it.total)).toLong(), 2 * media)
+      }
+    }
     val result = try {
       LocalArchiver.export(snapshot, archive.filesFileSystem, Stopwatch("plugin-backup"), cancellationSignal = { !coroutine.isActive })
     } catch (e: Exception) {
       Log.w(TAG, "The export failed", e)
       null
     } finally {
-      EventBus.getDefault().unregister(events)
+      watcher.cancel()
+      LocalExportProgress.setEncryptedProgress(LocalBackupCreationProgress(idle = LocalBackupCreationProgress.Idle()))
     }
     coroutine.ensureActive()
     check(result is SignalResult.Success && snapshot.finalize()) { "the backup could not be created" }
     return archive.listSnapshots().single().name
-  }
-
-  /** The media is most of an export. [onProgress] gets the number of files, and is called by several threads. */
-  class ExportEvents(private val onProgress: (done: Long, total: Long) -> Unit) {
-    @Subscribe
-    fun onEvent(event: LocalBackupV2Event) {
-      if (event.type == LocalBackupV2Event.Type.PROGRESS_ATTACHMENT && event.estimatedTotalCount > 0) onProgress(event.count, event.estimatedTotalCount)
-    }
   }
 
   /**

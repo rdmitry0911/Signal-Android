@@ -1,5 +1,6 @@
 package org.thoughtcrime.securesms.service
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.PendingIntent
 import android.content.Context
@@ -8,6 +9,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import org.signal.core.util.ByteSize
 import org.signal.core.util.PendingIntentFlags
+import org.signal.core.util.SafeForegroundService
 import org.signal.core.util.bytes
 import org.signal.core.util.logging.Log
 import org.thoughtcrime.securesms.MainActivity
@@ -125,11 +127,13 @@ class BackupMediaRestoreService : SafeForegroundService() {
 
   val listener = {
     try {
-      startForeground(notificationId, getForegroundNotification(Intent()))
+      startForeground(NotificationIds.BACKUP_PROGRESS, getForegroundNotification(Intent()))
     } catch (e: Exception) {
       if (Build.VERSION.SDK_INT >= 31 && e.message?.contains("Time limit", ignoreCase = true) == true) {
         Log.w(TAG, "Foreground service timed out, but not in onTimeout call", e)
         stopDueToTimeout()
+      } else if (Build.VERSION.SDK_INT >= 31 && e is ForegroundServiceStartNotAllowedException) {
+        Log.w(TAG, "Not allowed to enter the foreground while updating progress. Skipping update.", e)
       } else {
         throw e
       }
@@ -137,7 +141,8 @@ class BackupMediaRestoreService : SafeForegroundService() {
   }
 
   override val tag: String = TAG
-  override val notificationId: Int = NotificationIds.BACKUP_PROGRESS
+
+  override fun notificationId(intent: Intent): Int = NotificationIds.BACKUP_PROGRESS
 
   override fun getForegroundNotification(intent: Intent): Notification {
     return getForegroundNotification(this)

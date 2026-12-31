@@ -6,6 +6,7 @@
 package org.thoughtcrime.securesms.spp
 
 import android.content.Context
+import okio.ByteString
 import okio.ByteString.Companion.decodeBase64
 import okio.ByteString.Companion.toByteString
 import org.json.JSONException
@@ -13,19 +14,19 @@ import org.json.JSONObject
 import org.signal.core.models.AccountEntropyPool
 import org.signal.core.models.ServiceId.ACI
 import org.signal.core.models.backup.MessageBackupKey
+import org.signal.core.util.crypto.KeyStoreHelper
 import org.signal.core.util.logging.Log
-import org.thoughtcrime.securesms.crypto.KeyStoreHelper
+import org.signal.storage.keyvalue.NewAccount
+import org.signal.storage.keyvalue.intendToRestore
+import org.signal.storage.keyvalue.isWantingNewLocalBackupRestore
+import org.signal.storage.protos.LocalRegistrationMetadata
+import org.signal.storage.protos.RestoreDecisionState
 import org.thoughtcrime.securesms.crypto.storage.PreKeyMetadataStore
-import org.thoughtcrime.securesms.database.model.databaseprotos.LocalRegistrationMetadata
-import org.thoughtcrime.securesms.database.model.databaseprotos.RestoreDecisionState
 import org.thoughtcrime.securesms.dependencies.AppDependencies
 import org.thoughtcrime.securesms.jobs.PreKeysSyncJob
 import org.thoughtcrime.securesms.jobs.RefreshOwnProfileJob
 import org.thoughtcrime.securesms.jobs.RotateCertificateJob
-import org.thoughtcrime.securesms.keyvalue.NewAccount
 import org.thoughtcrime.securesms.keyvalue.SignalStore
-import org.thoughtcrime.securesms.keyvalue.intendToRestore
-import org.thoughtcrime.securesms.keyvalue.isWantingNewLocalBackupRestore
 import org.thoughtcrime.securesms.registration.data.RegistrationRepository
 import org.thoughtcrime.securesms.service.RotateSignedPreKeyListener
 import java.io.File
@@ -50,7 +51,7 @@ object PendingLinkedProfile {
    * Makes the linked profile available. The keys are written first: once the credentials are visible,
    * the profile is complete.
    */
-  fun save(context: Context, metadata: LocalRegistrationMetadata, registrationId: Int, pniRegistrationId: Int): String {
+  fun save(context: Context, metadata: LocalRegistrationMetadata, registrationId: Int, pniRegistrationId: Int, authCredentialSalt: ByteString? = null): String {
     val aciHash = AccountContextManager.aciHash(metadata.aci)
     AccountContextManager.createAccountDir(context, metadata.aci)
 
@@ -58,6 +59,7 @@ object PendingLinkedProfile {
       .put("metadata", metadata.encode().toByteString().base64())
       .put("registration_id", registrationId)
       .put("pni_registration_id", pniRegistrationId)
+      .put("auth_credential_salt", authCredentialSalt?.base64())
     val sealed = KeyStoreHelper.seal(json.toString().toByteArray()).serialize()
     AccountContextManager.writeDurably(file(context, aciHash), sealed.toByteArray())
 
@@ -106,7 +108,7 @@ object PendingLinkedProfile {
     }
   }
 
-  private class Registration(val metadata: LocalRegistrationMetadata, val registrationId: Int, val pniRegistrationId: Int)
+  private class Registration(val metadata: LocalRegistrationMetadata, val registrationId: Int, val pniRegistrationId: Int, val authCredentialSalt: ByteString?)
 
   private fun read(context: Context, aciHash: String): Registration {
     val sealed = KeyStoreHelper.SealedData.fromString(file(context, aciHash).readText())
@@ -118,7 +120,8 @@ object PendingLinkedProfile {
     return Registration(
       metadata = LocalRegistrationMetadata.ADAPTER.decode(json.getString("metadata").decodeBase64()!!),
       registrationId = json.getInt("registration_id"),
-      pniRegistrationId = json.getInt("pni_registration_id")
+      pniRegistrationId = json.getInt("pni_registration_id"),
+      authCredentialSalt = json.optString("auth_credential_salt").takeIf { it.isNotEmpty() }?.decodeBase64()
     )
   }
 
@@ -165,6 +168,7 @@ object PendingLinkedProfile {
     SignalStore.account.pniRegistrationId = registration.pniRegistrationId
     RegistrationRepository.persistRegistration(context, registration.metadata)
     SignalStore.account.isMultiDevice = true
+    registration.authCredentialSalt?.let { SignalStore.account.authCredentialSalt = it.toByteArray() }
 
     SignalStore.onboarding.clearAll()
     PreKeysSyncJob.enqueue()
@@ -181,8 +185,7 @@ object PendingLinkedProfile {
 
   /** True if the open profile waits for the import of a [StagedBackup]. Otherwise only a phone restores a local backup. */
   @JvmStatic
-  fun isWaitingForImport(): Boolean =
-    SignalStore.account.isLinkedDevice && !SignalStore.registration.isRegistrationComplete && SignalStore.registration.restoreDecisionState.isWantingNewLocalBackupRestore
+  fun isWaitingForImport(): Boolean = SignalStore.account.isLinkedDevice && !SignalStore.registration.isRegistrationComplete && SignalStore.registration.restoreDecisionState.isWantingNewLocalBackupRestore
 
   /** From here on the profile works like any other. */
   fun complete(context: Context, decision: RestoreDecisionState) {

@@ -41,10 +41,12 @@ import org.signal.core.ui.compose.ComposeBottomSheetDialogFragment
 import org.signal.core.ui.compose.DayNightPreviews
 import org.signal.core.ui.compose.Previews
 import org.signal.core.ui.compose.horizontalGutters
+import org.signal.core.util.logging.Log
 import org.thoughtcrime.securesms.R
 import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.util.CommunicationActions
 import org.thoughtcrime.securesms.util.SupportEmailUtil
+import org.signal.core.ui.R as CoreUiR
 
 /**
  * Sheet to prompt for debug logs when self key transparency fails
@@ -56,8 +58,11 @@ class SelfVerificationFailureSheet : ComposeBottomSheetDialogFragment() {
 
   companion object {
 
+    private val TAG = Log.tag(SelfVerificationFailureSheet::class.java)
+
     @JvmStatic
     fun show(fragmentManager: FragmentManager) {
+      Log.i(TAG, "Showing key transparency verification failure sheet")
       SignalStore.misc.hasSeenKeyTransparencyFailure = true
       SelfVerificationFailureSheet().show(fragmentManager, BottomSheetUtil.STANDARD_BOTTOM_SHEET_FRAGMENT_TAG)
     }
@@ -74,8 +79,8 @@ class SelfVerificationFailureSheet : ComposeBottomSheetDialogFragment() {
 
     LaunchedEffect(state.sendEmail) {
       if (state.sendEmail && state.debugLogUrl != null) {
-        val subject = context.getString(R.string.SelfVerificationFailureSheet__email_subject)
-        val prefix = "\n${context.getString(R.string.HelpFragment__debug_log)} ${state.debugLogUrl}\n\n"
+        val subject = getString(R.string.SelfVerificationFailureSheet__email_subject)
+        val prefix = "\n${getString(R.string.HelpFragment__debug_log)} ${state.debugLogUrl}\n\n"
         val body = SupportEmailUtil.generateSupportEmailBody(context, R.string.SelfVerificationFailureSheet__email_filter, prefix, null)
         CommunicationActions.openEmail(context, SupportEmailUtil.getSupportEmailAddress(context), subject, body)
         dismissAllowingStateLoss()
@@ -115,7 +120,7 @@ fun VerifyFailureSheet(
   ) {
     BottomSheets.Handle()
     Icon(
-      imageVector = ImageVector.vectorResource(R.drawable.symbol_error_circle_24),
+      imageVector = ImageVector.vectorResource(CoreUiR.drawable.symbol_error_circle_24),
       contentDescription = null,
       tint = Color(0xFFC88600),
       modifier = Modifier

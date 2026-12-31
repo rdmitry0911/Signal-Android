@@ -15,6 +15,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import org.signal.archive.local.ArchivedFilesReader
+import org.signal.archive.local.proto.Metadata
 import org.signal.core.models.ServiceId.ACI
 import org.signal.core.models.backup.MessageBackupKey
 import org.signal.core.util.PendingIntentFlags
@@ -23,10 +25,8 @@ import org.thoughtcrime.securesms.MainActivity
 import org.thoughtcrime.securesms.R
 import org.thoughtcrime.securesms.backup.v2.HistoryMerge
 import org.thoughtcrime.securesms.backup.v2.local.ArchiveFileSystem
-import org.thoughtcrime.securesms.backup.v2.local.ArchivedFilesReader
 import org.thoughtcrime.securesms.backup.v2.local.LocalArchiver
 import org.thoughtcrime.securesms.backup.v2.local.SnapshotFileSystem
-import org.thoughtcrime.securesms.backup.v2.local.proto.Metadata
 import org.thoughtcrime.securesms.database.SignalDatabase
 import org.thoughtcrime.securesms.jobs.RestoreLocalAttachmentJob
 import org.thoughtcrime.securesms.keyvalue.SignalStore
@@ -276,8 +276,7 @@ object StagedBackup {
     }
   }
 
-  private fun profilesWithBackup(context: Context): List<String> =
-    File(context.filesDir, "accounts").listFiles()?.filter { File(it, "backup_import").exists() }?.map { it.name } ?: emptyList()
+  private fun profilesWithBackup(context: Context): List<String> = File(context.filesDir, "accounts").listFiles()?.filter { File(it, "backup_import").exists() }?.map { it.name } ?: emptyList()
 
   private fun isTooOld(state: State): Boolean = System.currentTimeMillis() - state.stagedAt !in 0..MAX_AGE
 

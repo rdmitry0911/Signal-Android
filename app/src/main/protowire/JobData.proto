@@ -8,7 +8,7 @@ import "CallQualitySurvey.proto";
 option java_package        = "org.thoughtcrime.securesms.jobs.protos";
 option java_multiple_files = true;
 
-import SignalService.proto;
+import "SignalService.proto";
 
 message CallSyncEventJobRecord {
 
@@ -119,6 +119,14 @@ message RestoreLocalAttachmentJobData {
   optional bytes localBackupKey = 5; // Set if the file has another key than the attachment
 }
 
+message BackfillCollapsedMessageJobData {
+  int64 lastDateReceived = 1;
+}
+
+message LocalBackupRestoreMediaJobData {
+  string backupDirectoryUri = 1;
+}
+
 message BackfillDigestJobData {
   uint64 attachmentId = 1;
 }
@@ -158,6 +166,8 @@ message BackupMessagesJobData {
   string dataFile = 2;
   ResumableUpload uploadSpec = 3;
   string resumableUri = 4;
+  bytes pendingNextBackupSecretData = 5;
+  uint64 pendingMessageCutoffTime = 6;
 }
 
 message NewLinkedDeviceNotificationJobData {
@@ -274,4 +284,61 @@ message AdminDeleteJobData {
   uint64 messageId = 1;
   repeated uint64 recipientIds = 2;
   uint32 initialRecipientCount = 3;
+}
+
+message IndividualSendJobV2Data {
+  uint64 messageId = 1;
+}
+
+message MultiDeviceAttachmentBackfillRequestJobData {
+  uint64 messageId = 1;
+}
+
+message BackupTierDowngradeCheckJobData {
+  optional uint64 remoteBackupTier = 1;
+}
+
+message UnreadReminderJobData {
+  uint64 threadId = 1;
+  uint64 lastReminderTime = 2;
+}
+
+message MultiDeviceSyncRequestJobData {
+  uint32 type = 1;
+}
+
+message DeleteThreadMessagesJobData {
+  uint64 threadId = 1;
+}
+
+message DeleteGroupDataAfterSendJobData {
+  bytes groupId = 1;
+}
+
+message ContactDeleteJobData {
+  uint64 recipientId = 1;
+  optional bytes aci = 2;
+  optional bytes pni = 3;
+  optional string e164 = 4;
+  uint64 maxMessageId = 5;
+}
+
+message RetrieveProfileJobV2Data {
+  enum Mode {
+    DEBOUNCED = 0;
+    SKIP_DEBOUNCE = 1;
+    FORCE_FULL_REFRESH = 2;
+  }
+
+  repeated uint64 recipientIds = 1;
+  Mode mode = 2;
+}
+
+message RetrieveCapabilitiesJobData {
+  repeated uint64 recipientIds = 1;
+}
+
+message IdentityCheckJobData {
+  repeated uint64 recipientIds = 1;
+  bool syncConfirmedIdentityKey = 2;
 }

@@ -1,22 +1,20 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
   id("com.android.test")
-  alias(libs.plugins.jetbrains.kotlin.android)
   alias(benchmarkLibs.plugins.baselineprofile)
 }
 
 android {
   namespace = "org.signal.baselineprofile"
+
   compileSdk {
-    version = release(36)
+    version = release(libs.versions.compileSdk.get().toInt())
   }
 
   compileOptions {
     sourceCompatibility = JavaVersion.toVersion(libs.versions.javaVersion.get())
     targetCompatibility = JavaVersion.toVersion(libs.versions.javaVersion.get())
-  }
-
-  kotlinOptions {
-    jvmTarget = libs.versions.kotlinJvmTarget.get()
   }
 
   defaultConfig {
@@ -52,6 +50,12 @@ android {
         }
       }
     }
+  }
+}
+
+kotlin {
+  compilerOptions {
+    jvmTarget = JvmTarget.fromTarget(libs.versions.kotlinJvmTarget.get())
   }
 }
 

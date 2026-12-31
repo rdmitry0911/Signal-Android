@@ -21,7 +21,6 @@
     <string name="AttachmentManager_signal_allow_signal_access_location">Allow Rinq access to send your location.</string>
     <string name="AttachmentManager_signal_needs_location_access">Rinq needs location access to send your location.</string>
     <string name="AttachmentManager_signal_needs_storage_access">Rinq needs access to show your photos and videos.</string>
-    <string name="CameraXFragment_to_capture_photos_allow_camera">To capture photos, allow Rinq access to the camera.</string>
     <string name="CameraXFragment_to_capture_photos_and_video_allow_camera">To capture photos and video, allow Rinq access to the camera.</string>
     <string name="CameraXFragment_to_capture_photos_and_video_allow_camera_microphone">To capture photos and video, allow Rinq access to the camera and microphone.</string>
     <string name="CameraXFragment_to_capture_videos_with_sound">To capture videos with sound, allow Rinq access to your microphone.</string>
@@ -37,7 +36,6 @@
     <string name="ConversationActivity_to_send_voice_messages_allow_signal_access_to_your_microphone">To send voice messages, allow Rinq access to your microphone.</string>
     <string name="ConversationActivity_signal_needs_microphone_access_voice_message">Rinq needs microphone access to record a voice message.</string>
     <string name="ConversationActivity_signal_requires_the_microphone_permission_in_order_to_send_audio_messages">Rinq requires the Microphone permission in order to send audio messages, but it has been permanently denied. Please continue to app settings, select \"Permissions\", and enable \"Microphone\".</string>
-    <string name="ConversationActivity_signal_needs_the_recording_permissions_to_capture_video">Rinq needs microphone permissions to record videos, but they have been denied. Please continue to app settings, select \"Permissions\", and enable \"Microphone\" and \"Camera\".</string>
     <string name="ConversationActivity__to_call_signal_needs_access_to_your_microphone">To start a call, allow Rinq access to your microphone.</string>
     <string name="ConversationActivity_signal_needs_microphone_access_voice_call">Rinq needs microphone access to start a call.</string>
     <string name="ConversationActivity__sms_messaging_is_no_longer_supported">SMS messaging is no longer supported in Rinq.</string>
@@ -50,12 +48,9 @@
     <string name="DeprecatedSdkBanner_body">Rinq no longer works on this device. To use Rinq again, update your device to a newer version of Android or switch to a newer device.</string>
     <string name="DeprecatedNotificationJob_update_signal">Update Rinq</string>
     <string name="DeprecatedNotificationJob_this_version_of_signal_has_expired">This version of Rinq has expired. Tap to update to send and receive messages.</string>
-    <string name="GcmRefreshJob_Signal_was_unable_to_register_with_Google_Play_Services">Rinq was unable to register with Google Play Services. Signal messages and calls have been disabled, please try re-registering in Settings &gt; Advanced.</string>
     <string name="PromptLogsSlowNotificationsDialog__title_crash">Rinq encountered a problem. Submit debug log?</string>
     <string name="PromptBatterySaverBottomSheet__message">You can disable battery optimizations for Rinq to ensure that message notifications will not be delayed.</string>
     <string name="DeviceSpecificNotificationBottomSheet__disable_battery_optimizations">Disable battery optimizations for Rinq to ensure that message notifications will not be delayed. Tap “Continue” to see device-specific instructions.</string>
-    <string name="RemoteRestoreActivity__update_latest">This version of Rinq can\'t restore your backup. Update to the latest version and try again.</string>
-    <string name="RemoteRestoreActivity__update_signal">Update Rinq</string>
     <string name="GroupJoinUpdateRequiredBottomSheetDialogFragment_update_signal_to_use_group_links">Update Rinq to use group links</string>
     <string name="GroupJoinUpdateRequiredBottomSheetDialogFragment_update_message">The version of Rinq you’re using does not support this group link. Update to the latest version to join this group via link.</string>
     <string name="GroupJoinUpdateRequiredBottomSheetDialogFragment_update_signal">Update Rinq</string>
@@ -87,7 +82,6 @@
         <item quantity="one">Rinq will Notify (%1$d)</item>
         <item quantity="other">Rinq will Notify (%1$d)</item>
     </plurals>
-    <string name="RegistrationActivity_this_device_is_missing_google_play_services">This device is missing Google Play Services. You can still use Rinq, but this configuration may result in reduced reliability or performance.\n\nIf you are not an advanced user, are not running an aftermarket Android ROM, or believe that you are seeing this in error, please contact support@signal.org for help troubleshooting.</string>
     <string name="ApkUpdateNotifications_prompt_install_title">Rinq update</string>
     <string name="ApkUpdateNotifications_prompt_install_body">A new version of Rinq is available. Tap to update.</string>
     <string name="ApkUpdateNotifications_failed_general_title">Rinq failed to update</string>
@@ -115,7 +109,6 @@
     <string name="PaymentsTransferFragment__to_scan_a_qr_code_signal_needs">To scan a QR code, Rinq needs access to the camera.</string>
     <string name="PaymentsTransferFragment__to_scan_a_qr_code_signal_needs_access_to_the_camera">To scan a QR code, Rinq needs access to the camera.</string>
     <string name="BiometricDeviceAuthentication__signal">Rinq</string>
-    <string name="SQLCipherMigrationHelper_migrating_signal_database">Migrating Rinq database</string>
     <string name="LocalBackupJob_creating_signal_backup">Creating Rinq backup…</string>
     <string name="LocalBackupJob_verifying_signal_backup">Verifying Rinq backup…</string>
     <string name="prompt_passphrase_activity__unlock_signal">Unlock Rinq</string>
@@ -125,10 +118,6 @@
     <string name="ScreenLockSettingsFragment__use_signal_screen_lock">Use Rinq screen lock</string>
     <string name="ScreenLockSettingsFragment__turn_off_signal_lock">Turn off Rinq screen lock</string>
     <string name="preferences_account_update_signal">Update Rinq</string>
-    <string name="NewDeviceTransferSetup__signal_needs_the_location_permission_to_discover_and_connect_with_your_old_device">Rinq needs the location permission to discover and connect to your old Android device.</string>
-    <string name="NewDeviceTransferSetup__signal_needs_location_services_enabled_to_discover_and_connect_with_your_old_device">Rinq needs location services enabled to discover and connect with your old Android device.</string>
-    <string name="NewDeviceTransferSetup__signal_needs_wifi_on_to_discover_and_connect_with_your_old_device">Rinq needs Wi-Fi on to discover and connect with your old Android device. Wi-Fi needs to be on but it does not have to be connected to a Wi-Fi network.</string>
-    <string name="NewDeviceTransferSetup__sorry_it_appears_your_device_does_not_support_wifi_direct">Sorry, it appears this device does not support Wi-Fi Direct. Rinq uses Wi-Fi Direct to discover and connect with your old Android device. You can still restore a backup to restore your account from your old Android device.</string>
     <string name="OldDeviceTransferSetup__signal_needs_the_location_permission_to_discover_and_connect_with_your_new_device">Rinq needs the location permission to discover and connect to your new Android device.</string>
     <string name="OldDeviceTransferSetup__signal_needs_location_services_enabled_to_discover_and_connect_with_your_new_device">Rinq needs location services enabled to discover and connect with your new Android device.</string>
     <string name="OldDeviceTransferSetup__signal_needs_wifi_on_to_discover_and_connect_with_your_new_device">Rinq needs Wi-Fi on to discover and connect with your new Android device. Wi-Fi needs to be on but it does not have to be connected to a Wi-Fi network.</string>
@@ -157,4 +146,34 @@
     <string name="RestoreCompleteBottomSheet_restore_complete_message">Your Signal account and messages are ready to restore on your other device. Rinq is now inactive on this device.</string>
     <string name="RestoreCompleteBottomSheet_transfer_complete_message">Your Signal account and messages have been transferred to your other device. Rinq is now inactive on this device.</string>
     <string name="Notification_youve_reached_your_backup_storage_limit">You\'ve reached your backup storage limit. Free up space in Rinq to continue backing up chats and media.</string>
+    <string name="LanguagePackReadyBanner__body">The app language "%1$s" is ready to use. Restart Rinq to switch to it.</string>
+    <string name="WebRtcCallActivity__your_microphone_was_muted_while_signal_was_in_the_background">Your microphone was muted while Rinq was in the background. To fix this, tap Settings and enable background activity in \"Battery\" settings.</string>
+    <string name="UnauthorizedReminder_this_device_is_no_longer_linked_relink_to_continue_messaging">This device is no longer linked. Re-link Rinq with your phone to continue messaging.</string>
+    <string name="AssistantScreenSecurityBottomSheet__body">AI assistant apps like Gemini can scan your Rinq content. To prevent this, screen security has been enabled. This will also disable screenshots.</string>
+    <string name="AssistantScreenSecurityTurnOffDialog__body">If turned off, this may allow AI assistants such as Google Gemini to scan Rinq content and use it for features that may not be private.</string>
+    <string name="CallNotificationBuilder__open_signal">Open Rinq</string>
+    <string name="CallNotificationBuilder__to_answer_this_call_allow_signal_access_to_your_microphone">To answer this call, allow Rinq access to your microphone.</string>
+    <string name="CallNotificationBuilder__the_other_person_cant_hear_you_until_you_open_signal">The other person can\'t hear you until you open Rinq.</string>
+    <string name="LinkedDeviceAccountSettingsFragment__this_will_remove_all_data">This will remove all data from the Rinq app on this device.</string>
+    <string name="LinkedDeviceAccountSettingsFragment__this_will_delete_all_data_and_messages">This will delete all data and messages from the Rinq app on this device. Your Signal account and data on your primary device or other linked devices will not be deleted. The app will close after this process is complete.</string>
+    <string name="ExternalNavigationHelper__once_payment_confirmed_in_app">You\'ll be sent to %1$s. When confirmed, return to Rinq to finish processing your donation.</string>
+    <string name="CouldNotCompleteBackupRestoreSheet__body_retry">To try again, uninstall and re-install Rinq on this device, and choose \"Restore or transfer\".</string>
+    <string name="preferences_language_change_download_confirmation_message">Rinq will download the language pack and then restart the app to apply the new language setting.</string>
+    <string name="preferences_language_change_download_failed_play_unavailable_message">Google Play can\'t download language packs for this copy of Rinq.</string>
+    <string name="UsernameLinkSettingsScreen__allow_camera_to_scan">To scan a QR code, allow Rinq access to the camera.</string>
+    <string name="UsernameLinkSettingsScreen__camera_needed">Rinq needs camera access to scan QR codes</string>
+    <string name="preferences_automatic_key_verification_body">When enabled, Rinq will attempt to automatically verify the encryption of 1:1 chats.</string>
+    <string name="MediaSelectScreen__signal_needs_permission_to_show_your_photos_and_videos">Rinq needs permission to show your photos and videos</string>
+    <string name="MediaSelectScreen__no_photos_or_videos_found">No photos or videos found. Rinq only has access to photos and videos you selected.</string>
+    <string name="MediaSelectScreen__signal_has_limited_access">Rinq has limited access to photos or videos</string>
+    <string name="MediaSelectScreen__signal_needs_access_to_show_your_photos_and_videos">Rinq needs access to show your photos and videos.</string>
+    <string name="CameraXFragment_signal_needs_the_recording_permissions_to_capture_video">Rinq needs microphone permissions to record videos, but they have been denied. Please continue to app settings, select \"Permissions\", and enable \"Microphone\" and \"Camera\".</string>
+    <string name="MediaSendViewModel__signal_needs_the_storage_permission">Rinq needs the Storage permission in order to save to external storage, but it has been permanently denied. Please continue to app settings, select \"Permissions\", and enable \"Storage\".</string>
+    <string name="RemoteRestoreScreen__update_latest">This version of Rinq can\'t restore your backup. Update to the latest version and try again.</string>
+    <string name="RemoteRestoreScreen__update_signal">Update Rinq</string>
+    <string name="AllowNotificationsScreen__signal_would_like_to_request_the_notification_permission">Rinq would like to request the notification permission. This allows your device to display alerts when new messages arrive.</string>
+    <string name="LinkAccountScreen__you_are_attempting_to_link_a_different_account">You\'re attempting to link a different Signal account. If you continue, all Rinq data currently on this device will be deleted.</string>
+    <string name="DeviceTransferSetup__location_permission_required">Rinq needs the location permission to discover and connect with your old device.</string>
+    <string name="DeviceTransferSetup__location_services_required">Rinq needs location services enabled to discover and connect with your old device.</string>
+    <string name="DeviceTransferSetup__wifi_required">Rinq needs Wi-Fi turned on to discover and connect with your old device.</string>
 </resources>

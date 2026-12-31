@@ -31,8 +31,8 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import org.signal.core.util.StringUtil;
 import org.signal.core.util.ThreadUtil;
 import org.signal.core.util.logging.Log;
-import org.thoughtcrime.securesms.BiometricDeviceAuthentication;
-import org.thoughtcrime.securesms.BiometricDeviceLockContract;
+import org.signal.core.ui.biometrics.BiometricDeviceAuthentication;
+import org.signal.core.ui.biometrics.BiometricDeviceLockContract;
 import org.thoughtcrime.securesms.R;
 import org.thoughtcrime.securesms.components.settings.app.AppSettingsActivity;
 import org.thoughtcrime.securesms.keyvalue.SignalStore;
@@ -43,7 +43,7 @@ import org.thoughtcrime.securesms.payments.preferences.PaymentsHomeFragmentDirec
 import org.thoughtcrime.securesms.payments.preferences.RecipientHasNotEnabledPaymentsDialog;
 import org.thoughtcrime.securesms.recipients.Recipient;
 import org.signal.core.ui.BottomSheetUtil;
-import org.thoughtcrime.securesms.util.ServiceUtil;
+import org.signal.core.util.ServiceUtil;
 import org.thoughtcrime.securesms.util.WindowUtil;
 import org.thoughtcrime.securesms.util.adapter.mapping.MappingModelList;
 import org.thoughtcrime.securesms.util.navigation.SafeNavigation;
@@ -140,12 +140,10 @@ public class ConfirmPaymentFragment extends BottomSheetDialogFragment {
       }
     });
 
-    BiometricPrompt.PromptInfo promptInfo = new BiometricPrompt.PromptInfo
-                                                               .Builder()
-                                                               .setAllowedAuthenticators(BiometricDeviceAuthentication.ALLOWED_AUTHENTICATORS)
-                                                               .setTitle(requireContext().getString(R.string.BiometricDeviceAuthentication__signal))
-                                                               .setConfirmationRequired(false)
-                                                               .build();
+    BiometricPrompt.PromptInfo promptInfo = BiometricDeviceAuthentication.createPromptInfoBuilder()
+                                                                         .setTitle(requireContext().getString(R.string.BiometricDeviceAuthentication__signal))
+                                                                         .setConfirmationRequired(false)
+                                                                         .build();
     biometricAuth = new BiometricDeviceAuthentication(BiometricManager.from(requireActivity()),
                                                       new BiometricPrompt(requireActivity(), new BiometricAuthenticationListener()),
                                                       promptInfo);

@@ -1,6 +1,7 @@
 package org.thoughtcrime.securesms.jobs
 
 import assertk.assertThat
+import assertk.assertions.isEmpty
 import assertk.assertions.isEqualTo
 import assertk.assertions.isNotEqualTo
 import assertk.assertions.isNotNull
@@ -776,6 +777,26 @@ class FastJobStorageTest {
   }
 
   @Test
+  fun `getNextEligibleJob - newly-inserted higher-priority job does not replace running job in same queue`() {
+    // This test is for a specific bug, where a newly-added job could replace a lower-priority job in the same
+    // queue even if the existing job was actively running. This is a defensive test to make sure that we don't replace
+    // running jobs with another job, even if it's higher priority.
+    val runningJob = jobSpec(id = "1", factoryKey = "f1", queueKey = "q", isRunning = true)
+    val subject = FastJobStorage(mockDatabase(listOf(FullSpec(runningJob, emptyList(), emptyList()))))
+    subject.init()
+
+    assertThat(subject.getNextEligibleJob(10, NO_PREDICATE)).isNull()
+
+    val higherPriorityJob = jobSpec(id = "2", factoryKey = "f2", queueKey = "q", globalPriority = Job.Parameters.PRIORITY_HIGH)
+    subject.insertJobs(listOf(FullSpec(higherPriorityJob, emptyList(), emptyList())))
+
+    assertThat(subject.getNextEligibleJob(10, NO_PREDICATE)).isNull()
+
+    subject.deleteJob("1")
+    assertThat(subject.getNextEligibleJob(10, NO_PREDICATE)).isEqualTo(higherPriorityJob)
+  }
+
+  @Test
   fun `getNextEligibleJob - updating job to have a higher global priority replaces lower priority in queue`() {
     val subject = FastJobStorage(mockDatabase(DataSet1.FULL_SPECS))
     subject.init()
@@ -835,6 +856,32 @@ class FastJobStorageTest {
     subject.deleteJob(fullSpec2.jobSpec.id)
 
     assertThat(subject.getNextEligibleJob(20, NO_PREDICATE)).isEqualTo(fullSpec1.jobSpec)
+  }
+
+  @Test
+  fun `getNextEligibleJob - job with no delay is eligible in the same millisecond it was created`() {
+    val fullSpec = FullSpec(jobSpec(id = "1", factoryKey = "f1", queueKey = "q1", createTime = 10, lastRunAttemptTime = 0, initialDelay = 0), emptyList(), emptyList())
+
+    val subject = FastJobStorage(mockDatabase())
+    subject.init()
+    subject.insertJobs(listOf(fullSpec))
+
+    assertThat(subject.getNextEligibleJob(10, NO_PREDICATE)).isEqualTo(fullSpec.jobSpec)
+    assertThat(subject.getEligibleJobCount(10)).isEqualTo(1)
+  }
+
+  @Test
+  fun `getNextEligibleJob - job is eligible at the exact millisecond its initial delay or backoff elapses`() {
+    val fullSpec1 = FullSpec(jobSpec(id = "1", factoryKey = "f1", queueKey = "q1", createTime = 1, lastRunAttemptTime = 0, initialDelay = 10), emptyList(), emptyList())
+    val fullSpec2 = FullSpec(jobSpec(id = "2", factoryKey = "f2", queueKey = "q2", createTime = 1, lastRunAttemptTime = 5, nextBackoffInterval = 10), emptyList(), emptyList())
+
+    val subject = FastJobStorage(mockDatabase(listOf(fullSpec1, fullSpec2)))
+    subject.init()
+
+    assertThat(subject.getNextEligibleJob(10, NO_PREDICATE)).isEqualTo(null)
+    assertThat(subject.getNextEligibleJob(11, NO_PREDICATE)).isEqualTo(fullSpec1.jobSpec)
+    assertThat(subject.getEligibleJobCount(14)).isEqualTo(1)
+    assertThat(subject.getEligibleJobCount(15)).isEqualTo(2)
   }
 
   @Test
@@ -1034,6 +1081,23 @@ class FastJobStorageTest {
     assertThat(subject.getJobCountForFactoryAndQueue("f1", "q1")).isEqualTo(1)
     assertThat(subject.getJobCountForFactoryAndQueue("f2", "q1")).isEqualTo(0)
     assertThat(subject.getJobCountForFactoryAndQueue("f1", "does-not-exist")).isEqualTo(0)
+  }
+
+  @Test
+  fun `getAllMinimalJobSpecsMatchingFilter - general`() {
+    val fullSpec1 = FullSpec(jobSpec(id = "1", factoryKey = "f1", createTime = 1), emptyList(), emptyList())
+    val fullSpec2 = FullSpec(jobSpec(id = "2", factoryKey = "f1", createTime = 3), emptyList(), emptyList())
+    val fullSpec3 = FullSpec(jobSpec(id = "3", factoryKey = "f2", queueKey = "q1", createTime = 2), emptyList(), emptyList())
+
+    val subject = FastJobStorage(mockDatabase(listOf(fullSpec1, fullSpec2, fullSpec3)))
+    subject.init()
+
+    val f1Jobs = subject.getAllMinimalJobSpecsMatchingFilter { it.factoryKey == "f1" }
+    assertThat(f1Jobs.map { it.id }.toSet()).isEqualTo(setOf("1", "2"))
+    assertThat(f1Jobs.maxByOrNull { it.createTime }?.id).isEqualTo("2")
+
+    assertThat(subject.getAllMinimalJobSpecsMatchingFilter { it.queueKey == "q1" }.map { it.id }).isEqualTo(listOf("3"))
+    assertThat(subject.getAllMinimalJobSpecsMatchingFilter { it.factoryKey == "does-not-exist" }).isEmpty()
   }
 
   @Test

@@ -10,6 +10,7 @@ import org.thoughtcrime.securesms.database.SignalDatabase
 import org.thoughtcrime.securesms.database.model.MessageRecord
 import org.thoughtcrime.securesms.jobs.MultiDeviceDeleteSyncJob
 import org.thoughtcrime.securesms.keyvalue.SignalStore
+import org.thoughtcrime.securesms.ratelimit.RateLimitUtil
 import org.thoughtcrime.securesms.recipients.Recipient
 import org.thoughtcrime.securesms.sms.MessageSender
 import org.thoughtcrime.securesms.storage.StorageSyncHelper
@@ -26,8 +27,7 @@ object DeleteDialog {
    * @param message           The dialog message, or null
    * @param forceRemoteDelete Allow remote deletion, even if it would normally be disallowed
    *
-   * @return a Single, who's value is a pair that notes whether or not a deletion attempt
-   * happened at all, as well as if a thread deletion occurred.
+   * @return a Single with the [DeleteResult] of the user's choice.
    */
   fun show(
     context: Context,
@@ -36,14 +36,15 @@ object DeleteDialog {
     message: CharSequence = context.resources.getQuantityString(R.plurals.ConversationFragment_delete_selected_messages, messageRecords.size, messageRecords.size),
     forceRemoteDelete: Boolean = false,
     isAdmin: Boolean = false
-  ): Single<Pair<Boolean, Boolean>> = Single.create { emitter ->
+  ): Single<DeleteResult> = Single.create { emitter ->
     val builder = MaterialAlertDialogBuilder(context)
+    val isNoteToSelfDelete = isNoteToSelfDelete(messageRecords)
 
     builder.setTitle(title)
-    builder.setMessage(message)
+    if (!isNoteToSelfDelete) {
+      builder.setMessage(message)
+    }
     builder.setCancelable(true)
-
-    val isNoteToSelfDelete = isNoteToSelfDelete(messageRecords)
 
     if (forceRemoteDelete) {
       builder.setPositiveButton(R.string.ConversationFragment_delete_for_everyone) { _, _ -> deleteForEveryone(messageRecords = messageRecords, emitter = emitter) }
@@ -56,7 +57,7 @@ object DeleteDialog {
 
       builder.setPositiveButton(positiveButton) { _, _ ->
         DeleteProgressDialogAsyncTask(context, messageRecords) {
-          emitter.onSuccess(Pair(true, it))
+          emitter.onSuccess(DeleteResult.DeletedForMe(threadDeleted = it))
         }.executeOnExecutor(SignalExecutors.BOUNDED)
       }
 
@@ -67,8 +68,8 @@ object DeleteDialog {
       }
     }
 
-    builder.setNegativeButton(android.R.string.cancel) { _, _ -> emitter.onSuccess(Pair(false, false)) }
-    builder.setOnCancelListener { emitter.onSuccess(Pair(false, false)) }
+    builder.setNegativeButton(android.R.string.cancel) { _, _ -> emitter.onSuccess(DeleteResult.Cancelled) }
+    builder.setOnCancelListener { emitter.onSuccess(DeleteResult.Cancelled) }
     builder.show()
   }
 
@@ -76,13 +77,13 @@ object DeleteDialog {
     return messageRecords.all { messageRecord: MessageRecord -> messageRecord.isOutgoing && messageRecord.toRecipient.isSelf }
   }
 
-  private fun handleAdminDeleteForEveryone(context: Context, messageRecords: Set<MessageRecord>, emitter: SingleEmitter<Pair<Boolean, Boolean>>) {
+  private fun handleAdminDeleteForEveryone(context: Context, messageRecords: Set<MessageRecord>, emitter: SingleEmitter<DeleteResult>) {
     if (SignalStore.uiHints.hasSeenAdminDeleteEducationDialog()) {
       handleDeleteForEveryone(context = context, messageRecords = messageRecords, emitter = emitter)
     } else {
       MaterialAlertDialogBuilder(context)
-        .setTitle("${context.getString(R.string.ConversationFragment_delete_for_everyone_title)} - INTERNAL ONLY")
-        .setMessage(R.string.ConversationFragment_delete_for_everyone_body)
+        .setTitle(context.getString(R.string.ConversationFragment_delete_for_everyone_title))
+        .setMessage(context.resources.getQuantityString(R.plurals.ConversationFragment_delete_for_everyone_body, messageRecords.size, messageRecords.size))
         .setPositiveButton(R.string.ConversationFragment_delete_for_everyone) { _, _ ->
           SignalStore.uiHints.setHasSeenAdminDeleteEducationDialog()
           SignalExecutors.BOUNDED.execute {
@@ -91,13 +92,13 @@ object DeleteDialog {
           }
           handleDeleteForEveryone(context = context, messageRecords = messageRecords, emitter = emitter)
         }
-        .setNegativeButton(android.R.string.cancel) { _, _ -> emitter.onSuccess(Pair(false, false)) }
-        .setOnCancelListener { emitter.onSuccess(Pair(false, false)) }
+        .setNegativeButton(android.R.string.cancel) { _, _ -> emitter.onSuccess(DeleteResult.Cancelled) }
+        .setOnCancelListener { emitter.onSuccess(DeleteResult.Cancelled) }
         .show()
     }
   }
 
-  private fun handleDeleteForEveryone(context: Context, messageRecords: Set<MessageRecord>, emitter: SingleEmitter<Pair<Boolean, Boolean>>) {
+  private fun handleDeleteForEveryone(context: Context, messageRecords: Set<MessageRecord>, emitter: SingleEmitter<DeleteResult>) {
     if (SignalStore.uiHints.hasConfirmedDeleteForEveryoneOnce()) {
       deleteForEveryone(messageRecords, emitter)
     } else {
@@ -107,13 +108,13 @@ object DeleteDialog {
           SignalStore.uiHints.markHasConfirmedDeleteForEveryoneOnce()
           deleteForEveryone(messageRecords, emitter)
         }
-        .setNegativeButton(android.R.string.cancel) { _, _ -> emitter.onSuccess(Pair(false, false)) }
-        .setOnCancelListener { emitter.onSuccess(Pair(false, false)) }
+        .setNegativeButton(android.R.string.cancel) { _, _ -> emitter.onSuccess(DeleteResult.Cancelled) }
+        .setOnCancelListener { emitter.onSuccess(DeleteResult.Cancelled) }
         .show()
     }
   }
 
-  private fun deleteForEveryone(messageRecords: Set<MessageRecord>, emitter: SingleEmitter<Pair<Boolean, Boolean>>) {
+  private fun deleteForEveryone(messageRecords: Set<MessageRecord>, emitter: SingleEmitter<DeleteResult>) {
     SignalExecutors.BOUNDED.execute {
       messageRecords.forEach { message ->
         if (MessageConstraintsUtil.isValidRemoteDeleteSend(message, System.currentTimeMillis())) {
@@ -123,8 +124,14 @@ object DeleteDialog {
         }
       }
 
-      emitter.onSuccess(Pair(true, false))
+      emitter.onSuccess(DeleteResult.DeletedForEveryone)
     }
+  }
+
+  sealed interface DeleteResult {
+    data object Cancelled : DeleteResult
+    data class DeletedForMe(val threadDeleted: Boolean) : DeleteResult
+    data object DeletedForEveryone : DeleteResult
   }
 
   private class DeleteProgressDialogAsyncTask(
@@ -146,6 +153,10 @@ object DeleteDialog {
       }
 
       MultiDeviceDeleteSyncJob.enqueueMessageDeletes(messageRecords)
+
+      if (messageRecords.any { it.isOutgoing && it.isPending }) {
+        RateLimitUtil.unblockSendJobsForDeletedMessages()
+      }
 
       return threadDeleted
     }
