@@ -21,8 +21,17 @@ sealed class PluginQuestion<T : Any> {
 
   class ConfirmExport(val pluginName: String) : PluginQuestion<Unit>()
 
-  /** @param accounts phone numbers by profile id; the answer is a profile id */
-  class ChooseAccount(val accounts: Map<String, String>) : PluginQuestion<String>()
+  /** @param id a profile id */
+  class Account(val id: String, val number: String, val state: AccountState)
+
+  enum class AccountState { OPEN, CLOSED, NEW }
+
+  /**
+   * Which account gets a backup, and whether the user wants that. The answer is the id of an account.
+   *
+   * @param backupTime null if it is not known
+   */
+  class ChooseAccount(val pluginName: String, val backupTime: Long?, val accounts: List<Account>) : PluginQuestion<String>()
 
   class ChooseFile : PluginQuestion<Uri>()
 

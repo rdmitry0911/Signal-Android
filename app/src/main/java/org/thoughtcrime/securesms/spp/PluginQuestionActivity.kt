@@ -8,9 +8,15 @@ package org.thoughtcrime.securesms.spp
 import android.net.Uri
 import android.os.Bundle
 import android.provider.DocumentsContract
+import android.text.format.DateUtils
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
@@ -20,6 +26,7 @@ import org.signal.core.util.concurrent.SignalExecutors
 import org.signal.core.util.logging.Log
 import org.thoughtcrime.securesms.BaseActivity
 import org.thoughtcrime.securesms.R
+import org.thoughtcrime.securesms.spp.PluginQuestion.AccountState
 
 /** Shows the current [PluginQuestion]. Closing it is a refusal. */
 class PluginQuestionActivity : BaseActivity() {
@@ -67,17 +74,45 @@ class PluginQuestionActivity : BaseActivity() {
       }
 
       is PluginQuestion.ChooseAccount -> setContent {
-        SignalTheme {
-          Dialogs.RadioListDialog(
-            title = stringResource(R.string.PluginBackup__choose_account),
-            labels = question.accounts.values.toTypedArray(),
-            values = question.accounts.keys.toTypedArray(),
-            selectedIndex = -1,
-            onSelected = { question.answer.complete(question.accounts.keys.elementAt(it)) },
-            onDismissRequest = { question.answer.complete(null) }
-          )
-        }
+        SignalTheme { ChooseAccount(question) }
       }
+    }
+  }
+
+  @Composable
+  private fun ChooseAccount(question: PluginQuestion.ChooseAccount) {
+    var chosen by rememberSaveable { mutableIntStateOf(if (question.accounts.size == 1) 0 else -1) }
+    val account = question.accounts.getOrNull(chosen)
+    if (account == null) {
+      Dialogs.RadioListDialog(
+        title = stringResource(R.string.PluginBackup__choose_account),
+        labels = question.accounts.map { if (it.state == AccountState.OPEN) stringResource(R.string.PluginBackup__open_account, it.number) else it.number }.toTypedArray(),
+        values = question.accounts.map { it.id }.toTypedArray(),
+        selectedIndex = -1,
+        onSelected = { chosen = it },
+        // Also called after a choice.
+        onDismissRequest = { if (chosen < 0) question.answer.complete(null) }
+      )
+    } else {
+      val backup = if (question.backupTime != null) {
+        stringResource(R.string.PluginBackup__backup_from, DateUtils.formatDateTime(this, question.backupTime, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_YEAR or DateUtils.FORMAT_SHOW_TIME))
+      } else {
+        stringResource(R.string.PluginBackup__a_backup)
+      }
+      val body = when (account.state) {
+        AccountState.OPEN -> R.string.PluginBackup__add_now
+        AccountState.CLOSED -> R.string.PluginBackup__add_later
+        AccountState.NEW -> R.string.PluginBackup__add_to_new
+      }
+      Dialogs.SimpleAlertDialog(
+        title = stringResource(R.string.PluginBackup__add_title, account.number),
+        body = stringResource(body, question.pluginName, backup),
+        confirm = stringResource(R.string.PluginBackup__add_confirm),
+        dismiss = stringResource(android.R.string.cancel),
+        onConfirm = { question.answer.complete(account.id) },
+        onDeny = { question.answer.complete(null) },
+        onDismissRequest = { question.answer.complete(null) }
+      )
     }
   }
 

@@ -53,6 +53,7 @@ import org.signal.spp.host.PluginStateFiles
 import org.thoughtcrime.securesms.backup.v2.local.ArchivedFilesWriter
 import org.thoughtcrime.securesms.backup.v2.local.proto.FilesFrame
 import org.thoughtcrime.securesms.backup.v2.local.proto.Metadata
+import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.testutil.MockSignalStoreRule
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -263,9 +264,58 @@ class PluginBackupFilesTest {
   @Test
   fun `nothing stays when the account is opened during the copy`() {
     seedBackup()
-    every { PendingLinkedProfile.isWaiting(any(), PROFILE) } returns false
-    assertFailure { stage() }.messageContains("not waiting")
+    every { PendingLinkedProfile.isWaiting(any(), PROFILE) } returnsMany listOf(true, false)
+    assertFailure { stage() }.messageContains("was opened or deleted meanwhile")
     assertThat(copy.exists()).isFalse()
+  }
+
+  @Test
+  fun `a backup for the open account is checked with its own key`() {
+    every { PendingLinkedProfile.isWaiting(any(), PROFILE) } returns false
+    AccountContextManager.mountedId = PROFILE
+    every { SignalStore.backup.messageBackupKey } returns key
+    every { SignalStore.account.requireAci() } returns aci
+
+    seedBackup(owner = ACI.from(UUID.randomUUID()))
+    assertFailure { stage() }.messageContains("Nothing was changed.")
+    assertThat(copy.exists()).isFalse()
+
+    seedBackup()
+    stage()
+    assertThat(StagedBackup.isReady(context, PROFILE)).isTrue()
+  }
+
+  @Test
+  fun `a backup for an account that is not open now waits, unless it says that it is of another account`() {
+    val profile = AccountContextManager.aciHash(aci.toString())
+    AccountContextManager.saveCredentials(context, AccountContextManager.AccountCredentials(aci = aci.toString()))
+    every { PendingLinkedProfile.isWaiting(any(), profile) } returns false
+    seedBackup()
+    fun stageThere(owner: String) = runBlocking { StagedBackup.stage(context, profile, SNAPSHOT, plugin, owner) }
+
+    assertFailure { stageThere(UUID.randomUUID().toString()) }.messageContains("It belongs to another account. Nothing was changed.")
+    stageThere(aci.toString())
+    assertThat(StagedBackup.isReady(context, profile)).isTrue()
+
+    // The same limit as for an account that was never opened.
+    val state = File(context.filesDir, "accounts/$profile/backup_import/state")
+    state.writeText(state.readText().replace(Regex("\"staged_at\":\\d+"), "\"staged_at\":1"))
+    StagedBackup.deleteUnused(context)
+    assertThat(StagedBackup.isReady(context, profile)).isFalse()
+  }
+
+  @Test
+  fun `the copy whose files are still restored is not replaced`() {
+    seedBackup()
+    stage()
+    AccountContextManager.mountedId = PROFILE
+    StagedBackup.onMessagesImported(context)
+    every { PendingLinkedProfile.isWaiting(any(), PROFILE) } returns false
+    every { SignalStore.backup.messageBackupKey } returns key
+    every { SignalStore.account.requireAci() } returns aci
+
+    assertFailure { stage() }.messageContains("still being restored")
+    assertThat(copied().size).isEqualTo(6)
   }
 
   @Test

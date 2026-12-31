@@ -684,6 +684,43 @@ class AttachmentTable(
       }
   }
 
+  /**
+   * Attachments from [firstId] on that wait for data which another attachment has already get it from there. The other
+   * attachments are not changed.
+   */
+  fun useDataOfOtherAttachments(firstId: Long) {
+    val waiting = readableDatabase
+      .select(ID, DATA_HASH_END)
+      .from(TABLE_NAME)
+      .where("$ID >= ? AND $TRANSFER_STATE = $TRANSFER_NEEDS_RESTORE AND $DATA_HASH_END NOT NULL", firstId)
+      .run()
+      .readToList { it.requireLong(ID) to it.requireNonNullString(DATA_HASH_END) }
+
+    for ((id, hash) in waiting) {
+      val data = readableDatabase
+        .select(*DATA_FILE_INFO_PROJECTION)
+        .from(TABLE_NAME)
+        .where("$DATA_HASH_END = ? AND $TRANSFER_STATE = $TRANSFER_PROGRESS_DONE AND $DATA_FILE NOT NULL", hash)
+        .run()
+        .readToList { it.readDataFileInfo() }
+        .firstOrNull() ?: continue
+
+      writableDatabase
+        .update(TABLE_NAME)
+        .values(
+          DATA_FILE to data.file.absolutePath,
+          DATA_SIZE to data.length,
+          DATA_RANDOM to data.random,
+          DATA_HASH_START to data.hashEnd,
+          METADATA_ID to data.metadataId,
+          TRANSFER_STATE to TRANSFER_PROGRESS_DONE,
+          TRANSFORM_PROPERTIES to TransformProperties.forSkipTransform().serialize()
+        )
+        .where("$ID = ?", id)
+        .run()
+    }
+  }
+
   fun getRemainingRestorableAttachmentSize(): Long {
     return readableDatabase
       .rawQuery(
@@ -3688,11 +3725,12 @@ class AttachmentTable(
    * This marks quotes with a special flag to indicate that they'd be eligible for reconstruction.
    * See [QUOTE_PENDING_RECONSTRUCTION].
    */
-  fun markQuotesThatNeedReconstruction() {
+  /** @param firstId attachments before this one are left as they are */
+  fun markQuotesThatNeedReconstruction(firstId: Long = 0) {
     writableDatabase
       .update(TABLE_NAME)
       .values(QUOTE to QUOTE_PENDING_RECONSTRUCTION)
-      .where("$QUOTE != 0 AND $DATA_FILE IS NULL AND $REMOTE_LOCATION IS NULL")
+      .where("$ID >= ? AND $QUOTE != 0 AND $DATA_FILE IS NULL AND $REMOTE_LOCATION IS NULL", firstId)
       .run()
   }
 

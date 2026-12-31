@@ -6787,6 +6787,28 @@
     <string name="PluginBackup__confirm">Create backup</string>
     <!-- Title of a list of phone numbers, shown after the user started to import a backup in a plugin -->
     <string name="PluginBackup__choose_account">Which account gets this backup?</string>
+    <!-- The account that is open now, in the list of accounts. %1$s is its phone number -->
+    <string name="PluginBackup__open_account">%1$s (open now)</string>
+    <!-- Title of a dialog. %1$s is a phone number -->
+    <string name="PluginBackup__add_title">Add old messages to %1$s?</string>
+    <!-- Part of a sentence in the next strings. %1$s is a date with the time -->
+    <string name="PluginBackup__backup_from">the backup from %1$s</string>
+    <!-- Part of a sentence in the next strings, if the date is not known -->
+    <string name="PluginBackup__a_backup">a backup</string>
+    <!-- For the account that is open now. %1$s is the name of a plugin, %2$s is one of the two strings before -->
+    <string name="PluginBackup__add_now">%1$s adds the messages of %2$s to this account now. Your messages, chats and settings stay as they are. Messages that you deleted after the backup was made come back.</string>
+    <!-- For an account that is not open now. %1$s and %2$s as before -->
+    <string name="PluginBackup__add_later">%1$s adds the messages of %2$s when you open this account. Open it within an hour. Your messages, chats and settings stay as they are. Messages that you deleted after the backup was made come back.</string>
+    <!-- For an account that was linked, but not opened yet. %1$s and %2$s as before -->
+    <string name="PluginBackup__add_to_new">%1$s brings the messages of %2$s into this account when you open it for the first time. Open it within an hour.</string>
+    <string name="PluginBackup__add_confirm">Add messages</string>
+    <!-- Notification -->
+    <plurals name="PluginBackup__added">
+        <item quantity="one">%1$d old message was added from the backup</item>
+        <item quantity="other">%1$d old messages were added from the backup</item>
+    </plurals>
+    <!-- Notification -->
+    <string name="PluginBackup__not_added">The backup could not be added. Nothing was changed.</string>
     <!-- Notification while a backup is copied to or from a plugin -->
     <string name="PluginBackup__in_progress">Copying a backup…</string>
     <!-- Title of a message shown when a linked account is opened for the first time and its backup cannot be used -->

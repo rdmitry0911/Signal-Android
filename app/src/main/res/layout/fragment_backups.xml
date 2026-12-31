@@ -223,18 +223,5 @@
             android:textAppearance="@style/Signal.Text.Preview"
             android:textColor="@color/signal_text_secondary" />
 
-        <androidx.appcompat.widget.AppCompatButton
-            android:id="@+id/fragment_backup_merge_restore"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="16dp"
-            android:layout_marginBottom="20dp"
-            android:background="@drawable/primary_action_button_background_36dp"
-            android:paddingStart="16dp"
-            android:paddingEnd="16dp"
-            android:text="Merge from backup"
-            android:textColor="@color/core_white"
-            app:backgroundTint="?colorAccent" />
-
     </LinearLayout>
 </androidx.core.widget.NestedScrollView>

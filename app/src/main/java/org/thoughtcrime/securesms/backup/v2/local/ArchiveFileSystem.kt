@@ -65,6 +65,9 @@ class ArchiveFileSystem private constructor(private val context: Context, root: 
       return ArchiveFileSystem(context, DocumentFile.fromFile(backupDirectory))
     }
 
+    /** When the snapshot with the directory [name] was made, or null if it has another name. */
+    fun timestampOf(name: String): Long? = name.replace(BACKUP_DIRECTORY_PREFIX, "").toMilliseconds().takeIf { it > 0 }
+
     fun openInputStream(context: Context, uri: Uri): InputStream? {
       return context.contentResolver.openInputStream(uri)
     }

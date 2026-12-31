@@ -18,6 +18,7 @@ import org.signal.core.util.logging.Log
 import org.signal.core.util.readFully
 import org.thoughtcrime.securesms.attachments.AttachmentId
 import org.thoughtcrime.securesms.backup.v2.BackupRepository
+import org.thoughtcrime.securesms.backup.v2.HistoryMerge
 import org.thoughtcrime.securesms.backup.v2.ImportResult
 import org.thoughtcrime.securesms.backup.v2.LocalBackupV2Event
 import org.thoughtcrime.securesms.backup.v2.local.proto.FilesFrame
@@ -196,42 +197,16 @@ object LocalArchiver {
   }
 
   /**
-   * Import archive data in merge mode — does not wipe existing data.
-   * Uses an external AEP/ACI to decrypt the backup (from a different account).
+   * Adds the messages of a snapshot to the open account. Does not restore attachments.
+   *
+   * @throws IOException if the snapshot is not readable, or not one of this account
    */
-  fun importMerge(
-    snapshotFileSystem: SnapshotFileSystem,
-    selfData: BackupRepository.SelfData,
-    externalBackupKey: MessageBackupKey,
-    externalAci: ACI
-  ): RestoreResult {
-    var metadataStream: InputStream? = null
-
-    try {
-      metadataStream = snapshotFileSystem.metadataInputStream() ?: return RestoreResult.failure(RestoreFailure.MetadataStream)
-      val metadata = Metadata.ADAPTER.decode(metadataStream.readFully(autoClose = false))
-
-      if (metadata.version > VERSION) {
-        Log.w(TAG, "[merge] Local backup version does not match, supported: $VERSION backup: ${metadata.version}")
-        return RestoreResult.failure(RestoreFailure.VersionMismatch(metadata.version, VERSION))
-      }
-
-      // Skip backup ID verification — this is a foreign backup from another account
-
-      val mainStreamLength = snapshotFileSystem.mainLength() ?: return ArchiveResult.failure(RestoreFailure.MainStream)
-
-      BackupRepository.importLocalMerge(
-        mainStreamFactory = { snapshotFileSystem.mainInputStream()!! },
-        mainStreamLength = mainStreamLength,
-        selfData = selfData,
-        externalBackupKey = externalBackupKey,
-        externalAci = externalAci
-      )
-    } finally {
-      metadataStream?.close()
-    }
-
-    return RestoreResult.success(RestoreSuccess.FullSuccess)
+  fun merge(snapshotFileSystem: SnapshotFileSystem, isCanceled: () -> Boolean, onProgress: (done: Long, total: Long) -> Unit): HistoryMerge.Result {
+    val metadata = snapshotFileSystem.metadataInputStream()?.use { Metadata.ADAPTER.decode(it.readFully()) } ?: throw IOException("The backup has no metadata")
+    if (!isSupported(metadata)) throw IOException("The backup has the unknown version ${metadata.version}")
+    if (!belongsTo(metadata, SignalStore.backup.messageBackupKey, SignalStore.account.requireAci())) throw IOException("The backup is not one of this account")
+    val length = snapshotFileSystem.mainLength() ?: throw IOException("The backup has no messages")
+    return BackupRepository.mergeLocal({ snapshotFileSystem.mainInputStream()!! }, length, isCanceled, onProgress)
   }
 
   fun isSupported(metadata: Metadata): Boolean = metadata.version <= VERSION

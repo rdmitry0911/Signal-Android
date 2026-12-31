@@ -21,7 +21,7 @@ import kotlin.time.Duration.Companion.seconds
  * runs it expects all media to be restored and will re-enqueue a new instance if not. Re-enqueue is likely to happen
  * when one of the restore queues finishes before the other(s).
  */
-class CheckRestoreMediaLeftJob private constructor(parameters: Parameters) : Job(parameters) {
+class CheckRestoreMediaLeftJob private constructor(parameters: Parameters, private val firstAttachmentId: Long) : Job(parameters) {
 
   companion object {
     const val KEY = "CheckRestoreMediaLeftJob"
@@ -29,18 +29,20 @@ class CheckRestoreMediaLeftJob private constructor(parameters: Parameters) : Job
     private val TAG = Log.tag(CheckRestoreMediaLeftJob::class)
   }
 
-  constructor(queue: String) : this(
-    Parameters.Builder()
+  /** @param firstAttachmentId attachments before this one were there before the restore, and are left as they are */
+  constructor(queue: String, firstAttachmentId: Long = 0) : this(
+    parameters = Parameters.Builder()
       .setQueue(queue)
       .setLifespan(Parameters.IMMORTAL)
       .setGlobalPriority(Parameters.PRIORITY_LOW)
       .setMaxAttempts(2)
-      .build()
+      .build(),
+    firstAttachmentId = firstAttachmentId
   )
 
   override fun getFactoryKey(): String = KEY
 
-  override fun serialize(): ByteArray? = null
+  override fun serialize(): ByteArray? = firstAttachmentId.toString().toByteArray()
 
   override fun run(): Result {
     val remainingAttachmentSize = SignalDatabase.attachments.getRemainingRestorableAttachmentSize()
@@ -56,7 +58,7 @@ class CheckRestoreMediaLeftJob private constructor(parameters: Parameters) : Job
       }
 
       if (!SignalStore.backup.backsUpMedia) {
-        SignalDatabase.attachments.markQuotesThatNeedReconstruction()
+        SignalDatabase.attachments.markQuotesThatNeedReconstruction(firstAttachmentId)
         AppDependencies.jobManager.add(QuoteThumbnailReconstructionJob())
       }
     } else if (runAttempt == 0) {
@@ -74,7 +76,7 @@ class CheckRestoreMediaLeftJob private constructor(parameters: Parameters) : Job
 
   class Factory : Job.Factory<CheckRestoreMediaLeftJob?> {
     override fun create(parameters: Parameters, serializedData: ByteArray?): CheckRestoreMediaLeftJob {
-      return CheckRestoreMediaLeftJob(parameters)
+      return CheckRestoreMediaLeftJob(parameters, serializedData?.decodeToString()?.toLongOrNull() ?: 0)
     }
   }
 }

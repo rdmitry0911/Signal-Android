@@ -254,6 +254,7 @@ public class ApplicationContext extends Application implements AppForegroundObse
               .addNonBlocking(() -> InactiveAccountFetchJob.enqueueIfNecessary(this, "app_start"))
               .addNonBlocking(() -> org.thoughtcrime.securesms.spp.PluginFiles.cleanUp(this))
               .addNonBlocking(() -> org.thoughtcrime.securesms.spp.StagedBackup.deleteIfRestored(this))
+              .addPostRender(() -> org.thoughtcrime.securesms.spp.StagedBackup.mergeAtOpening(this))
               .addNonBlocking(this::initializeCircumvention)
               .addNonBlocking(this::initializeCleanup)
               .addNonBlocking(this::initializeGlideCodecs)

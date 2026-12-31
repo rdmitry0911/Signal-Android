@@ -23,6 +23,7 @@ import org.signal.core.util.logging.Log
 import org.signal.spp.protocol.SignalMethods
 import org.thoughtcrime.securesms.R
 import org.thoughtcrime.securesms.backup.v2.BackupRepository
+import org.thoughtcrime.securesms.backup.v2.HistoryMerge
 import org.thoughtcrime.securesms.backup.v2.LocalBackupV2Event
 import org.thoughtcrime.securesms.backup.v2.local.ArchiveFileSystem
 import org.thoughtcrime.securesms.backup.v2.local.LocalArchiver
@@ -50,10 +51,11 @@ import org.signal.core.util.Result as SignalResult
  *     export, because the answer has the key of the backup.
  *   signal/signBackupStatement { statement } -> { signature }
  *     Signs one statement about the last export with the identity key of the account, see [PluginExport].
- *   signal/importLocalBackup { directory, account?: { aci } } -> { staged: true }
- *     `directory` is a `snapshot_directory`. The user chooses one of the accounts that are linked, but
- *     were not opened yet, and Signal imports the backup when the user opens that account. `account` is
- *     the owner of the backup as far as the plugin knows it.
+ *   signal/importLocalBackup { directory, account?: { aci } }
+ *       -> { imported: true, added, existing, skipped }, or { staged: true }
+ *     `directory` is a `snapshot_directory`. The user chooses one of the accounts of this device, and confirms
+ *     every import. The open account gets the messages at once, see [HistoryMerge]; another one gets them when
+ *     the user opens it, see [StagedBackup]. `account` is the owner of the backup as far as the plugin knows it.
  *
  * @param takeClick true if the user has clicked something in the plugin, not longer ago than this
  * @param notifyProgress sends `plugin/onHostProgress` to the plugin
@@ -138,18 +140,47 @@ internal class PluginBackups(
   }
 
   suspend fun import(plugin: CallingPlugin, params: JsonObject): JsonElement = withDirectory(params) { directory ->
-    val waiting = PendingLinkedProfile.list(context).associate { AccountContextManager.aciHash(it.aci) to it.e164 }
-    check(waiting.isNotEmpty()) { "No account is waiting for a backup. Link the account again, and import the backup before you open it." }
+    val accounts = accounts()
+    check(accounts.isNotEmpty()) { "There is no account on this device that can get the backup." }
     // Longer: after the click the plugin first checks the whole backup.
     val progress = progress(plugin, SignalMethods.IMPORT_LOCAL_BACKUP)
-    val profileId = ask(PluginQuestion.ChooseAccount(waiting), plugin, 10.minutes, progress)
+    val profileId = ask(PluginQuestion.ChooseAccount(plugin.name, ArchiveFileSystem.timestampOf(directory.substringAfterLast('/')), accounts), plugin, 10.minutes, progress)
       ?: throw IllegalStateException("You did not choose an account. Nothing was imported.")
 
     val owner = ((params["account"] as? JsonObject)?.get("aci") as? JsonPrimitive)?.contentOrNull
+    val isOpen = profileId == AccountContextManager.mountedId
+    val coroutine = currentCoroutineContext()
     inForeground {
       PluginCopy.withoutPaths { StagedBackup.stage(context, profileId, directory, plugin, owner) { progress.report(it, null) } }
+      if (isOpen) {
+        val result = StagedBackup.merge(context, isCanceled = { !coroutine.isActive }) { done, total -> progress.report(done, total) }
+        buildJsonObject {
+          put("imported", true)
+          put("added", result.added)
+          put("existing", result.existing)
+          put("skipped", result.skipped)
+        }
+      } else {
+        buildJsonObject { put("staged", true) }
+      }
     }
-    buildJsonObject { put("staged", true) }
+  }
+
+  /** The open account is the first one. */
+  private fun accounts(): List<PluginQuestion.Account> {
+    val waiting = PendingLinkedProfile.list(context).associateBy { AccountContextManager.aciHash(it.aci) }
+    val all = AccountContextManager.listAccounts(context).associateBy { AccountContextManager.aciHash(it.aci) } + waiting
+    return all
+      .map { (id, account) ->
+        val state = when (id) {
+          AccountContextManager.mountedId -> PluginQuestion.AccountState.OPEN
+          in waiting -> PluginQuestion.AccountState.NEW
+          else -> PluginQuestion.AccountState.CLOSED
+        }
+        PluginQuestion.Account(id, account.e164.ifEmpty { account.displayName }, state)
+      }
+      .filter { it.state != PluginQuestion.AccountState.OPEN || (SignalStore.account.isRegistered && !PendingLinkedProfile.isWaitingForImport()) }
+      .sortedBy { it.state }
   }
 
   private suspend fun <T> withDirectory(params: JsonObject, work: suspend (String) -> T): T {

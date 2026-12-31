@@ -5,6 +5,7 @@
 package org.thoughtcrime.securesms.jobs
 
 import android.net.Uri
+import okio.ByteString.Companion.toByteString
 import org.signal.core.models.backup.MediaName
 import org.signal.core.util.Base64
 import org.signal.core.util.StreamUtil
@@ -14,6 +15,7 @@ import org.signal.libsignal.protocol.InvalidMacException
 import org.signal.libsignal.protocol.InvalidMessageException
 import org.thoughtcrime.securesms.attachments.AttachmentId
 import org.thoughtcrime.securesms.backup.v2.ArchiveRestoreProgress
+import org.thoughtcrime.securesms.backup.v2.HistoryMerge
 import org.thoughtcrime.securesms.backup.v2.local.ArchiveFileSystem
 import org.thoughtcrime.securesms.database.AttachmentTable
 import org.thoughtcrime.securesms.database.AttachmentTable.LocalRestorableAttachment
@@ -35,7 +37,8 @@ class RestoreLocalAttachmentJob private constructor(
   private val attachmentId: AttachmentId,
   private val messageId: Long,
   private val restoreUri: Uri,
-  private val size: Long
+  private val size: Long,
+  private val localBackupKey: ByteArray? = null
 ) : Job(parameters) {
 
   companion object {
@@ -84,12 +87,38 @@ class RestoreLocalAttachmentJob private constructor(
       AppDependencies.jobManager.addAll(checkDoneJobs)
     }
 
+    /**
+     * For a backup that was added to the messages of this device, see [HistoryMerge]. Attachments that are not from this
+     * backup are left as they are.
+     */
+    fun enqueueAfterHistoryMerge(mediaNameToFileInfo: Map<String, DocumentFileInfo>, merge: HistoryMerge.Result) {
+      val missing = mutableListOf<AttachmentId>()
+      val jobs = mutableListOf<Job>()
+      for (attachment in SignalDatabase.attachments.getRestorableLocalAttachments(Int.MAX_VALUE)) {
+        val hash = attachment.plaintextHash ?: continue
+        val key = merge.localKeys[Base64.encodeWithPadding(hash)] ?: continue
+        val fileInfo = mediaNameToFileInfo[MediaName.forLocalBackupFilename(hash, key).name]
+        if (fileInfo != null) {
+          jobs += RestoreLocalAttachmentJob(queueName(jobs.size), attachment, fileInfo, key)
+        } else {
+          missing += attachment.attachmentId
+        }
+      }
+      SignalDatabase.attachments.setRestoreTransferState(missing, AttachmentTable.TRANSFER_PROGRESS_FAILED)
+
+      Log.i(TAG, "Restoring ${jobs.size} attachments of the backup, ${missing.size} are not in it")
+      if (jobs.isEmpty()) return
+      jobs.forEach { AppDependencies.jobManager.add(it) }
+      ArchiveRestoreProgress.onRestoringMedia()
+      AppDependencies.jobManager.addAll((0 until CONCURRENT_QUEUES).map { CheckRestoreMediaLeftJob(queueName(it), merge.firstAttachmentId) })
+    }
+
     private fun queueName(index: Int): String {
       return "RestoreLocalAttachmentJob_${index % CONCURRENT_QUEUES}"
     }
   }
 
-  private constructor(queue: String, attachment: LocalRestorableAttachment, info: DocumentFileInfo) : this(
+  private constructor(queue: String, attachment: LocalRestorableAttachment, info: DocumentFileInfo, localBackupKey: ByteArray? = null) : this(
     Parameters.Builder()
       .setQueue(queue)
       .setLifespan(Parameters.IMMORTAL)
@@ -98,7 +127,8 @@ class RestoreLocalAttachmentJob private constructor(
     attachmentId = attachment.attachmentId,
     messageId = attachment.mmsId,
     restoreUri = info.documentFile.uri,
-    size = info.size
+    size = info.size,
+    localBackupKey = localBackupKey
   )
 
   override fun serialize(): ByteArray {
@@ -106,7 +136,8 @@ class RestoreLocalAttachmentJob private constructor(
       attachmentId = attachmentId.id,
       messageId = messageId,
       fileUri = restoreUri.toString(),
-      fileSize = size
+      fileSize = size,
+      localBackupKey = localBackupKey?.toByteString()
     ).encode()
   }
 
@@ -128,7 +159,8 @@ class RestoreLocalAttachmentJob private constructor(
       return Result.failure()
     }
 
-    if (attachment.dataHash == null || attachment.metadata?.localBackupKey == null) {
+    val key = localBackupKey ?: attachment.metadata?.localBackupKey?.key
+    if (attachment.dataHash == null || key == null) {
       Log.w(TAG, "Attachment no longer has a plaintext hash or local backup key")
       return Result.failure()
     }
@@ -152,7 +184,7 @@ class RestoreLocalAttachmentJob private constructor(
         streamSupplier = streamSupplier,
         streamLength = size,
         plaintextLength = attachment.size,
-        combinedKeyMaterial = attachment.metadata.localBackupKey.key,
+        combinedKeyMaterial = key,
         integrityCheck = IntegrityCheck.forPlaintextHash(
           plaintextHash = Base64.decode(attachment.dataHash)
         ),
@@ -207,7 +239,8 @@ class RestoreLocalAttachmentJob private constructor(
         attachmentId = AttachmentId(data.attachmentId),
         messageId = data.messageId,
         restoreUri = Uri.parse(data.fileUri),
-        size = data.fileSize
+        size = data.fileSize,
+        localBackupKey = data.localBackupKey?.toByteArray()
       )
     }
   }

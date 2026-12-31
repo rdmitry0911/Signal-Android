@@ -5,7 +5,11 @@
 
 package org.thoughtcrime.securesms.spp
 
+import android.app.PendingIntent
 import android.content.Context
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -13,28 +17,39 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.signal.core.models.ServiceId.ACI
 import org.signal.core.models.backup.MessageBackupKey
+import org.signal.core.util.PendingIntentFlags
 import org.signal.core.util.logging.Log
+import org.thoughtcrime.securesms.MainActivity
+import org.thoughtcrime.securesms.R
+import org.thoughtcrime.securesms.backup.v2.HistoryMerge
 import org.thoughtcrime.securesms.backup.v2.local.ArchiveFileSystem
 import org.thoughtcrime.securesms.backup.v2.local.ArchivedFilesReader
 import org.thoughtcrime.securesms.backup.v2.local.LocalArchiver
 import org.thoughtcrime.securesms.backup.v2.local.SnapshotFileSystem
 import org.thoughtcrime.securesms.backup.v2.local.proto.Metadata
 import org.thoughtcrime.securesms.database.SignalDatabase
+import org.thoughtcrime.securesms.jobs.RestoreLocalAttachmentJob
+import org.thoughtcrime.securesms.keyvalue.SignalStore
+import org.thoughtcrime.securesms.notifications.NotificationChannels
+import org.thoughtcrime.securesms.notifications.NotificationIds
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
+import java.io.IOException
 import kotlin.time.Duration.Companion.hours
 
 /**
- * The backup for a profile that is linked, but was not opened yet. Its database can only be written while
- * the profile is open, so a copy waits in the directory of the profile:
+ * A backup for one of the profiles of this device. The database of a profile can only be written while the
+ * profile is open, so a copy waits in the directory of the profile:
  *
  *   backup_import/SignalBackups/signal-backup/{metadata,main,files}
  *   backup_import/SignalBackups/files/xx/...
  *   backup_import/state   ← written last: without it the copy is not complete
  *
- * The first opening imports it, see [PendingLinkedProfile] and RestoreLocalBackupActivity. The copy goes
- * when the media is restored too, or when the profile was not opened within an hour.
+ * The first opening of a profile imports it into the empty database, see [PendingLinkedProfile] and
+ * RestoreLocalBackupActivity. A profile that was opened before gets the messages added to its own, see [merge]: at
+ * once if it is open, else at its next opening. The copy goes when the media is restored too, or when the profile was
+ * not opened within an hour.
  */
 object StagedBackup {
 
@@ -58,7 +73,14 @@ object StagedBackup {
    * @throws IllegalStateException with a message for the user
    */
   suspend fun stage(context: Context, profileId: String, directory: String, plugin: CallingPlugin, owner: String? = null, onCopied: (Long) -> Unit = {}) {
-    val (key, aci) = PendingLinkedProfile.backupKey(context, profileId)
+    val isWaiting = PendingLinkedProfile.isWaiting(context, profileId)
+    val (key, aci) = when {
+      isWaiting -> PendingLinkedProfile.backupKey(context, profileId)
+      profileId == AccountContextManager.mountedId -> SignalStore.backup.messageBackupKey to SignalStore.account.requireAci()
+      // Its key is in its own database. It is checked when the account is opened.
+      else -> null to ACI.parseOrThrow(checkNotNull(AccountContextManager.getCredentials(context, profileId)) { "this account is not on this device any more" }.aci)
+    }
+    check(read(context, profileId)?.isImported != true) { "The files of the previous backup are still being restored in this account. Try again later." }
     val dir = dir(context, profileId)
     val backups = File(dir, ArchiveFileSystem.MAIN_DIRECTORY_NAME)
     val snapshot = File(backups, ArchiveFileSystem.BACKUP_DIRECTORY_PREFIX)
@@ -80,7 +102,7 @@ object StagedBackup {
     try {
       snapshot.mkdirs()
       copy("$directory/${SnapshotFileSystem.METADATA_NAME}", File(snapshot, SnapshotFileSystem.METADATA_NAME), isDurable = true, maxSize = MAX_METADATA_SIZE)
-      requireSameAccount(File(snapshot, SnapshotFileSystem.METADATA_NAME), key, aci, owner)
+      requireSameAccount(File(snapshot, SnapshotFileSystem.METADATA_NAME), key, aci, owner, isWaiting)
       copy("$directory/${SnapshotFileSystem.MAIN_NAME}", File(snapshot, SnapshotFileSystem.MAIN_NAME), isDurable = true)
       val list = File(snapshot, SnapshotFileSystem.FILES_NAME)
       copy("$directory/${SnapshotFileSystem.FILES_NAME}", list, isDurable = true)
@@ -102,7 +124,7 @@ object StagedBackup {
       plugin.files.read("$directory/${SnapshotFileSystem.METADATA_NAME}").close()
 
       synchronized(AccountContextManager.lock) {
-        check(PendingLinkedProfile.isWaiting(context, profileId)) { "this account is not waiting for a backup any more" }
+        check(PendingLinkedProfile.isWaiting(context, profileId) == isWaiting && AccountContextManager.accountDir(context, profileId).exists()) { "this account was opened or deleted meanwhile. Try again" }
         write(context, profileId, State(stagedAt = System.currentTimeMillis()))
       }
       Log.i(TAG, "A backup is ready for $profileId: ${names.size - missing} media files, $missing missing")
@@ -114,7 +136,7 @@ object StagedBackup {
   }
 
   /** The metadata decides. It does not say why it does not fit; for that there is [owner]. */
-  private fun requireSameAccount(file: File, key: MessageBackupKey, aci: ACI, owner: String?) {
+  private fun requireSameAccount(file: File, key: MessageBackupKey?, aci: ACI, owner: String?, isWaiting: Boolean) {
     val metadata = try {
       Metadata.ADAPTER.decode(file.readBytes())
     } catch (_: Exception) {
@@ -122,13 +144,14 @@ object StagedBackup {
     }
     check(LocalArchiver.isSupported(metadata)) { "This backup was made by a newer version of Signal. Update Signal first." }
     val isOther = owner != null && !owner.equals(aci.toString(), ignoreCase = true)
-    check(!isOther && LocalArchiver.belongsTo(metadata, key, aci)) {
+    check(!isOther && (key == null || LocalArchiver.belongsTo(metadata, key, aci))) {
       val reason = when {
         isOther -> "It belongs to another account."
         owner != null -> "The recovery key of this account was changed after the backup was made, so the backup cannot be opened with the new one."
         else -> "It belongs to another account, or the recovery key of this account was changed after the backup was made."
       }
-      "The backup was not imported. $reason This device is linked without the old messages."
+      val rest = if (isWaiting) "This device is linked without the old messages." else "Nothing was changed."
+      "The backup was not imported. $reason $rest"
     }
   }
 
@@ -152,6 +175,57 @@ object StagedBackup {
     val profileId = AccountContextManager.mountedId ?: return
     val state = read(context, profileId) ?: return
     write(context, profileId, State(state.stagedAt, state.attempts, isImported = true))
+  }
+
+  /**
+   * Adds the messages of the copy to the open account, which has its own already.
+   *
+   * @throws IllegalStateException with a message for the user. Nothing was changed then, and the copy is gone.
+   */
+  fun merge(context: Context, isCanceled: () -> Boolean = { false }, onProgress: (done: Long, total: Long) -> Unit = { _, _ -> }): HistoryMerge.Result {
+    val profileId = checkNotNull(AccountContextManager.mountedId)
+    try {
+      val archive = nextAttempt(context)?.let { ArchiveFileSystem.fromFile(context, it) }
+      val snapshot = archive?.listSnapshots()?.firstOrNull() ?: throw IOException("There is no backup")
+      val result = LocalArchiver.merge(SnapshotFileSystem(context, snapshot.file), isCanceled, onProgress)
+      RestoreLocalAttachmentJob.enqueueAfterHistoryMerge(archive.filesFileSystem.allFiles(), result)
+      onMessagesImported(context)
+      deleteIfRestored(context)
+      return result
+    } catch (e: Exception) {
+      Log.w(TAG, "The backup was not added", e)
+      discard(context, profileId)
+      if (e is HistoryMerge.CanceledException) throw CancellationException("canceled")
+      throw IllegalStateException("The backup could not be added. Nothing was changed.")
+    }
+  }
+
+  /**
+   * Called at every start: the account was not open when the user chose the backup for it, or the app was closed while
+   * the messages were added.
+   */
+  @JvmStatic
+  fun mergeAtOpening(context: Context) {
+    val profileId = AccountContextManager.mountedId ?: return
+    val state = read(context, profileId)?.takeUnless { it.isImported } ?: return
+    if (!SignalStore.account.isRegistered || PendingLinkedProfile.isWaiting(context, profileId) || PendingLinkedProfile.isWaitingForImport()) return
+    if (isTooOld(state)) {
+      discard(context, profileId)
+      return
+    }
+    val text = try {
+      val result = merge(context)
+      context.resources.getQuantityString(R.plurals.PluginBackup__added, result.added, result.added)
+    } catch (_: IllegalStateException) {
+      context.getString(R.string.PluginBackup__not_added)
+    }
+    val notification = NotificationCompat.Builder(context, NotificationChannels.getInstance().BACKUPS)
+      .setSmallIcon(R.drawable.ic_signal_backup)
+      .setContentTitle(text)
+      .setAutoCancel(true)
+      .setContentIntent(PendingIntent.getActivity(context, 0, MainActivity.clearTop(context), PendingIntentFlags.mutable()))
+      .build()
+    NotificationManagerCompat.from(context).notify(NotificationIds.PLUGIN_BACKUP_ADDED, notification)
   }
 
   /** Called when media was restored, and at every start. */
@@ -187,7 +261,7 @@ object StagedBackup {
   @JvmStatic
   fun deleteUnused(context: Context) = synchronized(AccountContextManager.lock) {
     for (profileId in profilesWithBackup(context)) {
-      if (PendingLinkedProfile.isWaiting(context, profileId) && profileId != AccountContextManager.mountedId && read(context, profileId)?.let { isTooOld(it) } == true) {
+      if (profileId != AccountContextManager.mountedId && read(context, profileId)?.let { !it.isImported && isTooOld(it) } == true) {
         Log.i(TAG, "The backup for $profileId was not used within an hour, deleting it")
         discard(context, profileId)
       }

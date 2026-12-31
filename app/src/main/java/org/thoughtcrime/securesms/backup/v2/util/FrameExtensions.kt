@@ -49,28 +49,27 @@ private fun ChatItem.getAllReferencedArchiveAttachmentInfos(): Set<ArchiveAttach
 
   // The user could have many chat items, and most will not have attachments. To avoid allocating unnecessary sets, we do this little trick.
   // (Note: emptySet() returns a constant under the hood, so that's fine)
-  fun appendToOutput(item: ArchiveAttachmentInfo) {
-    if (out == null) {
-      out = mutableSetOf()
+  this.forEachFilePointer { pointer, isQuote ->
+    pointer.toArchiveAttachmentInfo(forQuote = isQuote)?.let { info ->
+      val set = out ?: mutableSetOf<ArchiveAttachmentInfo>().also { out = it }
+      set.add(info)
     }
-
-    out.add(item)
-  }
-
-  this.contactMessage?.contact?.avatar?.toArchiveAttachmentInfo()?.let { appendToOutput(it) }
-  this.directStoryReplyMessage?.textReply?.longText?.toArchiveAttachmentInfo()?.let { appendToOutput(it) }
-  this.standardMessage?.attachments?.mapNotNull { it.pointer?.toArchiveAttachmentInfo() }?.forEach { appendToOutput(it) }
-  this.standardMessage?.quote?.attachments?.mapNotNull { it.thumbnail?.pointer?.toArchiveAttachmentInfo(forQuote = true) }?.forEach { appendToOutput(it) }
-  this.standardMessage?.linkPreview?.mapNotNull { it.image?.toArchiveAttachmentInfo() }?.forEach { appendToOutput(it) }
-  this.standardMessage?.longText?.toArchiveAttachmentInfo()?.let { appendToOutput(it) }
-  this.stickerMessage?.sticker?.data_?.toArchiveAttachmentInfo()?.let { appendToOutput(it) }
-  this.viewOnceMessage?.attachment?.pointer?.toArchiveAttachmentInfo()?.let { appendToOutput(it) }
-
-  this.revisions.forEach { revision ->
-    revision.getAllReferencedArchiveAttachmentInfos().forEach { appendToOutput(it) }
   }
 
   return out ?: emptySet()
+}
+
+/** Also those of earlier versions of the message. */
+fun ChatItem.forEachFilePointer(action: (pointer: FilePointer, isQuote: Boolean) -> Unit) {
+  this.contactMessage?.contact?.avatar?.let { action(it, false) }
+  this.directStoryReplyMessage?.textReply?.longText?.let { action(it, false) }
+  this.standardMessage?.attachments?.forEach { attachment -> attachment.pointer?.let { action(it, false) } }
+  this.standardMessage?.quote?.attachments?.forEach { attachment -> attachment.thumbnail?.pointer?.let { action(it, true) } }
+  this.standardMessage?.linkPreview?.forEach { preview -> preview.image?.let { action(it, false) } }
+  this.standardMessage?.longText?.let { action(it, false) }
+  this.stickerMessage?.sticker?.data_?.let { action(it, false) }
+  this.viewOnceMessage?.attachment?.pointer?.let { action(it, false) }
+  this.revisions.forEach { it.forEachFilePointer(action) }
 }
 
 private fun FilePointer.toArchiveAttachmentInfo(forQuote: Boolean = false, isWallpaper: Boolean = false): ArchiveAttachmentInfo? {

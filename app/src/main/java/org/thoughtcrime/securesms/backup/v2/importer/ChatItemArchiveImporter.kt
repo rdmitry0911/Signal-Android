@@ -95,11 +95,14 @@ import org.thoughtcrime.securesms.backup.v2.proto.GiftBadge as BackupGiftBadge
 /**
  * An object that will ingest all of the [ChatItem]s you want to write, buffer them until hitting a specified batch size, and then batch insert them
  * for fast throughput.
+ *
+ * @param isMerge the database has messages already. Their rows are not changed, and a message that cannot be inserted is an error.
  */
 class ChatItemArchiveImporter(
   private val db: SQLiteDatabase,
   private val importState: ImportState,
-  private val batchSize: Int
+  private val batchSize: Int,
+  private val isMerge: Boolean = false
 ) {
   companion object {
     private val TAG = Log.tag(ChatItemArchiveImporter::class.java)
@@ -165,6 +168,7 @@ class ChatItemArchiveImporter(
   private val selfId = Recipient.self().id
   private val buffer: Buffer = Buffer()
   private var messageId: Long = SqlUtil.getNextAutoIncrementId(db, MessageTable.TABLE_NAME)
+  private val firstMessageId: Long = messageId
 
   /**
    * Indicate that you want to insert the [ChatItem] into the database.
@@ -241,16 +245,21 @@ class ChatItemArchiveImporter(
       return false
     }
 
+    // Reactions and receipts have these ids already.
+    val firstId = messageId - buffer.messages.size
     var messageInsertIndex = 0
     try {
       SqlUtil.buildBulkInsert(MessageTable.TABLE_NAME, MESSAGE_COLUMNS, buffer.messages.map { it.contentValues }, onConflict = "IGNORE").forEach { query ->
         db.rawQuery("${query.where} RETURNING ${MessageTable.ID}", query.whereArgs).forEach { cursor ->
           val finalMessageId = cursor.requireLong(MessageTable.ID)
+          check(!isMerge || finalMessageId == firstId + messageInsertIndex) { "A message got another id than expected" }
           val relatedInsert = buffer.messages[messageInsertIndex++]
           relatedInsert.followUp?.invoke(finalMessageId)
         }
       }
+      check(!isMerge || messageInsertIndex == buffer.messages.size) { "A message was not inserted" }
     } catch (e: SQLException) {
+      if (isMerge) throw e
       Log.w(TAG, "Failed to bulk-insert message! Trying one at at time.", e)
       performIndividualMessageInserts(buffer.messages)
     }
@@ -269,6 +278,8 @@ class ChatItemArchiveImporter(
 
     return true
   }
+
+  private fun canChange(id: Long): Boolean = !isMerge || id >= firstMessageId
 
   private fun performIndividualMessageInserts(messageInserts: List<MessageInsert>) {
     for (message in messageInserts) {
@@ -350,7 +361,7 @@ class ChatItemArchiveImporter(
             .where("${MessageTable.ID} = ?", endPollMessageId)
             .run()
 
-          if (pollId != null) {
+          if (pollId != null && canChange(pollMessageId)) {
             SignalDatabase.polls.endPoll(pollId = pollId, endingMessageId = endPollMessageId)
           }
         }
@@ -372,7 +383,7 @@ class ChatItemArchiveImporter(
               .where("${MessageTable.ID} = ?", pinUpdateMessageId)
               .run()
 
-            if (pinnedMessageId != -1L) {
+            if (pinnedMessageId != -1L && canChange(pinnedMessageId)) {
               db.update(MessageTable.TABLE_NAME)
                 .values(MessageTable.PINNING_MESSAGE_ID to pinUpdateMessageId)
                 .where("${MessageTable.ID} = ?", pinnedMessageId)
@@ -841,6 +852,10 @@ class ChatItemArchiveImporter(
       this.addQuote(standardMessage.quote)
     }
   }
+
+  /** Type, text and extras of the row that [import] would insert for this update. */
+  fun contentOf(updateMessage: ChatUpdateMessage): ContentValues =
+    contentValuesOf(MessageTable.TYPE to MessageTypes.BASE_INBOX_TYPE).apply { addUpdateMessage(updateMessage, selfId, selfId) }
 
   private fun ContentValues.addUpdateMessage(updateMessage: ChatUpdateMessage, fromRecipientId: RecipientId, toRecipientId: RecipientId) {
     var typeFlags: Long = 0

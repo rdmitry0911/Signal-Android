@@ -104,11 +104,6 @@ public class BackupsPreferenceFragment extends Fragment {
     verify.setOnClickListener(unused -> BackupDialog.showVerifyBackupPassphraseDialog(requireContext()));
     timer.setOnClickListener(unused -> pickTime());
 
-    View mergeRestore = view.findViewById(R.id.fragment_backup_merge_restore);
-    mergeRestore.setOnClickListener(unused -> {
-      startActivity(new Intent(requireContext(), org.thoughtcrime.securesms.backup.v2.MergeRestoreActivity.class));
-    });
-
     formatter.setMinimumFractionDigits(1);
     formatter.setMaximumFractionDigits(1);
 
