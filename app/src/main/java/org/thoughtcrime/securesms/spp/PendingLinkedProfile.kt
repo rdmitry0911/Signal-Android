@@ -26,6 +26,7 @@ import org.thoughtcrime.securesms.dependencies.AppDependencies
 import org.thoughtcrime.securesms.jobs.PreKeysSyncJob
 import org.thoughtcrime.securesms.jobs.RefreshOwnProfileJob
 import org.thoughtcrime.securesms.jobs.RotateCertificateJob
+import org.thoughtcrime.securesms.jobs.StorageSyncJob
 import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.registration.data.RegistrationRepository
 import org.thoughtcrime.securesms.service.RotateSignedPreKeyListener
@@ -192,7 +193,8 @@ object PendingLinkedProfile {
     SignalStore.registration.restoreDecisionState = decision
     SignalStore.registration.markRegistrationComplete()
 
-    AppDependencies.jobManager.add(RefreshOwnProfileJob())
+    // The settings of the account on the phone are newer than an imported backup. The profile job does nothing before the first sync.
+    AppDependencies.jobManager.startChain(StorageSyncJob.forRemoteChange()).then(RefreshOwnProfileJob()).enqueue()
     AppDependencies.jobManager.add(RotateCertificateJob())
     RotateSignedPreKeyListener.schedule(context)
   }
