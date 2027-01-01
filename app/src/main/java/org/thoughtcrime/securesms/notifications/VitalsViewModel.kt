@@ -50,6 +50,11 @@ class VitalsViewModel(private val context: Application) : AndroidViewModel(conte
 
   private fun checkHeuristics(): Single<State> {
     return Single.fromCallable {
+      if (SignalStore.account.aci == null) {
+        // A plugin that manages accounts opens the app before there is one.
+        return@fromCallable State.NONE
+      }
+
       val deviceSpecificCondition = SlowNotificationHeuristics.getDeviceSpecificShowCondition()
 
       val shouldShowDeviceSpecificDialog = SlowNotificationHeuristics.shouldShowDeviceSpecificDialog()
