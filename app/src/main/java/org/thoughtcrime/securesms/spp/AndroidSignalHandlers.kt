@@ -781,6 +781,8 @@ class AndroidSignalHandlers internal constructor(
       Log.w(TAG, "deleteProfile: rejected")
       throw IllegalArgumentException("profile_id: cannot be deleted")
     }
+    InactiveAccountConnections.update(appContext)
+    InactiveAccountCalls.deleted(appContext, profileId)
     BackgroundNotifier.cancel(appContext, profileId)
     return buildJsonObject {
       put("ok", true)
@@ -1323,6 +1325,11 @@ class AndroidSignalHandlers internal constructor(
           put("decrypted", true)
         }
         notForLog += listOf(eventId, callId)
+        if (kind is EnvelopeKind.CallEnd) {
+          InactiveAccountCalls.ended(appContext, profileId, callId)
+        } else {
+          InactiveAccountCalls.offered(profileId, eventId, InactiveAccountCalls.Offer(callId, envelope?.serverTimestamp ?: header.serverTimestamp))
+        }
         events.add(DrainEvent(if (kind is EnvelopeKind.CallEnd) "call_state" else "call_offer", eventId, headerJson, null, logType = "message"))
         continue
       }
@@ -1486,7 +1493,7 @@ class AndroidSignalHandlers internal constructor(
     }
     Log.i(TAG, "AndroidSignalHandlers: showNotification profile_id=$profileId type=${if (eventId in notForLog) "message" else type} event_id=$eventId")
 
-    val shown = title.isNotEmpty() && BackgroundNotifier.show(appContext, profileId, isCall = type == "call_offer", title = title, body = body)
+    val shown = title.isNotEmpty() && BackgroundNotifier.show(appContext, profileId, isCall = type == "call_offer", title = title, body = body, offer = InactiveAccountCalls.answerable(profileId, eventId))
     return buildJsonObject {
       put("ok", shown)
       if (!shown) put("reason", "notifications_not_allowed")

@@ -3428,6 +3428,8 @@
     <string name="WebRtcCallScreen__decline">Отклонить</string>
     <!-- Label with hyphenation. Translation can use soft hyphen - Unicode U+00AD -->
     <string name="WebRtcCallScreen__answer">Ответить</string>
+    <string name="AccountCallActivity__ignore">Игнорировать</string>
+    <string name="AccountCallActivity__opening_the_account">Открываю аккаунт…</string>
     <!-- Label with hyphenation. Translation can use soft hyphen - Unicode U+00AD -->
     <string name="WebRtcCallScreen__answer_without_video">Ответить без видео</string>
 

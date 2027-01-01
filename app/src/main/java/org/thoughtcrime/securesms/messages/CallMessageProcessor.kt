@@ -19,6 +19,7 @@ import org.thoughtcrime.securesms.service.webrtc.WebRtcData.OfferMetadata
 import org.thoughtcrime.securesms.service.webrtc.WebRtcData.OpaqueMessageMetadata
 import org.thoughtcrime.securesms.service.webrtc.WebRtcData.ReceivedAnswerMetadata
 import org.thoughtcrime.securesms.service.webrtc.WebRtcData.ReceivedOfferMetadata
+import org.thoughtcrime.securesms.spp.InactiveAccountCalls
 import org.whispersystems.signalservice.api.crypto.EnvelopeMetadata
 import org.whispersystems.signalservice.api.messages.calls.HangupMessage
 import org.whispersystems.signalservice.api.messages.calls.OfferMessage
@@ -27,6 +28,7 @@ import org.whispersystems.signalservice.internal.push.CallMessage.Offer
 import org.whispersystems.signalservice.internal.push.CallMessage.Opaque
 import org.whispersystems.signalservice.internal.push.Content
 import org.whispersystems.signalservice.internal.push.Envelope
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 
 object CallMessageProcessor {
@@ -85,7 +87,8 @@ object CallMessageProcessor {
           metadata.destinationServiceId,
           remoteIdentityKey,
           envelope.serverTimestamp!!,
-          serverDeliveredTimestamp
+          // As old as a call that nobody can answer any more.
+          if (InactiveAccountCalls.isBeforeAnswered(envelope.serverTimestamp!!)) envelope.serverTimestamp!! + 1.hours.inWholeMilliseconds else serverDeliveredTimestamp
         )
       )
   }

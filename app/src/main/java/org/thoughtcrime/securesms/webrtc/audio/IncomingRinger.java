@@ -37,7 +37,7 @@ public class IncomingRinger {
       .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
       .build();
 
-  IncomingRinger(Context context) {
+  public IncomingRinger(Context context) {
     this.context  = context.getApplicationContext();
     this.vibrator = (Vibrator) context.getSystemService(Context.VIBRATOR_SERVICE);
   }

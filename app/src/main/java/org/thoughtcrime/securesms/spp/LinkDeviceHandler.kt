@@ -237,6 +237,7 @@ object LinkDeviceHandler {
     )
     val profileId = PendingLinkedProfile.save(context, metadata, registrationData.registrationId, registrationData.pniRegistrationId, message.authCredentialSalt)
     InactiveAccountFetchListener.schedule(context)
+    InactiveAccountConnections.update(context)
     return profileId
   }
 

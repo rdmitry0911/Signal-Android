@@ -5789,6 +5789,10 @@
     <string name="ConversationListTabs__stories">Stories</string>
     <string name="ConversationListTabs__plugins">Plugins</string>
 
+    <!-- Button that silences a call to an account that is not open -->
+    <string name="AccountCallActivity__ignore">Ignore</string>
+    <!-- Shown after the user answered a call to an account that is not open, until the call continues there -->
+    <string name="AccountCallActivity__opening_the_account">Opening the account…</string>
     <!-- Title of a dialog shown when an installed plugin asks for a backup of all messages -->
     <string name="PluginBackup__title">Create a backup of this account?</string>
     <!-- Text of a dialog shown when an installed plugin asks for a backup of all messages. The placeholder is the name of the plugin -->
