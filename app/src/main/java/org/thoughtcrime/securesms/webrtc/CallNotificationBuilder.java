@@ -22,6 +22,7 @@ import org.thoughtcrime.securesms.notifications.NotificationChannels;
 import org.thoughtcrime.securesms.notifications.NotificationIds;
 import org.thoughtcrime.securesms.recipients.Recipient;
 import org.thoughtcrime.securesms.service.webrtc.ActiveCallManager;
+import org.thoughtcrime.securesms.spp.PluginCalls;
 import org.thoughtcrime.securesms.util.ConversationUtil;
 import org.signal.core.util.DeviceProperties;
 
@@ -219,7 +220,10 @@ public class CallNotificationBuilder {
   }
 
   private static @NonNull String getIncomingCallContentText(@NonNull Context context, @NonNull Recipient recipient, boolean isVideoCall) {
-    if (recipient.isGroup()) {
+    String fromPlugin = SignalStore.settings().getMessageNotificationsPrivacy().isDisplayContact() ? PluginCalls.INSTANCE.describe(context, recipient.getId()) : null;
+    if (fromPlugin != null) {
+      return fromPlugin;
+    } else if (recipient.isGroup()) {
       return context.getString(R.string.CallNotificationBuilder__incoming_signal_group_call);
     } else if (isVideoCall) {
       return context.getString(R.string.CallNotificationBuilder__incoming_signal_video_call);

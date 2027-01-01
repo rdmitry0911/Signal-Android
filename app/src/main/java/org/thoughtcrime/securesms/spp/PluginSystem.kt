@@ -19,6 +19,7 @@ import org.signal.spp.host.PluginDiscovery
 import org.signal.spp.host.PluginHostBinder
 import org.signal.spp.host.PluginRegistry
 import org.signal.spp.host.PluginStateFiles
+import org.signal.spp.protocol.PluginManifest
 import org.signal.spp.protocol.PluginMethods
 import java.io.File
 
@@ -149,7 +150,7 @@ object PluginSystem {
         handlers = handlers,
         pluginId = pluginId,
         lookupApprovedMethods = lookupApprovedMethodsFor(pluginId),
-        onUiUpdated = { slot, descriptor -> registry.updateUiSlot(pluginId, slot, descriptor) },
+        onUiUpdated = { slot, descriptor -> if (descriptor != null) registry.updateUiSlot(pluginId, slot, descriptor) else registry.removeUiSlot(pluginId, slot) },
         lookupDenialReason = { capability ->
           registry.getGrantResult(pluginId)?.deniedOptional
             ?.firstOrNull { it.capability == capability }?.denialReason
@@ -162,6 +163,7 @@ object PluginSystem {
       notifyPreMountProfile(context, pluginId)
       notifyProfileRemountComplete(context, pluginId)
       LinkDeviceHandler.notifyPluginsOfPendingProfiles(context, connectionManager)
+      PluginCalls.onPluginConnected(pluginId)
     },
     grantPolicy = grantPolicyForTest ?: approvals,
     onGrantPolicyEvaluated = { pluginId, result -> registry.setGrantResult(pluginId, result) }
@@ -240,6 +242,10 @@ object PluginSystem {
     check(PluginDiscovery(context).certificateOf(plugin.packageName) == plugin.certificate) { "the plugin was replaced" }
     return plugin.packageName
   }
+
+  /** Of the plugins that the user allowed, also while they are being connected. */
+  internal fun connectedManifests(): List<PluginManifest> =
+    if (::registry.isInitialized) registry.plugins.value.values.map { it.manifest }.filter { connectionManager.isBound(it.plugin.id) } else emptyList()
 
   private fun disconnect(pluginId: String) {
     connectionManager.disconnectPlugin(pluginId)

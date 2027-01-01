@@ -88,6 +88,7 @@ import org.thoughtcrime.securesms.events.WebRtcViewModel
 import org.thoughtcrime.securesms.recipients.Recipient
 import org.thoughtcrime.securesms.ringrtc.CameraState
 import org.thoughtcrime.securesms.service.webrtc.PendingParticipantCollection
+import org.thoughtcrime.securesms.spp.PluginCallPanel
 import kotlin.math.max
 import kotlin.math.round
 import kotlin.time.Duration.Companion.milliseconds
@@ -518,6 +519,10 @@ fun CallScreen(
             .align(Alignment.BottomCenter)
             .padding(bottom = 20.dp)
         )
+      }
+
+      if (webRtcCallState.inOngoingCall) {
+        PluginCallPanel(recipientId = callRecipient.id, bottomInset = bottomInset)
       }
     }
   }

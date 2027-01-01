@@ -133,6 +133,8 @@ class AndroidSignalHandlers internal constructor(
       SignalMethods.IMPORT_LOCAL_BACKUP -> backups::import
       SignalMethods.OPEN_FILE -> files::open
       SignalMethods.SAVE_FILE -> files::save
+      SignalMethods.INITIATE_CALL -> { plugin, call -> PluginCalls.initiate(appContext, plugin, call, connectionManager?.takeClick(pluginId) == true) }
+      SignalMethods.REQUEST_NETWORK_ACCESS -> { plugin, address -> PluginNetwork.request(appContext, plugin, address, connectionManager?.takeClick(pluginId) == true) }
       else -> return handle(method, params)
     }
     val plugin = PluginSystem.callingPlugin(appContext, pluginId, SignalCapabilityGate.capabilityFor(method))

@@ -5,6 +5,7 @@
 
 package org.thoughtcrime.securesms.spp
 
+import android.Manifest
 import android.net.Uri
 import android.os.Bundle
 import android.provider.DocumentsContract
@@ -12,6 +13,7 @@ import android.text.format.DateUtils
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
+import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -47,6 +49,10 @@ class PluginQuestionActivity : BaseActivity() {
     if (!isWanted && uri != null) deleteDocument(uri)
   }
 
+  private val askForMicrophone = registerForActivityResult(RequestPermission()) { isGranted ->
+    (question as? PluginQuestion.StartCall)?.answer?.complete(isGranted)
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     val question = question ?: return
@@ -75,6 +81,20 @@ class PluginQuestionActivity : BaseActivity() {
 
       is PluginQuestion.ChooseAccount -> setContent {
         SignalTheme { ChooseAccount(question) }
+      }
+
+      is PluginQuestion.StartCall -> setContent {
+        SignalTheme {
+          PluginCallDialog(
+            question = question,
+            onConfirm = { askForMicrophone.launch(Manifest.permission.RECORD_AUDIO) },
+            onRefuse = { question.answer.complete(null) }
+          )
+        }
+      }
+
+      is PluginQuestion.UseAddress -> setContent {
+        SignalTheme { PluginAddressDialog(question = question, onConfirm = { question.answer.complete(Unit) }, onRefuse = { question.answer.complete(null) }) }
       }
     }
   }

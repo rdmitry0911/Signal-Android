@@ -100,6 +100,10 @@ object SignalMethods {
   const val IMPORT_LOCAL_BACKUP = "signal/importLocalBackup"
   const val OPEN_FILE = "signal/openFile"
   const val SAVE_FILE = "signal/saveFile"
+
+  // Calls through a contact that connects them, and addresses that the user entered in the plugin.
+  const val INITIATE_CALL = "signal/initiateCall"
+  const val REQUEST_NETWORK_ACCESS = "signal/requestNetworkAccess"
   // SHOW_NOTIFICATION already declared above at line 46 — first production use
   // ships with this closure for message-event notification dispatch.
 }
@@ -149,4 +153,9 @@ object PluginMethods {
 
   // How far a long call of the plugin is.
   const val ON_HOST_PROGRESS = "plugin/onHostProgress"
+
+  // Calls that the plugin takes part in.
+  const val ON_CALL_INCOMING = "plugin/onCallIncoming"
+  const val ON_CALL_STATE_CHANGED = "plugin/onCallStateChanged"
+  const val ON_DATA_CHANNEL_MESSAGE = "plugin/onDataChannelMessage"
 }

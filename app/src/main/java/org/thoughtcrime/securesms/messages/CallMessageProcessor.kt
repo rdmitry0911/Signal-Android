@@ -20,6 +20,7 @@ import org.thoughtcrime.securesms.service.webrtc.WebRtcData.OpaqueMessageMetadat
 import org.thoughtcrime.securesms.service.webrtc.WebRtcData.ReceivedAnswerMetadata
 import org.thoughtcrime.securesms.service.webrtc.WebRtcData.ReceivedOfferMetadata
 import org.thoughtcrime.securesms.spp.InactiveAccountCalls
+import org.thoughtcrime.securesms.spp.PluginCalls
 import org.whispersystems.signalservice.api.crypto.EnvelopeMetadata
 import org.whispersystems.signalservice.api.messages.calls.HangupMessage
 import org.whispersystems.signalservice.api.messages.calls.OfferMessage
@@ -62,6 +63,7 @@ object CallMessageProcessor {
       callMessage.iceUpdate.isNotEmpty() -> handleCallIceUpdateMessage(envelope, metadata, callMessage.iceUpdate, senderRecipient.id)
       callMessage.hangup != null -> handleCallHangupMessage(envelope, metadata, callMessage.hangup!!, senderRecipient.id)
       callMessage.busy != null -> handleCallBusyMessage(envelope, metadata, callMessage.busy!!, senderRecipient.id)
+      PluginCalls.onOpaqueMessage(senderRecipient, callMessage.opaque?.data_) -> log(envelope.clientTimestamp!!, "Call message for a plugin.")
       callMessage.opaque != null -> handleCallOpaqueMessage(envelope, metadata, callMessage.opaque!!, senderRecipient.requireAci(), serverDeliveredTimestamp)
     }
   }

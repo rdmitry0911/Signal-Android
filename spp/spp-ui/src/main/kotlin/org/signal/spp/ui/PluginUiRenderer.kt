@@ -177,8 +177,16 @@ private fun RenderComponent(component: UiComponent, inputs: MutableMap<String, S
     }
 
     is UiComponent.Grid -> {
+      val columns = component.columns.coerceIn(1, 12)
       Column {
-        component.children.forEach { child -> RenderComponent(child, inputs, onAction) }
+        component.children.chunked(columns).forEach { row ->
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            row.forEach { child ->
+              Box(modifier = Modifier.weight(1f), propagateMinConstraints = true) { RenderComponent(child, inputs, onAction) }
+            }
+            repeat(columns - row.size) { Spacer(modifier = Modifier.weight(1f)) }
+          }
+        }
       }
     }
 

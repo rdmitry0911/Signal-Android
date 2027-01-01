@@ -5793,6 +5793,28 @@
     <string name="AccountCallActivity__ignore">Ignore</string>
     <!-- Shown after the user answered a call to an account that is not open, until the call continues there -->
     <string name="AccountCallActivity__opening_the_account">Opening the account…</string>
+    <!-- Title of a dialog shown when an installed plugin wants to start a call. %1$s is a name or a phone number -->
+    <string name="PluginCall__title">Call %1$s?</string>
+    <!-- Text of a dialog shown when an installed plugin wants to start a call through a contact, for example a phone system. %1$s is the name of the plugin, %2$s the contact -->
+    <string name="PluginCall__body">%1$s wants to start this call. Signal will call %2$s, who connects it.</string>
+    <!-- Button that starts the call a plugin asked for -->
+    <string name="PluginCall__confirm">Call</string>
+    <!-- Line in the call screen with what an installed plugin says about the other side. %1$s is the name of the plugin, %2$s for example a name and a phone number -->
+    <string name="PluginCall__from">%1$s: %2$s</string>
+    <!-- Hides the controls of a plugin in the call screen -->
+    <string name="PluginCall__hide">Hide</string>
+    <!-- Shows the controls of a plugin in the call screen again -->
+    <string name="PluginCall__show">Show</string>
+    <!-- Title of the question when a plugin wants to use an address that the user has entered. %1$s is the name of the plugin, %2$s for example example.com:443 -->
+    <string name="PluginNetwork__title">Allow %1$s to connect to %2$s?</string>
+    <!-- Text of the question when a plugin wants to connect to an address -->
+    <string name="PluginNetwork__body">The plugin can then send data to this address and receive data from it.</string>
+    <string name="PluginNetwork__local">This address is in your local network.</string>
+    <string name="PluginNetwork__device">This address is your own device: the plugin could then reach a program that runs on it.</string>
+    <!-- The reason that the plugin gives for a connection -->
+    <string name="PluginNetwork__reason">The plugin says: %1$s</string>
+    <string name="PluginNetwork__limits">Android does not let Signal block the connections of another app. The plugin itself has to keep to your answer.</string>
+    <string name="PluginNetwork__confirm">Allow</string>
     <!-- Title of a dialog shown when an installed plugin asks for a backup of all messages -->
     <string name="PluginBackup__title">Create a backup of this account?</string>
     <!-- Text of a dialog shown when an installed plugin asks for a backup of all messages. The placeholder is the name of the plugin -->

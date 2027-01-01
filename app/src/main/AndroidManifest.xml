@@ -134,7 +134,7 @@
             android:supportsPictureInPicture="true"
             android:taskAffinity=".calling"
             android:theme="@style/TextSecure.DarkTheme.WebRTCCall"
-            android:windowSoftInputMode="stateAlwaysHidden" />
+            android:windowSoftInputMode="stateAlwaysHidden|adjustResize" />
 
         <activity
             android:name=".messagerequests.CalleeMustAcceptMessageRequestActivity"

@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -54,8 +55,8 @@ class PluginHostBinder(
   // error schema asserts. Defaults to a null-returning lookup which
   // preserves the legacy error shape for existing call sites.
   private val lookupDenialReason: (capability: String) -> String? = { null },
-  // The plugin has a new version of one of its own surfaces. Needs no capability.
-  private val onUiUpdated: ((slot: String, descriptor: UiDescriptor) -> Unit)? = null,
+  // The plugin has a new version of one of its own surfaces, or null if there is nothing to show. Needs no capability.
+  private val onUiUpdated: ((slot: String, descriptor: UiDescriptor?) -> Unit)? = null,
   private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO)
 ) : ISignalPluginHost.Stub() {
 
@@ -88,7 +89,8 @@ class PluginHostBinder(
   private fun handleUiUpdated(params: JsonElement?): JsonElement {
     val fields = params!!.jsonObject
     val slot = fields["slot"]?.jsonPrimitive?.contentOrNull ?: "navigation.tab"
-    onUiUpdated?.invoke(slot, json.decodeFromJsonElement(UiDescriptor.serializer(), fields.getValue("ui_descriptor")))
+    val descriptor = fields.getValue("ui_descriptor").takeIf { it !is JsonNull }
+    onUiUpdated?.invoke(slot, descriptor?.let { json.decodeFromJsonElement(UiDescriptor.serializer(), it) })
     return JsonObject(emptyMap())
   }
 

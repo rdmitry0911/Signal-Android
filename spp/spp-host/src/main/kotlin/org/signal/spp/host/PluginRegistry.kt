@@ -101,6 +101,14 @@ class PluginRegistry {
     slotInstanceId: String = "${pluginId}::$slot"
   ): Boolean = store(pluginId, slot, descriptor, slotInstanceId, askedAt = null)
 
+  /** The plugin has nothing to show in [slot] any more. */
+  fun removeUiSlot(pluginId: String, slot: String) {
+    _plugins.update { plugins ->
+      val plugin = plugins[pluginId] ?: return@update plugins
+      plugins + (pluginId to plugin.copy(uiSlots = plugin.uiSlots - slot, uiVersions = plugin.uiVersions + (slot to (plugin.uiVersions[slot] ?: 0) + 1)))
+    }
+  }
+
   /**
    * Stores the screen that [ask] gets from the plugin. While the plugin answers, it can send another version from another
    * thread, and nothing says which of the two is newer. Then [askAgain] gets the screen of now. Returns the last answer.

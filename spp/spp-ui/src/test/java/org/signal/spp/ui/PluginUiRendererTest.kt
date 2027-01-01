@@ -101,6 +101,25 @@ class PluginUiRendererTest {
   }
 
   @Test
+  fun `a grid has columns of the same width`() {
+    val keys = listOf("1", "2", "3", "4")
+    composeTestRule.setContent {
+      MaterialTheme {
+        PluginUiRenderer(
+          descriptor = UiDescriptor(root = UiComponent.Grid(columns = 3, children = keys.map { UiComponent.Button(title = it, action = UiAction.Submit(it)) })),
+          onAction = {}
+        )
+      }
+    }
+
+    val bounds = keys.map { composeTestRule.onNodeWithText(it).fetchSemanticsNode().boundsInRoot }
+    assertEquals(bounds[0].top, bounds[2].top)
+    assertEquals(bounds[0].left, bounds[3].left)
+    assertEquals(true, bounds[3].top >= bounds[0].bottom)
+    for (it in bounds) assertEquals(bounds[0].width, it.width, 1f)
+  }
+
+  @Test
   fun `an indicator with progress is a bar, and its label is read`() {
     composeTestRule.setContent {
       MaterialTheme {

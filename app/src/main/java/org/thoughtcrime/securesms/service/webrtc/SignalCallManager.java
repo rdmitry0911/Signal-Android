@@ -79,6 +79,7 @@ import org.thoughtcrime.securesms.service.webrtc.links.CallLinkRoomId;
 import org.thoughtcrime.securesms.service.webrtc.links.SignalCallLinkManager;
 import org.thoughtcrime.securesms.service.webrtc.state.WebRtcEphemeralState;
 import org.thoughtcrime.securesms.service.webrtc.state.WebRtcServiceState;
+import org.thoughtcrime.securesms.spp.PluginCalls;
 import org.thoughtcrime.securesms.util.RecipientAccessList;
 import org.thoughtcrime.securesms.util.rx.RxStore;
 import org.thoughtcrime.securesms.webrtc.CallNotificationBuilder;
@@ -632,6 +633,7 @@ public final class SignalCallManager implements CallManager.Observer, GroupCall.
                           @Nullable CallManager.CallMediaType callMediaType)
   {
     Log.i(TAG, "onStartCall(): callId: " + callId + ", outgoing: " + isOutgoing + ", type: " + callMediaType);
+    PluginCalls.INSTANCE.onStartCall(remote, callId, isOutgoing);
 
     if (callManager == null) {
       Log.w(TAG, "Unable to start call, call manager is not initialized");
@@ -665,6 +667,7 @@ public final class SignalCallManager implements CallManager.Observer, GroupCall.
 
   @Override
   public void onCallEnded(@Nullable Remote remote, @NonNull CallManager.CallEndReason reason, @NonNull CallSummary summary) {
+    PluginCalls.INSTANCE.onCallEnded(remote, reason);
     if (callManager == null) {
       Log.w(TAG, "Unable to process call end, call manager is not initialized");
       return;
@@ -749,6 +752,7 @@ public final class SignalCallManager implements CallManager.Observer, GroupCall.
 
   @Override
   public void onCallEvent(@Nullable Remote remote, @NonNull CallManager.CallEvent event) {
+    PluginCalls.INSTANCE.onCallEvent(remote, event);
     if (callManager == null) {
       Log.w(TAG, "Unable to process call event, call manager is not initialized");
       return;
@@ -831,6 +835,7 @@ public final class SignalCallManager implements CallManager.Observer, GroupCall.
 
     RemotePeer remotePeer = (RemotePeer) remote;
     Log.i(TAG, "onCallConcluded: call_id: " + remotePeer.getCallId());
+    PluginCalls.INSTANCE.onCallConcluded(remotePeer);
     process((s, p) -> p.handleCallConcluded(s, remotePeer));
   }
 

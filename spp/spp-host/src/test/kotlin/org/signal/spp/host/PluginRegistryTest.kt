@@ -110,6 +110,20 @@ class PluginRegistryTest {
   }
 
   @Test
+  fun `a plugin can take its screen back, also while it answers`() {
+    val registry = PluginRegistry()
+    registry.register("plugin", PluginRegistry.RegisteredPlugin(manifestWithSlot("plugin", "navigation.tab"), "org.example.plugin"))
+    val screen = UiDescriptor(title = "call", root = UiComponent.Text(value = "call"))
+    registry.updateUiSlot("plugin", "navigation.tab", screen)
+    registry.removeUiSlot("plugin", "navigation.tab")
+    assertTrue(registry.getUiForSlot("navigation.tab").isEmpty())
+
+    registry.storeAnswer("plugin", "navigation.tab", ask = { "old".also { registry.removeUiSlot("plugin", "navigation.tab") } }, askAgain = { null }, decode = { screen })
+    assertTrue(registry.getUiForSlot("navigation.tab").isEmpty())
+    registry.removeUiSlot("unknown", "navigation.tab")
+  }
+
+  @Test
   fun `updateUiSlot rejects undeclared slots`() {
     val registry = PluginRegistry()
     registry.register(

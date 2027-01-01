@@ -37,6 +37,16 @@ sealed class PluginQuestion<T : Any> {
 
   class ChooseTarget(val name: String) : PluginQuestion<Uri>()
 
+  /**
+   * The plugin wants to call [target] through [contact]. The answer says whether this app may use the microphone.
+   */
+  class StartCall(val pluginName: String, val target: String, val contact: String) : PluginQuestion<Boolean>()
+
+  enum class AddressScope { INTERNET, LOCAL_NETWORK, THIS_DEVICE }
+
+  /** @param reason what the plugin says about it */
+  class UseAddress(val pluginName: String, val address: String, val scope: AddressScope, val reason: String?) : PluginQuestion<Unit>()
+
   companion object {
     private const val FOREGROUND_CHECK_MS = 500L
 

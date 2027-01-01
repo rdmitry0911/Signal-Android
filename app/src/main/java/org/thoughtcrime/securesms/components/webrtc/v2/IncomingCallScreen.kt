@@ -43,6 +43,7 @@ import org.thoughtcrime.securesms.avatar.AvatarImage
 import org.thoughtcrime.securesms.events.CallParticipant
 import org.thoughtcrime.securesms.recipients.Recipient
 import org.thoughtcrime.securesms.ringrtc.CameraState
+import org.thoughtcrime.securesms.spp.PluginCallInfo
 
 private val textShadow = Shadow(
   color = Color(0f, 0f, 0f, 0.25f),
@@ -147,6 +148,8 @@ fun IncomingCallScreen(
         color = Color.White,
         modifier = Modifier.padding(top = 16.dp, start = 16.dp, end = 16.dp)
       )
+
+      PluginCallInfo(callRecipient.id)
 
       if (callStatus != null) {
         Text(
