@@ -37,6 +37,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import org.signal.spp.host.PluginConnectionManager
@@ -176,18 +177,22 @@ fun PluginDetailScreen(
     }
   }
 
-  /**
-   * Keeps an answer as soon as it is here, before the main thread has time for it. The plugin may send a newer version
-   * right after its answer, and that one must stay.
-   */
-  fun store(response: JsonRpcResponse?, decode: (JsonElement) -> UiDescriptor?) {
-    val result = response?.takeIf { it.error == null }?.result ?: return
-    val answer = try {
-      decode(result)
-    } catch (e: Exception) {
-      null // The main thread decodes it again and shows the error.
-    }
-    answer?.let { registry.updateUiSlot(pluginId, slot, it) }
+  /** Must not run on the main thread. A newer version that the plugin sends in the meantime is not lost. */
+  fun request(method: String, params: JsonElement, decode: (JsonElement) -> UiDescriptor?): JsonRpcResponse? {
+    fun currentUi() = connectionManager.sendToPlugin(pluginId, PluginMethods.REQUEST_INITIAL_UI, buildJsonObject { put("slot", slot) })
+    return registry.storeAnswer(
+      pluginId = pluginId,
+      slot = slot,
+      ask = { connectionManager.sendToPlugin(pluginId, method, params) },
+      askAgain = { currentUi()?.takeIf { it.error == null && it.result != null } },
+      decode = { response ->
+        try {
+          response.takeIf { it.error == null }?.result?.let(decode)
+        } catch (e: Exception) {
+          null // The main thread decodes it again and shows the error.
+        }
+      }
+    )
   }
 
   LaunchedEffect(pluginId, slot) {
@@ -196,11 +201,7 @@ fun PluginDetailScreen(
     for (attempt in 0 until 20) {
       response = withContext(Dispatchers.IO) {
         try {
-          connectionManager.sendToPlugin(
-            pluginId,
-            PluginMethods.REQUEST_INITIAL_UI,
-            kotlinx.serialization.json.buildJsonObject { put("slot", slot) }
-          ).also { answer -> store(answer) { json.decodeFromJsonElement(UiDescriptor.serializer(), it) } }
+          request(PluginMethods.REQUEST_INITIAL_UI, buildJsonObject { put("slot", slot) }) { json.decodeFromJsonElement(UiDescriptor.serializer(), it) }
         } catch (e: Exception) {
           lastError = e.message ?: "request failed"
           null
@@ -289,11 +290,7 @@ fun PluginDetailScreen(
             coroutineScope.launch {
               val response = withContext(Dispatchers.IO) {
                 try {
-                  connectionManager.sendToPlugin(
-                    pluginId,
-                    PluginMethods.ON_UI_ACTION,
-                    params
-                  ).also { answer -> store(answer) { decodeOnUiActionResult(json, it) } }
+                  request(PluginMethods.ON_UI_ACTION, params) { decodeOnUiActionResult(json, it) }
                 } catch (e: Exception) {
                   null
                 }

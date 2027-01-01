@@ -17,6 +17,10 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class PluginRegistry {
 
+  private companion object {
+    const val MAX_QUESTIONS = 5
+  }
+
   data class UiSlotUpdate(
     val pluginId: String,
     val slot: String,
@@ -29,7 +33,9 @@ class PluginRegistry {
     val packageName: String,
     val grantToken: GrantToken? = null,
     val status: Status = Status.Discovered,
-    val uiSlots: Map<String, UiDescriptor> = emptyMap()
+    val uiSlots: Map<String, UiDescriptor> = emptyMap(),
+    /** How often each slot has changed. */
+    val uiVersions: Map<String, Long> = emptyMap()
   ) {
     enum class Status { Discovered, Connecting, Connected, Disconnected }
   }
@@ -93,14 +99,39 @@ class PluginRegistry {
     slot: String,
     descriptor: UiDescriptor,
     slotInstanceId: String = "${pluginId}::$slot"
-  ): Boolean {
-    val plugin = _plugins.value[pluginId] ?: return false
-    if (plugin.manifest.provides.values.none { it.slot == slot }) return false
+  ): Boolean = store(pluginId, slot, descriptor, slotInstanceId, askedAt = null)
 
-    _plugins.update { plugins ->
-      plugins.mapValues { (id, p) ->
-        if (id == pluginId) p.copy(uiSlots = p.uiSlots + (slot to descriptor)) else p
-      }
+  /**
+   * Stores the screen that [ask] gets from the plugin. While the plugin answers, it can send another version from another
+   * thread, and nothing says which of the two is newer. Then [askAgain] gets the screen of now. Returns the last answer.
+   */
+  fun <T : Any> storeAnswer(pluginId: String, slot: String, ask: () -> T?, askAgain: () -> T?, decode: (T) -> UiDescriptor?): T? {
+    var askedAt = uiVersion(pluginId, slot)
+    var answer = ask() ?: return null
+    repeat(MAX_QUESTIONS) {
+      val descriptor = decode(answer) ?: return answer
+      if (!declares(pluginId, slot) || store(pluginId, slot, descriptor, "$pluginId::$slot", askedAt)) return answer
+      askedAt = uiVersion(pluginId, slot)
+      answer = askAgain() ?: return answer
+    }
+    return answer
+  }
+
+  private fun uiVersion(pluginId: String, slot: String): Long = _plugins.value[pluginId]?.uiVersions?.get(slot) ?: 0
+
+  private fun declares(pluginId: String, slot: String): Boolean = _plugins.value[pluginId]?.manifest?.provides?.values?.any { it.slot == slot } == true
+
+  /** With [askedAt] only if the slot has not changed since that version. */
+  private fun store(pluginId: String, slot: String, descriptor: UiDescriptor, slotInstanceId: String, askedAt: Long?): Boolean {
+    if (!declares(pluginId, slot)) return false
+
+    while (true) {
+      val before = _plugins.value
+      val plugin = before[pluginId] ?: return false
+      val version = plugin.uiVersions[slot] ?: 0
+      if (askedAt != null && askedAt != version) return false
+      val changed = plugin.copy(uiSlots = plugin.uiSlots + (slot to descriptor), uiVersions = plugin.uiVersions + (slot to version + 1))
+      if (_plugins.compareAndSet(before, before + (pluginId to changed))) break
     }
     _uiSlotUpdates.tryEmit(
       UiSlotUpdate(

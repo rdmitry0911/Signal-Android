@@ -77,6 +77,39 @@ class PluginRegistryTest {
   }
 
   @Test
+  fun `a screen that the plugin sends while it answers is not replaced by the older answer`() {
+    val registry = PluginRegistry()
+    registry.register("plugin", PluginRegistry.RegisteredPlugin(manifestWithSlot("plugin", "navigation.tab"), "org.example.plugin"))
+    fun screen(text: String) = UiDescriptor(title = text, root = UiComponent.Text(value = text))
+    fun shown() = registry.getUiForSlot("navigation.tab").single().second.title
+    var now = "start"
+    fun push(text: String) {
+      now = text
+      registry.updateUiSlot("plugin", "navigation.tab", screen(text))
+    }
+
+    // The answer was made before the other thread of the plugin was ready, and comes after its message.
+    val answer = registry.storeAnswer("plugin", "navigation.tab", ask = { "adding".also { push("added") } }, askAgain = { now }, decode = ::screen)
+    assertEquals("added", answer)
+    assertEquals("added", shown())
+
+    // The message was sent first this time, and the answer is the newer one.
+    registry.storeAnswer("plugin", "navigation.tab", ask = { push("working"); now = "done"; now }, askAgain = { now }, decode = ::screen)
+    assertEquals("done", shown())
+
+    // Without a message in between the plugin is asked once.
+    registry.storeAnswer("plugin", "navigation.tab", ask = { "quiet" }, askAgain = { error("asked again") }, decode = ::screen)
+    assertEquals("quiet", shown())
+
+    // An answer without a screen changes nothing. A plugin that always sends something is not asked for ever.
+    registry.storeAnswer("plugin", "navigation.tab", ask = { "nothing" }, askAgain = { null }, decode = { null })
+    assertEquals("quiet", shown())
+    var questions = 0
+    registry.storeAnswer("plugin", "navigation.tab", ask = { push("0"); "old" }, askAgain = { push("${++questions}"); "old" }, decode = ::screen)
+    assertEquals("$questions", shown())
+  }
+
+  @Test
   fun `updateUiSlot rejects undeclared slots`() {
     val registry = PluginRegistry()
     registry.register(
