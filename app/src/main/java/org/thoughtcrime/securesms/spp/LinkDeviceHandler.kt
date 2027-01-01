@@ -58,12 +58,28 @@ object LinkDeviceHandler {
   private val TAG = Log.tag(LinkDeviceHandler::class)
 
   private val activeSession = AtomicReference<LinkSession?>(null)
+  private val openSockets = RecentSockets()
 
-  private class LinkSession(
-    val socketHandle: Closeable,
-    val qrUrlDeferred: CompletableDeferred<String>,
-    val deviceName: String
-  )
+  private class LinkSession(val qrUrlDeferred: CompletableDeferred<String>)
+
+  /**
+   * The sockets of the newest code and of the one before. A phone may have scanned a code just before it
+   * was replaced, and its user still has to answer a question, so that one has to work for a while, too.
+   */
+  internal class RecentSockets {
+    private val sockets = ArrayDeque<Closeable>()
+
+    @Synchronized
+    fun add(socket: Closeable) {
+      sockets.addLast(socket)
+      while (sockets.size > 2) sockets.removeFirst().close()
+    }
+
+    @Synchronized
+    fun closeAll() {
+      while (sockets.isNotEmpty()) sockets.removeFirst().close()
+    }
+  }
 
   /**
    * Start the linking flow. Returns QR URL for the plugin to display.
@@ -76,9 +92,6 @@ object LinkDeviceHandler {
     connectionManager: PluginConnectionManager
   ): JsonElement {
     val deviceName = params?.jsonObject?.get("device_name")?.jsonPrimitive?.content ?: "Rinq"
-
-    // Cancel any existing session
-    activeSession.getAndSet(null)?.socketHandle?.close()
 
     val qrUrlDeferred = CompletableDeferred<String>()
     val configuration = AppDependencies.signalServiceNetworkAccess.getConfiguration()
@@ -108,6 +121,7 @@ object LinkDeviceHandler {
 
           try {
             val aciHash = registerLinkedDevice(context, deviceName, message)
+            openSockets.closeAll()
 
             // With no registered account to keep open, the new one becomes the default.
             val isFirstAccount = !SignalStore.account.isRegistered
@@ -134,8 +148,8 @@ object LinkDeviceHandler {
       }
     }
 
-    val session = LinkSession(socketHandle, qrUrlDeferred, deviceName)
-    activeSession.set(session)
+    activeSession.set(LinkSession(qrUrlDeferred))
+    openSockets.add(socketHandle)
 
     // Wait for QR URL (should be fast, ~1-2 seconds)
     val qrUrl = withTimeout(30.seconds) {
@@ -270,6 +284,7 @@ object LinkDeviceHandler {
   }
 
   fun cancelActiveSession() {
-    activeSession.getAndSet(null)?.socketHandle?.close()
+    activeSession.set(null)
+    openSockets.closeAll()
   }
 }

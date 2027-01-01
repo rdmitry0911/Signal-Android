@@ -35,4 +35,19 @@ class LinkDeviceHandlerTest {
       assertThat(runBlocking { withTimeout(5_000) { handled.await() } }).isEqualTo("credentials")
     }
   }
+
+  @Test
+  fun `a code still works after it was replaced, but not after the next one`() {
+    val closed = mutableListOf<Int>()
+    val sockets = LinkDeviceHandler.RecentSockets()
+
+    sockets.add { closed += 1 }
+    sockets.add { closed += 2 }
+    assertThat(closed).isEqualTo(listOf<Int>())
+    sockets.add { closed += 3 }
+    assertThat(closed).isEqualTo(listOf(1))
+    sockets.closeAll()
+    sockets.closeAll()
+    assertThat(closed).isEqualTo(listOf(1, 2, 3))
+  }
 }
