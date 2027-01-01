@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.update
 import org.signal.spp.protocol.GrantToken
 import org.signal.spp.protocol.PluginManifest
 import org.signal.spp.protocol.UiDescriptor
@@ -76,12 +77,14 @@ class PluginRegistry {
   }
 
   fun register(pluginId: String, plugin: RegisteredPlugin) {
-    _plugins.value = _plugins.value + (pluginId to plugin)
+    _plugins.update { it + (pluginId to plugin) }
   }
 
   fun updateStatus(pluginId: String, status: RegisteredPlugin.Status) {
-    _plugins.value = _plugins.value.mapValues { (id, p) ->
-      if (id == pluginId) p.copy(status = status) else p
+    _plugins.update { plugins ->
+      plugins.mapValues { (id, p) ->
+        if (id == pluginId) p.copy(status = status) else p
+      }
     }
   }
 
@@ -94,8 +97,10 @@ class PluginRegistry {
     val plugin = _plugins.value[pluginId] ?: return false
     if (plugin.manifest.provides.values.none { it.slot == slot }) return false
 
-    _plugins.value = _plugins.value.mapValues { (id, p) ->
-      if (id == pluginId) p.copy(uiSlots = p.uiSlots + (slot to descriptor)) else p
+    _plugins.update { plugins ->
+      plugins.mapValues { (id, p) ->
+        if (id == pluginId) p.copy(uiSlots = p.uiSlots + (slot to descriptor)) else p
+      }
     }
     _uiSlotUpdates.tryEmit(
       UiSlotUpdate(
@@ -117,6 +122,6 @@ class PluginRegistry {
   fun get(pluginId: String): RegisteredPlugin? = _plugins.value[pluginId]
 
   fun remove(pluginId: String) {
-    _plugins.value = _plugins.value - pluginId
+    _plugins.update { it - pluginId }
   }
 }

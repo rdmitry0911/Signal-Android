@@ -214,7 +214,9 @@ public abstract class PassphraseRequiredActivity extends BaseActivity implements
   }
 
   private boolean shouldResumeLinkingRegistration() {
-    return SignalStore.account().isRegistered() &&
+    // An account that waits for the import of a local backup is not waiting for a transfer from its phone.
+    return !PendingLinkedProfile.isWaitingForImport() &&
+           SignalStore.account().isRegistered() &&
            !SignalStore.account().isPrimaryDevice() &&
            !SignalStore.registration().isRegistrationComplete() &&
            RestoreDecisionStateUtil.isDecisionPending(SignalStore.registration().getRestoreDecisionState());

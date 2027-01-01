@@ -16,6 +16,7 @@ import org.signal.spp.protocol.PluginMeta
 import org.signal.spp.protocol.ProvideDeclaration
 import org.signal.spp.protocol.UiComponent
 import org.signal.spp.protocol.UiDescriptor
+import kotlin.concurrent.thread
 
 class PluginRegistryTest {
 
@@ -60,6 +61,19 @@ class PluginRegistryTest {
     assertEquals("plugin-a::navigation.tab", updates.single().slotInstanceId)
     assertEquals(descriptor, updates.single().uiDescriptor)
     assertEquals(listOf("plugin-a" to descriptor), registry.getUiForSlot("navigation.tab"))
+  }
+
+  @Test
+  fun `plugins that answer at the same time do not lose each other's screen`() {
+    val registry = PluginRegistry()
+    val ids = List(8) { "plugin-$it" }
+    ids.forEach { registry.register(it, PluginRegistry.RegisteredPlugin(manifestWithSlot(it, "navigation.tab"), "org.example.plugin")) }
+
+    ids.map { id ->
+      thread { for (version in 1..500) registry.updateUiSlot(id, "navigation.tab", UiDescriptor(title = "$version", root = UiComponent.Text(value = id))) }
+    }.forEach { it.join() }
+
+    assertEquals(ids.map { it to "500" }, registry.getUiForSlot("navigation.tab").map { (id, descriptor) -> id to descriptor.title })
   }
 
   @Test
