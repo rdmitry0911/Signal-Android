@@ -18,6 +18,7 @@ import org.thoughtcrime.securesms.database.SignalDatabase;
 import org.thoughtcrime.securesms.database.ThreadTable;
 import org.thoughtcrime.securesms.database.model.ThreadWithRecipient;
 import org.thoughtcrime.securesms.keyvalue.SignalStore;
+import org.thoughtcrime.securesms.spp.PluginSystem;
 import org.signal.core.util.CursorUtil;
 import org.signal.core.util.LRUCache;
 import org.signal.core.util.Stopwatch;
@@ -208,6 +209,8 @@ public final class LiveRecipientCache {
       String localE164 = SignalStore.account().getE164();
 
       if (localAci == null && localE164 == null) {
+        // A plugin that manages accounts opens the main screen and the settings before there is an account.
+        if (PluginSystem.INSTANCE.hasAccountManagerPlugin()) return Recipient.UNKNOWN;
         throw new IllegalStateException("Tried to call getSelf() before local data was set!");
       }
 
