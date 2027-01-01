@@ -53,6 +53,7 @@ import org.signal.core.models.AccountEntropyPool
 import org.signal.core.models.ServiceId.ACI
 import org.signal.spp.host.PluginConnectionManager
 import org.signal.spp.host.PluginStateFiles
+import org.thoughtcrime.securesms.database.SignalDatabase
 import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.testutil.MockSignalStoreRule
 import java.io.ByteArrayOutputStream
@@ -120,13 +121,14 @@ class PluginBackupFilesTest {
     mockkObject(PendingLinkedProfile)
     every { PendingLinkedProfile.backupKey(any(), PROFILE) } returns (key to aci)
     every { PendingLinkedProfile.isWaiting(any(), PROFILE) } returns true
+    mockkObject(SignalDatabase.Companion)
     mockkObject(PluginCopy)
     every { PluginCopy.requireSpace(any(), any()) } returns Unit
   }
 
   @After
   fun tearDown() {
-    unmockkObject(PendingLinkedProfile, PluginCopy)
+    unmockkObject(PendingLinkedProfile, SignalDatabase.Companion, PluginCopy)
     File(context.filesDir, "accounts").deleteRecursively()
     root.deleteRecursively()
   }
@@ -156,6 +158,10 @@ class PluginBackupFilesTest {
   }
 
   private fun stage(owner: String? = null) = runBlocking { StagedBackup.stage(context, PROFILE, SNAPSHOT, plugin, owner) }
+
+  private fun toRestore(bytes: Long) {
+    every { SignalDatabase.attachments.getRemainingRestorableAttachmentSize() } returns bytes
+  }
 
   private fun copied() = copy.walk().filter { it.isFile }.map { it.relativeTo(copy).path }.toList()
 
@@ -309,6 +315,7 @@ class PluginBackupFilesTest {
     seedBackup()
     stage()
     AccountContextManager.mountedId = PROFILE
+    toRestore(bytes = 1)
     StagedBackup.onMessagesImported(context)
     every { PendingLinkedProfile.isWaiting(any(), PROFILE) } returns false
     every { SignalStore.backup.messageBackupKey } returns key
@@ -316,6 +323,19 @@ class PluginBackupFilesTest {
 
     assertFailure { stage() }.messageContains("still being restored")
     assertThat(copied().size).isEqualTo(6)
+  }
+
+  @Test
+  fun `the copy is deleted when the media was restored before the messages were noted as imported`() {
+    seedBackup()
+    stage()
+    AccountContextManager.mountedId = PROFILE
+    toRestore(bytes = 0)
+    StagedBackup.deleteIfRestored(context)
+    assertThat(copied().size).isEqualTo(6)
+
+    StagedBackup.onMessagesImported(context)
+    assertThat(copied()).isEmpty()
   }
 
   @Test

@@ -175,6 +175,7 @@ object StagedBackup {
     val profileId = AccountContextManager.mountedId ?: return
     val state = read(context, profileId) ?: return
     write(context, profileId, State(state.stagedAt, state.attempts, isImported = true))
+    deleteIfRestored(context) // The jobs that restore the media can be done before this was written.
   }
 
   /**
@@ -190,7 +191,6 @@ object StagedBackup {
       val result = LocalArchiver.merge(SnapshotFileSystem(context, snapshot.file), isCanceled, onProgress)
       RestoreLocalAttachmentJob.enqueueAfterHistoryMerge(archive.filesFileSystem.allFiles(), result)
       onMessagesImported(context)
-      deleteIfRestored(context)
       return result
     } catch (e: Exception) {
       Log.w(TAG, "The backup was not added", e)
