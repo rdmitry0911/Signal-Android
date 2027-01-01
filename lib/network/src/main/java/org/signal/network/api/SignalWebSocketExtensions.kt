@@ -13,6 +13,7 @@ import org.signal.network.websocket.WebSocketRequestMessage
 import org.signal.network.websocket.WebsocketResponse
 import org.whispersystems.signalservice.api.websocket.SignalWebSocket
 import java.io.IOException
+import java.util.concurrent.TimeoutException
 
 /**
  * Issues a hand-rolled REST-over-websocket request, classifying the outcome the same way libsignal classifies its own. Never throws (aside from propagating
@@ -48,6 +49,9 @@ internal suspend fun <T, E : BadRequestError> SignalWebSocket.requestResult(
     throw e
   } catch (e: IOException) {
     RequestResult.RetryableNetworkError(e)
+  } catch (e: TimeoutException) {
+    // The websocket reports a request without an answer with this. It is no IOException, but a network error all the same.
+    RequestResult.RetryableNetworkError(IOException(e))
   } catch (e: Throwable) {
     RequestResult.ApplicationError(e)
   }

@@ -71,6 +71,7 @@ internal class PluginBackups(
 
   companion object {
     private val TAG = Log.tag(PluginBackups::class)
+    private val NO_MEDIA_NAME = Regex("\\.nomedia(\\.bin)?")
     private val TEMPORARY_NAME = Regex("([0-9a-f]{64}|metadata|main|files)(\\.bin)?")
 
     private fun exportDir(context: Context) = File(context.cacheDir, "plugin_backup")
@@ -237,7 +238,8 @@ internal class PluginBackups(
   @VisibleForTesting
   suspend fun handOver(backups: File, directory: String, plugin: CallingPlugin, progress: HostProgress): BackupContents {
     val contents = BackupContents()
-    val files = backups.walkTopDown().filter { it.isFile }.toList()
+    // Signal keeps the media scanner out of its directory with an empty file. It is no part of the backup.
+    val files = backups.walkTopDown().filter { it.isFile && !(it.parentFile == backups && NO_MEDIA_NAME.matches(it.name)) }.toList()
     // Everything is written twice: by Signal, which is done, and now for the plugin.
     val size = files.sumOf { it.length() }
     var copied = 0L

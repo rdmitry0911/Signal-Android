@@ -209,7 +209,7 @@ class PluginBackupFilesTest {
   fun `the list of an export has every file as it was handed over`() {
     val snapshot = "signal-backup-2027-01-01-00-00-00"
     val backups = File(context.cacheDir, "export/SignalBackups")
-    val files = mapOf("$snapshot/metadata" to "metadata", "$snapshot/main.bin" to "main", "$snapshot/files" to "files", "files/aa/${MEDIA[0]}" to "one", "files/0b/${"0b".repeat(32)}" to "")
+    val files = mapOf("$snapshot/metadata" to "metadata", "$snapshot/main.bin" to "main", "$snapshot/files" to "files", "files/aa/${MEDIA[0]}" to "one", "files/0b/${"0b".repeat(32)}" to "", ".nomedia" to "", ".nomedia.bin" to "")
     for ((path, text) in files) File(backups, path).apply { parentFile!!.mkdirs() }.writeText(text)
     val reports = mutableListOf<JsonObject>()
 

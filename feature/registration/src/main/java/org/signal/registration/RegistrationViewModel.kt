@@ -46,7 +46,7 @@ class RegistrationViewModel(
 
   private var _state: MutableStateFlow<RegistrationFlowState> = savedStateHandle.getMutableStateFlow(
     "registration_state",
-    initialValue = RegistrationFlowState(backStack = listOf(startDestination ?: RegistrationRoute.Welcome))
+    initialValue = RegistrationFlowState(backStack = listOf(startDestination?.takeIf { !repository.isLinkedDeviceOnly || it.isForLinkedDevice() } ?: RegistrationRoute.Welcome))
   )
   val state: StateFlow<RegistrationFlowState> = _state.asStateFlow()
 

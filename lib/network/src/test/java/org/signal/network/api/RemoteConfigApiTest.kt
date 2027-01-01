@@ -22,6 +22,7 @@ import org.signal.network.websocket.WebSocketRequestMessage
 import org.signal.network.websocket.WebsocketResponse
 import org.whispersystems.signalservice.api.websocket.SignalWebSocket
 import java.io.IOException
+import java.util.concurrent.TimeoutException
 
 class RemoteConfigApiTest {
 
@@ -83,6 +84,13 @@ class RemoteConfigApiTest {
     val result = api.getRemoteConfig() as RequestResult.Success
 
     assertThat((result.result as RemoteConfigResult.Updated).eTag).isNull()
+  }
+
+  @Test
+  fun `a request without an answer is a retryable network error`() = runTest {
+    coEvery { authWebSocket.requestSuspend(any(), any()) } throws TimeoutException("no answer")
+
+    assertThat(api.getRemoteConfig()).isInstanceOf<RequestResult.RetryableNetworkError>()
   }
 
   @Test

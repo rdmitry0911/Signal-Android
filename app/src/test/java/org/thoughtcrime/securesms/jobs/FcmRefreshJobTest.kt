@@ -14,11 +14,13 @@ import io.mockk.runs
 import io.mockk.unmockkStatic
 import io.mockk.verify
 import org.junit.After
+import org.junit.Assume.assumeFalse
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.signal.core.util.PlayServicesUtil
 import org.signal.core.util.logging.Log
+import org.thoughtcrime.securesms.BuildConfig
 import org.thoughtcrime.securesms.dependencies.AppDependencies
 import org.thoughtcrime.securesms.keyvalue.SettingsValues.ForceWebsocketMode
 import org.thoughtcrime.securesms.testutil.MockSignalStoreRule
@@ -67,6 +69,16 @@ class FcmRefreshJobTest {
     createJob().onFailure()
 
     verify(exactly = 0) { signalStore.settings.forceWebsocketMode = any() }
+    verify(exactly = 0) { AppDependencies.startNetwork() }
+  }
+
+  @Test
+  fun `given a build without the push service, when the job runs, then it does nothing and is not repeated`() {
+    assumeFalse(BuildConfig.PUSH_ENABLED)
+
+    createJob().onRun()
+
+    verify(exactly = 0) { signalStore.account.fcmEnabled = any() }
     verify(exactly = 0) { AppDependencies.startNetwork() }
   }
 

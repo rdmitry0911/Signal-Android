@@ -26,6 +26,7 @@ import org.signal.storage.keyvalue.integerValue
 import org.signal.storage.keyvalue.longValue
 import org.signal.storage.keyvalue.nullableBlobValue
 import org.signal.storage.keyvalue.stringValue
+import org.thoughtcrime.securesms.BuildConfig
 import org.thoughtcrime.securesms.backup.v2.BackupRepository
 import org.thoughtcrime.securesms.crypto.MasterCipher
 import org.thoughtcrime.securesms.crypto.ProfileKeyUtil
@@ -502,7 +503,14 @@ class AccountValues internal constructor(store: KeyValueStore, context: Context)
 
   /** Indicates whether the user has the ability to receive FCM messages. Largely coupled to whether they have Play Service. */
   @get:JvmName("isFcmEnabled")
-  var fcmEnabled: Boolean by booleanValue(KEY_FCM_ENABLED, false)
+  var fcmEnabled: Boolean
+    // A new install starts with true. Without a token the app would then close its connection in the background and get no messages.
+    get() = BuildConfig.PUSH_ENABLED && storedFcmEnabled
+    set(value) {
+      storedFcmEnabled = value
+    }
+
+  private var storedFcmEnabled: Boolean by booleanValue(KEY_FCM_ENABLED, false)
 
   /** The FCM token, which allows the server to send us FCM messages. */
   var fcmToken: String?

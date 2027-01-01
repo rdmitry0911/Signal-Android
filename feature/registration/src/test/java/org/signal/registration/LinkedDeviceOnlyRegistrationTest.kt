@@ -68,6 +68,15 @@ class LinkedDeviceOnlyRegistrationTest {
   }
 
   @Test
+  fun `no other route can be opened from outside`() = runTest(testDispatcher) {
+    val refused = RegistrationViewModel(repository, SavedStateHandle(), startDestination = RegistrationRoute.PhoneNumberEntry)
+    val allowed = RegistrationViewModel(repository, SavedStateHandle(), startDestination = RegistrationRoute.LinkAccount(showCreateAccount = false))
+
+    assertThat(refused.state.value.backStack).isEqualTo(listOf<RegistrationRoute>(RegistrationRoute.Welcome))
+    assertThat(allowed.state.value.backStack).isEqualTo(listOf<RegistrationRoute>(RegistrationRoute.LinkAccount(showCreateAccount = false)))
+  }
+
+  @Test
   fun `an interrupted registration is not continued`() = runTest(testDispatcher) {
     coEvery { repository.restoreFlowState() } returns RegistrationFlowState(backStack = listOf(RegistrationRoute.Welcome, RegistrationRoute.PhoneNumberEntry))
 

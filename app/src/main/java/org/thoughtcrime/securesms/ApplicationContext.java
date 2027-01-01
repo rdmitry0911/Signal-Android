@@ -587,6 +587,11 @@ public class ApplicationContext extends Application implements AppForegroundObse
   }
 
   private void initializeFcmCheck() {
+    // Play Services on the phone do not help a build that cannot get a token: it would stop its own connection for nothing.
+    if (!BuildConfig.PUSH_ENABLED) {
+      return;
+    }
+
     if (!SignalStore.account().isRegistered()) {
       return;
     }

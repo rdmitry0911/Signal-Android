@@ -30,6 +30,7 @@ import org.signal.libsignal.protocol.IdentityKeyPair
 import org.signal.storage.keyvalue.KeyValueDataSet
 import org.signal.storage.keyvalue.KeyValueStore
 import org.signal.storage.keyvalue.MockKeyValuePersistentStorage
+import org.thoughtcrime.securesms.BuildConfig
 import org.thoughtcrime.securesms.components.settings.app.changenumber.ChangeNumberRepository
 import org.thoughtcrime.securesms.components.settings.app.changenumber.ChangeNumberResult
 import org.thoughtcrime.securesms.database.SignalDatabase
@@ -71,6 +72,14 @@ class LinkedDeviceAccountKeysTest {
 
   @After
   fun tearDown() = unmockkAll()
+
+  @Test
+  fun `a build without the push service keeps its own connection, whatever was stored`() {
+    account.fcmEnabled = true
+
+    assertEquals(BuildConfig.PUSH_ENABLED, account.fcmEnabled)
+    assertEquals(!BuildConfig.PUSH_ENABLED, SettingsValues.ForceWebsocketMode.DISABLED_AUTOMATICALLY.shouldStayConnected(account.fcmEnabled))
+  }
 
   @Test
   fun `the AEP stays that of the primary device`() {
