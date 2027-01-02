@@ -68,7 +68,14 @@ data class PluginCall(
   val number: String?,
   val subtitle: String? = null
 ) {
-  val details: String = listOfNotNull(name, number, subtitle).joinToString(" · ")
+  private val labels = listOfNotNull(name, number, subtitle)
+  val details: String = labels.joinToString(" · ")
+
+  /** Who is on the other side: the name, or the number if there is no name. */
+  val title: String? = labels.firstOrNull()
+
+  /** How the call comes: a number, a network. */
+  val way: String = labels.drop(1).joinToString(" · ")
 }
 
 /** What the calls need to know about the plugins. */
@@ -84,11 +91,17 @@ interface PluginCallHost {
   fun ask(pluginId: String, method: String, params: JsonElement): JsonElement?
 
   fun notify(pluginId: String, method: String, params: JsonElement)
+
+  /** The plugin that took part in the last call with a plugin that this account had. */
+  fun pluginOf(recipientId: RecipientId): String?
+
+  fun setPluginOf(recipientId: RecipientId, pluginId: String)
 }
 
 /**
- * Plugins in calls. A plugin learns only of calls that it started itself, and of calls whose caller sent data for a
- * plugin just before. Media and the call itself stay with Signal.
+ * Plugins in calls. A plugin learns only of calls that it started itself, of calls whose caller sent data for a
+ * plugin just before, and of calls that the user starts to somebody with whom it has had such a call. Media and the
+ * call itself stay with Signal.
  *
  * Everything that changes the state runs one after another, so a plugin gets the events of a call in their order.
  */
@@ -143,9 +156,35 @@ open class PluginCallTracker @VisibleForTesting constructor(
 
   val call: StateFlow<PluginCall?> = current
 
-  /** A line for a notification. Null if no plugin takes part in the call with this recipient. */
-  fun describe(context: Context, recipientId: RecipientId): String? =
-    current.value?.takeIf { it.recipientId == recipientId && it.details.isNotEmpty() }?.let { context.getString(R.string.PluginCall__from, it.pluginName, it.details) }
+  /** Who calls, for a notification. Null if no plugin has said it about the call with this recipient. */
+  fun callerOf(recipientId: RecipientId): String? = callWith(recipientId)?.title
+
+  /** The line under it: how the call comes, and through which contact and plugin. */
+  fun describe(context: Context, recipientId: RecipientId, contact: String): String? = callWith(recipientId)?.takeIf { it.title != null }?.let {
+    listOf(it.way, context.getString(R.string.PluginCall__through, contact, it.pluginName)).filter(String::isNotEmpty).joinToString(" · ")
+  }
+
+  private fun callWith(recipientId: RecipientId): PluginCall? = current.value?.takeIf { it.recipientId == recipientId }
+
+  /**
+   * The user calls somebody. True if the plugin that had the last call with them starts a call of its own instead, for
+   * which it has to ask the user.
+   */
+  suspend fun takesOver(recipientId: RecipientId, aci: String): Boolean {
+    val pluginId = host.pluginOf(recipientId) ?: return false
+    if (host.providers(PluginMethods.ON_CALL_OUTGOING).none { it.pluginId == pluginId } || !host.isConnected(pluginId)) return false
+    val params = buildJsonObject {
+      put("call_id", "")
+      put("recipient", aci)
+      put("has_video", false)
+    }
+    val answer = try {
+      withTimeoutOrNull(ANNOUNCE_TIMEOUT_MS) { scope.async(Dispatchers.IO) { host.ask(pluginId, PluginMethods.ON_CALL_OUTGOING, params) }.await() } as? JsonObject
+    } catch (e: Exception) {
+      null
+    }
+    return answer != null && label(answer, "action") == "abort"
+  }
 
   // ---- called by the receiver of messages
 
@@ -203,7 +242,10 @@ open class PluginCallTracker @VisibleForTesting constructor(
       when {
         call == null -> Unit
         isOver -> report(call.pluginId, id, "ended", "error")
-        else -> current.value = call
+        else -> {
+          current.value = call
+          host.setPluginOf(recipientId, call.pluginId)
+        }
       }
     }
   }
@@ -262,6 +304,7 @@ open class PluginCallTracker @VisibleForTesting constructor(
     scope.launch {
       val call = current.value?.takeIf { it.callId == null && it.recipientId == recipientId } ?: return@launch
       current.value = call.copy(callId = format(callId))
+      host.setPluginOf(recipientId, call.pluginId)
     }
   }
 
@@ -342,6 +385,18 @@ object PluginCalls : PluginCallTracker(PluginSystemCalls, Dispatchers.IO.limited
 
   private val TAG = Log.tag(PluginCalls::class)
   private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+
+  /** Runs [startCall] on the main thread, unless a plugin makes this call, see [takesOver]. */
+  fun unlessTakenOver(recipient: Recipient, startCall: Runnable) {
+    val aci = recipient.aci.orElse(null)
+    val pluginId = PluginSystemCalls.pluginOf(recipient.id)
+    if (aci == null || pluginId == null) return startCall.run()
+    CoroutineScope(Dispatchers.Main).launch {
+      // The user has clicked, so the plugin may ask.
+      PluginSystem.connectionManager.noteClick(pluginId)
+      if (!withContext(Dispatchers.IO) { takesOver(recipient.id, aci.toString()) }) startCall.run()
+    }
+  }
 
   /** A plugin that was started again during its call has forgotten what it showed. */
   fun onPluginConnected(pluginId: String) {
@@ -425,4 +480,12 @@ private object PluginSystemCalls : PluginCallHost {
     PluginSystem.connectionManager.sendToPlugin(pluginId, method, params)?.takeIf { it.error == null }?.result
 
   override fun notify(pluginId: String, method: String, params: JsonElement) = PluginSystem.connectionManager.notifyPlugin(pluginId, method, params)
+
+  private val contacts by lazy { AppDependencies.application.getSharedPreferences("plugin_call_contacts", Context.MODE_PRIVATE) }
+
+  override fun pluginOf(recipientId: RecipientId): String? = contacts.getString(recipientId.serialize(), null)
+
+  override fun setPluginOf(recipientId: RecipientId, pluginId: String) {
+    if (pluginOf(recipientId) != pluginId) contacts.edit().putString(recipientId.serialize(), pluginId).apply()
+  }
 }

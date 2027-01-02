@@ -99,7 +99,7 @@ public class CallNotificationBuilder {
         .setSmallIcon(R.drawable.ic_call_secure_white_24dp)
         .setContentIntent(pendingIntent)
         .setOngoing(true)
-        .setContentTitle(SignalStore.settings().getMessageNotificationsPrivacy().isDisplayContact() ? recipient.getDisplayName(context) : context.getString(R.string.Recipient_signal_call));
+        .setContentTitle(SignalStore.settings().getMessageNotificationsPrivacy().isDisplayContact() ? getTitle(context, recipient) : context.getString(R.string.Recipient_signal_call));
 
     if (usesTelecom && type != TYPE_INCOMING_RINGING) {
       builder.setSilent(true);
@@ -168,10 +168,17 @@ public class CallNotificationBuilder {
     }
   }
 
+  private static @NonNull String getTitle(@NonNull Context context, @NonNull Recipient recipient) {
+    String caller = PluginCalls.INSTANCE.callerOf(recipient.getId());
+    return caller != null ? caller : recipient.getDisplayName(context);
+  }
+
   private static @NonNull Person buildPerson(@NonNull Context context, @NonNull Recipient recipient, boolean skipPersonIcon) {
     if (SignalStore.settings().getMessageNotificationsPrivacy().isDisplayContact()) {
-      return skipPersonIcon ? ConversationUtil.buildPersonWithoutIcon(context, recipient)
-                            : ConversationUtil.buildPerson(context.getApplicationContext(), recipient);
+      Person person = skipPersonIcon ? ConversationUtil.buildPersonWithoutIcon(context, recipient)
+                                     : ConversationUtil.buildPerson(context.getApplicationContext(), recipient);
+      String caller = PluginCalls.INSTANCE.callerOf(recipient.getId());
+      return caller != null ? person.toBuilder().setName(caller).build() : person;
     } else {
       return new Person.Builder().setName(context.getString(R.string.Recipient_signal_call))
                                  .build();
@@ -220,7 +227,7 @@ public class CallNotificationBuilder {
   }
 
   private static @NonNull String getIncomingCallContentText(@NonNull Context context, @NonNull Recipient recipient, boolean isVideoCall) {
-    String fromPlugin = SignalStore.settings().getMessageNotificationsPrivacy().isDisplayContact() ? PluginCalls.INSTANCE.describe(context, recipient.getId()) : null;
+    String fromPlugin = SignalStore.settings().getMessageNotificationsPrivacy().isDisplayContact() ? PluginCalls.INSTANCE.describe(context, recipient.getId(), recipient.getDisplayName(context)) : null;
     if (fromPlugin != null) {
       return fromPlugin;
     } else if (recipient.isGroup()) {

@@ -55,6 +55,7 @@ import org.thoughtcrime.securesms.recipients.Recipient;
 import org.thoughtcrime.securesms.service.webrtc.ActiveCallData;
 import org.thoughtcrime.securesms.service.webrtc.links.CallLinkRoomId;
 import org.thoughtcrime.securesms.sms.MessageSender;
+import org.thoughtcrime.securesms.spp.PluginCalls;
 import org.thoughtcrime.securesms.util.views.SimpleProgressDialog;
 import org.whispersystems.signalservice.api.push.UsernameLinkComponents;
 
@@ -107,13 +108,19 @@ public class CommunicationActions {
               return;
             }
 
-            MaterialAlertDialogBuilder dialogBuilder = new MaterialAlertDialogBuilder(callContext.getContext())
-                .setMessage(R.string.CommunicationActions_start_voice_call)
-                .setPositiveButton(R.string.CommunicationActions_call, (d, w) -> startCallInternal(callContext, recipient, false, false))
-                .setNegativeButton(R.string.CommunicationActions_cancel, (d, w) -> d.dismiss())
-                .setCancelable(true);
+            PluginCalls.INSTANCE.unlessTakenOver(recipient, () -> {
+              if (!callContext.isAvailable()) {
+                return;
+              }
 
-            showDialogBoundToCallContext(callContext, dialogBuilder);
+              MaterialAlertDialogBuilder dialogBuilder = new MaterialAlertDialogBuilder(callContext.getContext())
+                  .setMessage(R.string.CommunicationActions_start_voice_call)
+                  .setPositiveButton(R.string.CommunicationActions_call, (d, w) -> startCallInternal(callContext, recipient, false, false))
+                  .setNegativeButton(R.string.CommunicationActions_cancel, (d, w) -> d.dismiss())
+                  .setCancelable(true);
+
+              showDialogBoundToCallContext(callContext, dialogBuilder);
+            });
           }
         }
       });

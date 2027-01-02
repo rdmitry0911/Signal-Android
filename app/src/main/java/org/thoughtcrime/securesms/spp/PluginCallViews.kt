@@ -57,16 +57,23 @@ private fun pluginCallWith(recipientId: RecipientId): PluginCall? {
 /** What a plugin says about the other side. Always apart from the name of the contact, and with the name of the plugin. */
 @Composable
 fun PluginCallInfo(recipientId: RecipientId) {
-  val call = pluginCallWith(recipientId)?.takeIf { it.details.isNotEmpty() } ?: return
-  Text(
-    text = stringResource(R.string.PluginCall__from, call.pluginName, call.details),
-    style = MaterialTheme.typography.titleMedium,
-    color = Color.White,
-    textAlign = TextAlign.Center,
+  val call = pluginCallWith(recipientId) ?: return
+  val title = call.title ?: return
+  Column(
+    horizontalAlignment = Alignment.CenterHorizontally,
     modifier = Modifier
-      .padding(top = 8.dp, start = 24.dp, end = 24.dp)
+      .padding(top = 12.dp, start = 24.dp, end = 24.dp)
       .testTag("plugin_call_info")
-  )
+  ) {
+    Text(text = title, style = MaterialTheme.typography.headlineSmall, color = Color.White, textAlign = TextAlign.Center)
+    Text(
+      text = stringResource(R.string.PluginCall__from, call.pluginName, call.way.ifEmpty { title }),
+      style = MaterialTheme.typography.titleMedium,
+      color = Color.White,
+      textAlign = TextAlign.Center,
+      modifier = Modifier.padding(top = 4.dp)
+    )
+  }
 }
 
 /** The controls of a plugin during its call, between the name of the contact and the buttons of Signal. */

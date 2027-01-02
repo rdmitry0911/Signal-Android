@@ -156,6 +156,7 @@ object PluginMethods {
 
   // Calls that the plugin takes part in.
   const val ON_CALL_INCOMING = "plugin/onCallIncoming"
+  const val ON_CALL_OUTGOING = "plugin/onCallOutgoing"
   const val ON_CALL_STATE_CHANGED = "plugin/onCallStateChanged"
   const val ON_DATA_CHANNEL_MESSAGE = "plugin/onDataChannelMessage"
 }

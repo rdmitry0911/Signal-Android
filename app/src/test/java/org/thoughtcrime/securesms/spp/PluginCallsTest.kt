@@ -33,6 +33,7 @@ import org.signal.core.util.Base64
 import org.signal.spp.protocol.PluginMethods
 import org.thoughtcrime.securesms.spp.PluginQuestion.AddressScope
 import java.net.InetAddress
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -49,6 +50,7 @@ class PluginCallsTest {
   private val received = CopyOnWriteArrayList<String>()
   private val answers = mutableMapOf<String, () -> String?>()
   private var connected = setOf("first", "second")
+  private val contacts = ConcurrentHashMap<RecipientId, String>()
 
   private val host = object : PluginCallHost {
     override fun providers(method: String) = answers.keys.map { PluginCallHost.Provider(it, it.uppercase()) }
@@ -59,6 +61,10 @@ class PluginCallsTest {
     }
 
     override fun notify(pluginId: String, method: String, params: JsonElement) = record(pluginId, method, params)
+    override fun pluginOf(recipientId: RecipientId) = contacts[recipientId]
+    override fun setPluginOf(recipientId: RecipientId, pluginId: String) {
+      contacts[recipientId] = pluginId
+    }
   }
 
   private class Tracker(host: PluginCallHost, clock: () -> Long) : PluginCallTracker(host, Dispatchers.IO.limitedParallelism(1), clock) {
@@ -89,6 +95,31 @@ class PluginCallsTest {
   }
 
   @Test
+  fun `only the plugin that had a call with somebody is asked when the user calls them`() {
+    fun takesOver(recipientId: RecipientId) = runBlocking { calls.takesOver(recipientId, "aci") }
+    answers["first"] = { """{"action":"pass"}""" }
+    answers["second"] = { """{"action":"modify"}""" }
+    assertThat(takesOver(gateway)).isFalse()
+    calls.onOpaqueMessage(gateway, "aci", data)
+    ring()
+    calls.onState(7, "ended", "remote_hangup")
+    settle()
+    received.clear()
+
+    answers["second"] = { """{"action":"abort"}""" }
+    assertThat(takesOver(gateway)).isTrue()
+    assertThat(takesOver(friend)).isFalse()
+    assertThat(received.map { it.trim() }).containsExactly("second onCallOutgoing")
+    answers["second"] = { """{"action":"pass"}""" }
+    assertThat(takesOver(gateway)).isFalse()
+    answers["second"] = { null }
+    assertThat(takesOver(gateway)).isFalse()
+    connected = setOf("first")
+    answers["second"] = { """{"action":"abort"}""" }
+    assertThat(takesOver(gateway)).isFalse()
+  }
+
+  @Test
   fun `a call is announced with the data that came before it, and the plugin follows it to the end`() {
     answers["first"] = { """{"action":"modify","enriched_name":"Alice","enriched_number":"+1202","enriched_subtitle":"to 101"}""" }
     assertThat(calls.onOpaqueMessage(gateway, "aci", data)).isTrue()
@@ -98,6 +129,9 @@ class PluginCallsTest {
     assertThat(call.recipientId).isEqualTo(gateway)
     assertThat(call.pluginName).isEqualTo("FIRST")
     assertThat(call.details).isEqualTo("Alice · +1202 · to 101")
+    assertThat(calls.callerOf(gateway)).isEqualTo("Alice")
+    assertThat(call.way).isEqualTo("+1202 · to 101")
+    assertThat(calls.callerOf(friend)).isNull()
 
     calls.onState(-1, "ringing", null)
     calls.onState(-1, "connected", null)

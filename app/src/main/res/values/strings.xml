@@ -5801,6 +5801,8 @@
     <string name="PluginCall__confirm">Call</string>
     <!-- Line in the call screen with what an installed plugin says about the other side. %1$s is the name of the plugin, %2$s for example a name and a phone number -->
     <string name="PluginCall__from">%1$s: %2$s</string>
+    <!-- End of a line in the notification of an incoming call, when an installed plugin has told who calls. %1$s is the contact that passes the call on, for example a phone system, %2$s the name of the plugin -->
+    <string name="PluginCall__through">through %1$s (%2$s)</string>
     <!-- Hides the controls of a plugin in the call screen -->
     <string name="PluginCall__hide">Hide</string>
     <!-- Shows the controls of a plugin in the call screen again -->
